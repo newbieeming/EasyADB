@@ -1,0 +1,105 @@
+package me.newbieeming.ddmlib
+
+import java.io.ByteArrayInputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.zip.ZipInputStream
+import kotlin.test.Test
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertNull
+
+class AppInfoTest {
+    @Test
+    fun manifestMetaDataKeepsValuesResourcesAndComponentScope() {
+        val firebaseName = "com.google.firebase.components:com.google.firebase.analytics.connector.internal.AnalyticsConnectorRegistrar"
+        val firebaseValue = "com.google.firebase.components.ComponentRegistrar"
+        val manifest = """
+            <manifest xmlns:a="http://schemas.android.com/apk/res/android"
+                      package="mark.via" a:versionCode="20261210" a:versionName="7.6.1">
+              <uses-sdk a:minSdkVersion="21" a:targetSdkVersion="37"/>
+              <application a:label="Via">
+                <meta-data a:name="feature" a:value="中文 &amp; 100%"/>
+                <meta-data a:name="configuration" a:resource="@xml/feature_config"/>
+                <activity a:name="com.example.Main">
+                  <meta-data a:name="feature" a:value="true"/>
+                  <meta-data a:name="empty" a:value=""/>
+                  <meta-data a:value="unnamed"/>
+                </activity>
+                <service a:name="com.google.firebase.components.ComponentDiscoveryService">
+                  <meta-data a:name="$firebaseName" a:value="$firebaseValue"/>
+                </service>
+              </application>
+            </manifest>
+        """.trimIndent()
+
+        val parsed = parseApkManifest(manifest)
+        assertEquals("mark.via", parsed.packageName)
+        assertEquals("Via", parsed.label)
+        assertEquals("7.6.1", parsed.versionName)
+        assertEquals(20261210L, parsed.versionCode)
+        assertEquals("21", parsed.minSdk)
+        assertEquals("37", parsed.targetSdk)
+        assertEquals(
+            listOf(
+                ManifestMetaData("application", null, "feature", "中文 & 100%", null),
+                ManifestMetaData("application", null, "configuration", null, "@xml/feature_config"),
+                ManifestMetaData("activity", "com.example.Main", "feature", "true", null),
+                ManifestMetaData("activity", "com.example.Main", "empty", "", null),
+                ManifestMetaData("service", "com.google.firebase.components.ComponentDiscoveryService", firebaseName, firebaseValue, null)
+            ),
+            parsed.metaData
+        )
+    }
+
+    @Test
+    fun apkResourceArchiveAcceptsEitherOrderAndRejectsTruncatedChunks() {
+        fun chunk(type: Int, value: Int): ByteArray =
+            ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN)
+                .putShort(type.toShort()).putShort(8.toShort()).putInt(12).putInt(value).array()
+
+        val resources = chunk(0x0002, 43)
+        val manifest = chunk(0x0003, 82)
+        val archive = requireNotNull(archiveApkResources(resources + manifest))
+        ZipInputStream(ByteArrayInputStream(archive)).use { zip ->
+            assertEquals("resources.arsc", zip.nextEntry.name)
+            assertContentEquals(resources, zip.readBytes())
+            assertEquals("AndroidManifest.xml", zip.nextEntry.name)
+            assertContentEquals(manifest, zip.readBytes())
+        }
+        assertNull(archiveApkResources(resources + manifest.copyOf(9)))
+    }
+
+    @Test
+    fun updatedSystemAppKeepsInstalledAndFactoryVersionsSeparate() {
+        val dump = """
+            Packages:
+              Package [com.example.other] (ab):
+                versionCode=999 minSdk=1 targetSdk=1
+              Package [com.example.system] (cd):
+                versionCode=180 minSdk=29 targetSdk=36
+                versionName=18.0
+                lastUpdateTime=2026-12-12 20:05:00
+                installerPackageName=com.android.vending
+                User 0: ceDataInode=1 installed=true
+                  firstInstallTime=2026-09-01 10:00:00
+              Package [com.example.extra] (ef):
+                versionCode=700 minSdk=1 targetSdk=1
+
+            Hidden system packages:
+              Package [com.example.system] (ac):
+                versionCode=120 minSdk=28 targetSdk=34
+                versionName=12.0
+        """.trimIndent()
+        val (installed, factory) = parsePackageMetadata(dump, "com.example.system")
+        assertEquals("18.0", installed.versionName)
+        assertEquals("180", installed.versionCode)
+        assertEquals("36", installed.targetSdk)
+        assertEquals("2026-12-12 20:05:00", installed.updatedAt)
+        assertEquals("2026-09-01 10:00:00", installed.installedAt)
+        assertEquals("com.android.vending", installed.installer)
+        assertEquals("12.0", factory?.versionName)
+        assertEquals("120", factory?.versionCode)
+        assertNull(parsePackageMetadata(dump, "com.example.other").second)
+    }
+}

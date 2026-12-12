@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.MaterialTheme
+import androidx.compose.material3.MaterialTheme as Material3Theme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -41,6 +42,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import me.newbieeming.Config
 import me.newbieeming.model.Theme
 import me.newbieeming.module.InitModule
+import me.newbieeming.theme.desktopColorScheme
+import me.newbieeming.theme.withDesktopSurfaces
 import me.newbieeming.screen.loading.LoadingScreen
 import me.newbieeming.screen.navigation.NaviScreen
 import me.newbieeming.util.ErrorLogger
@@ -57,13 +60,15 @@ private val macTitleBarHeight = 28.dp
 
 @Composable
 fun FrameWindowScope.App() {
-    val colors = when (val theme = Config.theme.collectAsState().value) {
+    val selectedColors = when (val theme = Config.theme.collectAsState().value) {
         Theme.System -> {
             if (isSystemInDarkTheme()) Theme.Night.color else Theme.Light.color
         }
 
         else -> theme.color
     }
+    val scheme = selectedColors.desktopColorScheme()
+    val colors = selectedColors.withDesktopSurfaces(scheme)
 
     val titleBarAlpha = Config.titleBarAlpha.collectAsState().value
 
@@ -94,14 +99,11 @@ fun FrameWindowScope.App() {
     }
 
     MaterialTheme(colors = colors) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colors.background.copy(alpha = titleBarAlpha)),
-        ) {
+        Material3Theme(colorScheme = scheme) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .background(scheme.surface.copy(alpha = titleBarAlpha))
                     .padding(top = if (hostOs.isMacOS) macTitleBarHeight else 0.dp),
             ) {
                 Crossfade(targetState = isReady) { ready ->

@@ -1,6 +1,7 @@
 package me.newbieeming.screen.navigation
 
 import com.android.ddmlib.IDevice
+import me.newbieeming.ddmlib.DeviceConnection
 
 data class NaviUiState(
     /**
@@ -12,5 +13,5 @@ data class NaviUiState(
      */
     val devicesListShow: Boolean = false,
     val device: IDevice? = null,
-    val devices: Set<IDevice> = emptySet()
+    val devices: List<DeviceConnection> = emptyList()
 )

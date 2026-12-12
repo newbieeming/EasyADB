@@ -11,11 +11,28 @@ import java.io.IOException
 import java.lang.reflect.Proxy
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class DeviceOperateTest {
+    @Test
+    fun pathTypeQuotesFileNamesAndHandlesFileDirectoryAndMissing() = runBlocking<Unit> {
+        val path = "/sdcard/App's build.apk"
+        for ((response, expected) in listOf(
+            "file" to DevicePathType.File, "directory" to DevicePathType.Directory, "missing" to DevicePathType.Missing
+        )) {
+            val device = shellDevice { command, receiver, _ ->
+                val quotedPath = "'/sdcard/App'\\''s build.apk'"
+                assertTrue(command.startsWith("if [ -d $quotedPath ];"))
+                assertTrue(command.contains("[ -e $quotedPath ] || [ -L $quotedPath ]"))
+                respond(command, receiver, response, 0)
+            }
+            assertEquals(expected, DeviceOperate.pathType(device, path))
+        }
+    }
+
     @Test
     fun queryCollectsAllChunksAndDecodesSplitCharacters() = runBlocking {
         val device = shellDevice { _, receiver, timeout ->
@@ -107,6 +124,33 @@ class DeviceOperateTest {
         assertFailsWith<IOException> {
             DirectoryListing.parse("/sdcard", "2\u0000./first.txt\u0000other\u0000")
         }
+    }
+
+    @Test
+    fun singleFileMetadataUsesTheExactPathAndParsesDeviceAttributes() = runBlocking {
+        val device = shellDevice { command, receiver, _ ->
+            assertTrue(command.contains("-- '/sdcard/App'\\''s build.apk'"))
+            respond(
+                command, receiver,
+                "644|1234|1000|2000|system|shell|2026-12-13 02:46:59.100 +0800|" +
+                    "2026-12-13 02:47:00.200 +0800|2026-12-13 02:47:01.300 +0800|1316|2",
+                0
+            )
+        }
+        val metadata = DeviceOperate.fileMetadata(device, "/sdcard/App's build.apk")
+        assertEquals(1234L, metadata?.size)
+        assertEquals("system (1000)", metadata?.owner)
+        assertEquals("shell (2000)", metadata?.group)
+        assertEquals("2026-12-13 02:47:00", metadata?.modifiedAt)
+        assertEquals("1316", metadata?.inode)
+    }
+
+    @Test
+    fun apkResourceQueriesPreserveBinaryBytesAndRejectOversizedOutput() = runBlocking<Unit> {
+        val content = byteArrayOf(0, 10, 13, -1)
+        val device = shellDevice { _, receiver, _ -> receiver.addOutput(content, 0, content.size) }
+        assertContentEquals(content, DeviceOperate.readShellBytes(device, "unzip -p", 4))
+        assertFailsWith<IOException> { DeviceOperate.readShellBytes(device, "unzip -p", 3) }
     }
 
     private fun shellDevice(

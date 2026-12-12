@@ -1,17 +1,6 @@
 package me.newbieeming.screen.file
 
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.Help
-import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
-import androidx.compose.material.icons.filled.Cable
-import androidx.compose.material.icons.filled.DeviceHub
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.FolderOpen
-import androidx.compose.material.icons.filled.Link
-import androidx.compose.material.icons.filled.Storage
-import androidx.compose.material.icons.filled.Timeline
 import androidx.lifecycle.viewModelScope
-import com.android.ddmlib.FileListingService
 import com.android.ddmlib.IDevice
 import io.github.vinceglb.filekit.FileKit
 import io.github.vinceglb.filekit.dialogs.FileKitMode
@@ -30,30 +19,25 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.newbieeming.ddmlib.ClipboardUtil
 import me.newbieeming.FILE_SPLIT
-import me.newbieeming.appStorageAbsolutePath
 import me.newbieeming.base.BaseViewModel
-import me.newbieeming.cmdAutoCloseEnabled
-import me.newbieeming.cmdAutoCloseTimeoutSeconds
 import me.newbieeming.ddmlib.DeviceFileEntry
 import me.newbieeming.ddmlib.DeviceOperate
 import me.newbieeming.ddmlib.DeviceManager
+import me.newbieeming.ddmlib.DevicePathType
 import me.newbieeming.ddmlib.Log
 import me.newbieeming.util.PreferencesUtil
-import java.io.File
-import java.text.DecimalFormat
+import me.newbieeming.screen.tasks.AdbTasks
 
 class FileViewModel internal constructor(
     private val selectedDevice: StateFlow<IDevice?>,
+    private val readPathType: suspend (IDevice, String) -> DevicePathType = DeviceOperate::pathType,
     private val listDirectory: suspend (IDevice, String) -> List<DeviceFileEntry>
 ) : BaseViewModel<FileUiState>() {
 
-    constructor() : this(DeviceManager.device, DeviceOperate::ls)
+    constructor() : this(DeviceManager.device, listDirectory = DeviceOperate::ls)
 
     companion object {
         private const val TAG = "FileViewModel"
-        private const val GB = 1024 * 1024 * 1024 //定义GB的计算常量
-        private const val MB = 1024 * 1024 //定义MB的计算常量
-        private const val KB = 1024 //定义KB的计算常量
         private const val FILTER_DEBOUNCE_DELAY = 300L // 防抖动延迟时间（毫秒）
     }
 
@@ -124,7 +108,7 @@ class FileViewModel internal constructor(
             } catch (exception: Exception) {
                 Log.e(TAG, "File operation failed", exception)
                 if (isCurrentDirectory(directory)) {
-                    handleToast(getString("file.operation.failed").format(exception.message.orEmpty()))
+                    handleToast(getString("file.operation.failed", exception.message.orEmpty()))
                 }
             }
         }
@@ -134,6 +118,7 @@ class FileViewModel internal constructor(
         when (event) {
             is FileUiEvent.Navigation.Refresh -> refreshCurrentDirectory()
             is FileUiEvent.Navigation.NavigateToPath -> navigateToPath(event.path)
+            is FileUiEvent.Navigation.OpenPath -> openPath(event.path, directory.device ?: return)
             is FileUiEvent.Navigation.JumpToClipboardPath -> handleJumpToClipboardPath(directory)
             is FileUiEvent.Navigation.NavigateToFavorite -> handleNavigateToFavorite(event.favoritePath, directory)
         }
@@ -149,7 +134,6 @@ class FileViewModel internal constructor(
             is FileUiEvent.FileOperation.UploadFiles -> handleUploadFiles(event.files, directory, device)
             is FileUiEvent.FileOperation.DownloadFiles -> handleDownloadFiles(event.files, directory, device)
             is FileUiEvent.FileOperation.DeleteFiles -> handleDeleteFiles(event.files, directory, device)
-            is FileUiEvent.FileOperation.DeleteAllFiles -> handleDeleteFiles(directory.children, directory, device)
             is FileUiEvent.FileOperation.CreateFolder -> handleCreateFolder(event.folderName, directory, device)
             is FileUiEvent.FileOperation.CreateFile -> handleCreateFile(event.fileName, directory, device)
             is FileUiEvent.FileOperation.RenameFile -> handleRenameFile(event.oldPath, event.newName, directory, device)
@@ -194,17 +178,50 @@ class FileViewModel internal constructor(
         directory.device != null && directory.device === selectedDevice.value &&
             directory.device === uiState.value.device && directory.parentPath == uiState.value.parentPath
 
-    private fun refreshCurrentDirectory() {
-        listingJob?.cancel()
+    internal fun openPath(path: String, expectedDevice: IDevice) {
         val directory = uiState.value
-        val device = directory.device ?: return
+        if (directory.device !== expectedDevice || !isCurrentDirectory(directory)) return
+        if (!path.startsWith('/') || '\u0000' in path) {
+            handleToast(getString("file.pathUnavailable", path))
+            return
+        }
+        refreshCurrentDirectory(path.trimEnd('/').ifEmpty { "/" })
+    }
+
+    private fun refreshCurrentDirectory(pathToResolve: String? = null) {
+        listingJob?.cancel()
+        val origin = uiState.value
+        val device = origin.device ?: return
+        _uiState.update { it.copy(isLoading = true, listingError = if (pathToResolve == null) null else it.listingError) }
         listingJob = viewModelScope.launch {
+            var directory = origin
+            var resolving = pathToResolve != null
             try {
+                if (pathToResolve != null) {
+                    val type = readPathType(device, pathToResolve)
+                    ensureActive()
+                    if (!isCurrentDirectory(origin)) return@launch
+                    val destination = when (type) {
+                        DevicePathType.Directory -> pathToResolve
+                        DevicePathType.File -> parentDirectory(pathToResolve)
+                        DevicePathType.Missing -> {
+                            _uiState.update {
+                                it.copy(isLoading = false, toast = getString("file.pathUnavailable", pathToResolve))
+                            }
+                            return@launch
+                        }
+                    }
+                    filterJob?.cancel()
+                    setDirectory(destination, device, loading = true)
+                    directory = uiState.value
+                    resolving = false
+                }
                 val entries = listDirectory(device, directory.parentPath)
                 ensureActive()
                 if (isCurrentDirectory(directory)) {
                     directoryEntries = entries
                     publishEntries(uiState.value.filterStr)
+                    _uiState.update { it.copy(isLoading = false) }
                 }
             } catch (exception: CancellationException) {
                 throw exception
@@ -212,27 +229,37 @@ class FileViewModel internal constructor(
                 // DDMLib can report a cancelled shell read as a TimeoutException.
                 ensureActive()
                 if (isCurrentDirectory(directory)) {
-                    Log.e(TAG, "Could not list ${directory.parentPath}", exception)
-                    handleToast(getString("file.list.failed").format(exception.message.orEmpty()))
+                    val path = if (resolving) pathToResolve.orEmpty() else directory.parentPath
+                    Log.e(TAG, "Could not open $path", exception)
+                    val message = getString("file.list.failed", exception.message.orEmpty())
+                    _uiState.update {
+                        it.copy(isLoading = false, listingError = if (resolving) it.listingError else message, toast = message)
+                    }
                 }
             }
         }
     }
 
     private fun resetDirectory(path: String, device: IDevice?) {
+        setDirectory(path, device, loading = false)
+        refreshCurrentDirectory()
+    }
+
+    private fun setDirectory(path: String, device: IDevice?, loading: Boolean) {
         directoryEntries = emptyList()
         _uiState.update {
             it.copy(
                 device = device,
                 parentPath = path,
                 children = emptyList(),
+                isLoading = loading,
+                listingError = null,
                 filterStr = "",
                 isDragging = false,
                 isSelectionMode = false,
                 selectedFilePaths = emptySet()
             )
         }
-        refreshCurrentDirectory()
     }
 
     private fun navigateToPath(path: String) {
@@ -262,88 +289,6 @@ class FileViewModel internal constructor(
                 )
             )
         }
-    }
-
-    fun getFileTypeInfo(type: Int): FileTypeInfo {
-        return when (type) {
-            FileListingService.TYPE_DIRECTORY -> FileTypeInfo(
-                Icons.Default.Folder,
-                getString("file.directory")
-            )
-
-            FileListingService.TYPE_DIRECTORY_LINK -> FileTypeInfo(
-                Icons.Default.FolderOpen,
-                getString("file.directoryLink")
-            )
-
-            FileListingService.TYPE_BLOCK -> FileTypeInfo(
-                Icons.Default.Storage,
-                getString("file.block")
-            )
-
-            FileListingService.TYPE_CHARACTER -> FileTypeInfo(
-                Icons.Default.DeviceHub,
-                getString("file.character")
-            )
-
-            FileListingService.TYPE_LINK -> FileTypeInfo(Icons.Default.Link, getString("file.link"))
-            FileListingService.TYPE_SOCKET -> FileTypeInfo(
-                Icons.Default.Cable,
-                getString("file.socket")
-            )
-
-            FileListingService.TYPE_FIFO -> FileTypeInfo(
-                Icons.Default.Timeline,
-                getString("file.fifo")
-            )
-
-            FileListingService.TYPE_FILE -> FileTypeInfo(
-                Icons.AutoMirrored.Filled.InsertDriveFile,
-                getString("file.file")
-            )
-
-            else -> FileTypeInfo(Icons.AutoMirrored.Filled.Help, getString("file.other"))
-        }
-    }
-
-
-    /**
-     * 字节转gb单位
-     * @param size 字节数大小
-     */
-    fun byte2Gb(size: String): String {
-        var sizeInt: Int
-
-        if (size.contains(",")) {
-            val split = size.split(",")
-            if (split.size > 1) {
-                val sizeInner = split[1].trim()
-                return byte2Gb(runCatching {
-                    sizeInner.toInt()
-                }.getOrNull()?.toString() ?: "0")
-            }
-        }
-
-        try {
-            sizeInt = size.toInt()
-        } catch (_: Exception) {
-            return "0B"
-        }
-        //获取到的size为：1705230
-        val df = DecimalFormat("0.00") //格式化小数
-        val resultSize: String = if (sizeInt / GB >= 1) {
-            //如果当前Byte的值大于等于1GB
-            df.format((sizeInt / GB.toFloat()).toDouble()) + "GB"
-        } else if (sizeInt / MB >= 1) {
-            //如果当前Byte的值大于等于1MB
-            df.format((sizeInt / MB.toFloat()).toDouble()) + "MB"
-        } else if (sizeInt / KB >= 1) {
-            //如果当前Byte的值大于等于1KB
-            df.format((sizeInt / KB.toFloat()).toDouble()) + "KB"
-        } else {
-            size + "B"
-        }
-        return resultSize
     }
 
     // 拖拽事件处理方法
@@ -406,16 +351,10 @@ class FileViewModel internal constructor(
     }
 
     private suspend fun handleUploadFiles(files: List<String>, directory: FileUiState, device: IDevice) {
-        withContext(Dispatchers.IO) {
-            DeviceOperate.push(
-                device = device,
-                files = files,
-                remotePath = directory.parentPath,
-                autoCloseEnabled = cmdAutoCloseEnabled,
-                autoCloseTimeoutSeconds = cmdAutoCloseTimeoutSeconds,
-                scriptDirectory = File(appStorageAbsolutePath)
-            )
-        }
+        if (files.isEmpty()) return
+        val task = AdbTasks.upload(device, files, directory.parentPath)
+        handleToast(getString("tasks.added"))
+        task.join()
         if (isCurrentDirectory(directory)) refreshCurrentDirectory()
     }
 
@@ -424,21 +363,14 @@ class FileViewModel internal constructor(
         directory: FileUiState,
         device: IDevice
     ) {
+        if (files.isEmpty()) return
         val localPath = FileKit.openDirectoryPicker(getString("file.saveTo"))?.path ?: return
         if (!isCurrentDirectory(directory)) {
             handleToast(getString("file.operation.contextChanged"))
             return
         }
-        withContext(Dispatchers.IO) {
-            DeviceOperate.pull(
-                device = device,
-                files = files.map { it.absolutePath },
-                localPath = localPath,
-                autoCloseEnabled = cmdAutoCloseEnabled,
-                autoCloseTimeoutSeconds = cmdAutoCloseTimeoutSeconds,
-                scriptDirectory = File(appStorageAbsolutePath)
-            )
-        }
+        AdbTasks.download(device, files, localPath)
+        handleToast(getString("tasks.added"))
     }
 
     private suspend fun handleDeleteFiles(
@@ -475,7 +407,7 @@ class FileViewModel internal constructor(
         val path = calculatePath(directory.parentPath, folderName)
         DeviceOperate.mkdir(device, path, 755)
         if (isCurrentDirectory(directory)) {
-            handleToast(getString("file.create.folder.success").format(folderName))
+            handleToast(getString("file.create.folder.success", folderName))
             refreshCurrentDirectory()
         }
     }
@@ -489,7 +421,7 @@ class FileViewModel internal constructor(
         val path = calculatePath(directory.parentPath, fileName)
         DeviceOperate.touch(device, path)
         if (isCurrentDirectory(directory)) {
-            handleToast(getString("file.create.file.success").format(fileName))
+            handleToast(getString("file.create.file.success", fileName))
             refreshCurrentDirectory()
         }
     }
@@ -585,7 +517,7 @@ class FileViewModel internal constructor(
             val fileEntry = getFileEntry(device, favoritePath)
             if (!isCurrentDirectory(directory)) return
             if (fileEntry == null) {
-                handleToast(getString("favorites.pathNotExist").format(favoritePath))
+                handleToast(getString("favorites.pathNotExist", favoritePath))
                 PreferencesUtil.removeFavorite(favoritePath)
                 handleRefreshFavorites()
                 return
@@ -596,7 +528,7 @@ class FileViewModel internal constructor(
         } catch (exception: Exception) {
             Log.e(TAG, "Error navigating to favorite: $favoritePath", exception)
             if (isCurrentDirectory(directory)) {
-                handleToast(getString("favorites.navigationError").format(exception.message.orEmpty()))
+                handleToast(getString("favorites.navigationError", exception.message.orEmpty()))
             }
         }
     }

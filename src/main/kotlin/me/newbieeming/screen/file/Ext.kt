@@ -5,6 +5,7 @@ import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.awtTransferable
 import java.awt.datatransfer.DataFlavor
 import java.io.File
+import java.net.URI
 
 @OptIn(ExperimentalComposeUiApi::class)
 internal fun extractFilesFromEvent(event: DragAndDropEvent): List<String> {
@@ -19,10 +20,13 @@ internal fun extractFilesFromEvent(event: DragAndDropEvent): List<String> {
 
             transferable.isDataFlavorSupported(DataFlavor.stringFlavor) -> {
                 val uriString = transferable.getTransferData(DataFlavor.stringFlavor) as String
-                // 处理 URI 列表格式
                 uriString.lines()
-                    .filter { it.isNotBlank() && it.startsWith("file://") }
-                    .map { it.removePrefix("file://").replace("%20", " ") }
+                    .mapNotNull { line ->
+                        runCatching {
+                            val uri = URI(line.trim())
+                            if (uri.scheme.equals("file", ignoreCase = true)) File(uri).absolutePath else null
+                        }.getOrNull()
+                    }
             }
 
             else -> emptyList()

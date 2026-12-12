@@ -1,572 +1,355 @@
 package me.newbieeming.screen.file
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.ContextMenuArea
-import androidx.compose.foundation.ContextMenuItem
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.HorizontalScrollbar
-import androidx.compose.foundation.TooltipArea
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollbarAdapter
-import androidx.compose.material.DropdownMenu
-import androidx.compose.material.DropdownMenuItem
-import androidx.compose.material.Icon
-import androidx.compose.material.IconButton
-import androidx.compose.material.MaterialTheme
-import androidx.compose.material.Text
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.NoteAdd
-import androidx.compose.material.icons.filled.ArrowOutward
-import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CreateNewFolder
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.DeleteSweep
-import androidx.compose.material.icons.filled.FileDownload
-import androidx.compose.material.icons.filled.FileUpload
-import androidx.compose.material.icons.filled.PhoneAndroid
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.outlined.StarBorder
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material.icons.outlined.Upload
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import me.newbieeming.FILE_SPLIT
-import me.newbieeming.LocalDialogState
+import me.newbieeming.component.uiString
+import me.newbieeming.component.WorkspaceSearch
 import me.newbieeming.ddmlib.ClipboardUtil
-import me.newbieeming.theme.ButtonShape
-import me.newbieeming.util.DialogUtil
-import me.newbieeming.util.InputDialogUtil
+import me.newbieeming.ddmlib.DeviceFileEntry
 
-/**
- * 构建路径面包屑导航数据
- */
-private fun buildPathParts(parentPath: String, rootLabel: String): List<Pair<String, String>> {
-    val rootPath = listOf(Pair(rootLabel, FILE_SPLIT))
+internal sealed interface FilePrompt {
+    val directory: FileUiState
 
-    if (parentPath == FILE_SPLIT) {
-        return rootPath
-    }
+    data class Name(
+        override val directory: FileUiState,
+        val entry: DeviceFileEntry? = null,
+        val folder: Boolean = false
+    ) : FilePrompt
 
-    val cleanPath = parentPath.removePrefix(FILE_SPLIT)
-    val parts = cleanPath.split(FILE_SPLIT).filter { it.isNotEmpty() }
-    val pathPairs = mutableListOf<Pair<String, String>>()
-
-    var currentPath = ""
-    parts.forEachIndexed { index, part ->
-        currentPath = if (index == 0) "$FILE_SPLIT$part" else "$currentPath$FILE_SPLIT$part"
-        pathPairs.add(Pair(part, currentPath))
-    }
-
-    return rootPath + pathPairs
-}
-
-/**
- * 计算父级路径
- */
-private fun getParentPath(currentPath: String): String {
-    return if (currentPath.contains(FILE_SPLIT) && currentPath.lastIndexOf(FILE_SPLIT) > 0) {
-        currentPath.substringBeforeLast(FILE_SPLIT)
-    } else {
-        FILE_SPLIT
-    }
+    data class Delete(override val directory: FileUiState, val entries: List<DeviceFileEntry>) : FilePrompt
 }
 
 @Composable
-fun FileHeader(viewModel: FileViewModel, uiState: FileUiState) {
-    val pathParts = buildPathParts(uiState.parentPath, viewModel.getString("file.root"))
-    val dialogState = LocalDialogState.current
-
-    var showCreateFolderDialog by remember { mutableStateOf(false) }
-    var showCreateFileDialog by remember { mutableStateOf(false) }
-    var showDeleteAllDialog by remember { mutableStateOf(false) }
-    var showDeleteSelectedDialog by remember { mutableStateOf(false) }
-    val selectedFiles = uiState.children.filter { it.absolutePath in uiState.selectedFilePaths }
-    val allSelectedFavorites = uiState.selectedFilePaths.isNotEmpty() &&
-        uiState.selectedFilePaths.all { it in uiState.favorites }
-
+internal fun FileHeader(
+    state: FileUiState,
+    wide: Boolean,
+    editingPath: Boolean,
+    onEditPath: (Boolean) -> Unit,
+    onPathFocus: (Boolean) -> Unit,
+    searchFocus: FocusRequester,
+    onSearchFocus: (Boolean) -> Unit,
+    onEvent: (FileUiEvent) -> Unit,
+    onOperation: (FileUiEvent.FileOperation) -> Unit,
+    onPrompt: (FilePrompt) -> Unit
+) {
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(MaterialTheme.colors.background)
-            .padding(12.dp)
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        BreadcrumbNavigation(
-            viewModel,
-            pathParts = pathParts,
-            onNavigate = { path -> viewModel.onEvent(FileUiEvent.Navigation.NavigateToPath(path)) },
-            onCopyPath = { path -> ClipboardUtil.setSysClipboardText(path.ifEmpty { FILE_SPLIT }) },
-            copyPathLabel = viewModel.getString("file.copyPath")
-        )
-
-        if (uiState.isSelectionMode) {
-            SelectionButtonsRow(
-                selectedCount = uiState.selectedFilePaths.size,
-                onCancelClick = { viewModel.onEvent(FileUiEvent.UI.ToggleSelectionMode) },
-                onExportClick = {
-                    viewModel.onFileOperation(FileUiEvent.FileOperation.DownloadFiles(selectedFiles), uiState)
-                },
-                onFavoriteClick = {
-                    viewModel.onEvent(
-                        FileUiEvent.Favorites.SetFavorites(
-                            filePaths = uiState.selectedFilePaths,
-                            favorite = !allSelectedFavorites
-                        )
-                    )
-                },
-                onDeleteClick = { showDeleteSelectedDialog = true },
-                cancelLabel = viewModel.getString("file.selection.cancel"),
-                selectedLabel = viewModel.getString("file.selection.count")
-                    .format(uiState.selectedFilePaths.size),
-                exportLabel = viewModel.getString("file.export"),
-                favoriteLabel = viewModel.getString(
-                    if (allSelectedFavorites) "favorites.cancel" else "favorites.add"
-                ),
-                allSelectedFavorites = allSelectedFavorites,
-                deleteLabel = viewModel.getString("file.delete")
-            )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            IconButton(
+                onClick = { onEvent(FileUiEvent.Navigation.NavigateToPath(parentDirectory(state.parentPath))) },
+                enabled = state.parentPath != "/"
+            ) { Icon(Icons.Default.ArrowUpward, uiString("file.back")) }
+            PathField(state.parentPath, editingPath, onEditPath, onPathFocus, Modifier.weight(1f)) {
+                onEvent(FileUiEvent.Navigation.OpenPath(it))
+            }
+            if (wide) {
+                SearchField(state.filterStr, searchFocus, onSearchFocus, onEvent, Modifier.width(232.dp))
+            }
+        }
+        if (!wide) SearchField(state.filterStr, searchFocus, onSearchFocus, onEvent, Modifier.fillMaxWidth())
+        if (state.isSelectionMode) {
+            SelectionToolbar(state, onEvent, onOperation, onPrompt)
         } else {
-            FunctionButtonsRow(
-                viewModel = viewModel,
-                showBackButton = uiState.parentPath != FILE_SPLIT,
-                showDelectFilesButton = uiState.children.isNotEmpty(),
-                onBackClick = { viewModel.onEvent(FileUiEvent.Navigation.NavigateToPath(getParentPath(uiState.parentPath))) },
-                onRefreshClick = { viewModel.onEvent(FileUiEvent.Navigation.Refresh) },
-                onNewFolderClick = { showCreateFolderDialog = true },
-                onNewFileClick = { showCreateFileDialog = true },
-                onImportClick = { viewModel.onFileOperation(FileUiEvent.FileOperation.Imported, uiState) },
-                onSelectionClick = { viewModel.onEvent(FileUiEvent.UI.ToggleSelectionMode) },
-                onDeleteAllClick = { showDeleteAllDialog = true },
-                backLabel = viewModel.getString("file.back"),
-                refreshLabel = viewModel.getString("file.refresh"),
-                newFolderLabel = viewModel.getString("file.newFolder"),
-                newFileLabel = viewModel.getString("file.newFile"),
-                importLabel = viewModel.getString("file.importFile"),
-                selectionLabel = viewModel.getString("file.selection.mode"),
-                deleteAllLabel = viewModel.getString("file.deleteAll")
-            )
-        }
-    }
-
-    // 创建文件夹对话框
-    if (showCreateFolderDialog) {
-        InputDialogUtil.showCreateFolderDialog(
-            dialogState = dialogState,
-            title = viewModel.getString("file.newFolder"),
-            onConfirm = { folderName ->
-                viewModel.onFileOperation(FileUiEvent.FileOperation.CreateFolder(folderName), uiState)
-                showCreateFolderDialog = false
-            },
-            onCancel = {
-                showCreateFolderDialog = false
-            }
-        )
-    }
-
-    // 创建文件对话框
-    if (showCreateFileDialog) {
-        InputDialogUtil.showCreateFileDialog(
-            dialogState = dialogState,
-            title = viewModel.getString("file.newFile"),
-            onConfirm = { fileName ->
-                viewModel.onFileOperation(FileUiEvent.FileOperation.CreateFile(fileName), uiState)
-                showCreateFileDialog = false
-            },
-            onCancel = {
-                showCreateFileDialog = false
-            }
-        )
-    }
-
-    // 删除所有文件确认对话框
-    if (showDeleteAllDialog) {
-        DialogUtil.showWarning(
-            dialogState = dialogState,
-            title = viewModel.getString("file.deleteAll"),
-            message = viewModel.getString("file.deleteAll.confirm"),
-            onConfirm = {
-                viewModel.onFileOperation(FileUiEvent.FileOperation.DeleteAllFiles, uiState)
-                showDeleteAllDialog = false
-            },
-            onCancel = { showDeleteAllDialog = false }
-        )
-    }
-
-    if (showDeleteSelectedDialog) {
-        DialogUtil.showWarning(
-            dialogState = dialogState,
-            title = viewModel.getString("file.delete"),
-            message = viewModel.getString("file.selection.delete.confirm")
-                .format(uiState.selectedFilePaths.size),
-            onConfirm = {
-                viewModel.onFileOperation(FileUiEvent.FileOperation.DeleteFiles(selectedFiles), uiState)
-                showDeleteSelectedDialog = false
-            },
-            onCancel = { showDeleteSelectedDialog = false }
-        )
-    }
-}
-
-@Composable
-private fun BreadcrumbNavigation(
-    viewModel: FileViewModel,
-    pathParts: List<Pair<String, String>>,
-    onNavigate: (String) -> Unit,
-    onCopyPath: (String) -> Unit,
-    copyPathLabel: String
-) {
-    val lazyListState = rememberLazyListState()
-
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Box(
-            modifier = Modifier.weight(1f)
-        ) {
-            LazyRow(
-                state = lazyListState,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                itemsIndexed(pathParts) { index, part ->
-                    val isLast = index == pathParts.size - 1
-                    val clickPath = part.second
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        if (index > 0) {
-                            Icon(
-                                Icons.Default.ChevronRight,
-                                contentDescription = "",
-                                tint = MaterialTheme.colors.onBackground
-                            )
-                        }
-
-                        ContextMenuArea(
-                            items = {
-                                listOf(
-                                    ContextMenuItem(copyPathLabel) {
-                                        onCopyPath(clickPath)
-                                    }
-                                )
-                            }
-                        ) {
-                            PathBreadcrumb(
-                                text = part.first,
-                                isRoot = index == 0,
-                                isLast = isLast,
-                                onClick = { onNavigate(clickPath) }
-                            )
-                        }
-                    }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                FilledTonalButton(onClick = { onOperation(FileUiEvent.FileOperation.Imported) }) {
+                    Icon(Icons.Outlined.Upload, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(uiString("file.upload"))
                 }
+                NewFileMenu(state, onPrompt)
+                IconButton(onClick = { onEvent(FileUiEvent.Navigation.Refresh) }) {
+                    Icon(Icons.Default.Refresh, uiString("file.refresh"))
+                }
+                FavoritesMenu(state, onEvent)
+                Spacer(Modifier.weight(1f))
+                DirectoryMenu(state, onEvent, onPrompt)
             }
-
-            HorizontalScrollbar(
-                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
-                adapter = rememberScrollbarAdapter(lazyListState)
-            )
         }
-
-        Spacer(Modifier.width(8.dp))
-        JumpToPathButton(
-            viewModel = viewModel
-        )
     }
-
 }
 
 @Composable
-private fun PathBreadcrumb(
-    text: String,
-    isRoot: Boolean,
-    isLast: Boolean,
-    onClick: () -> Unit
+private fun PathField(
+    path: String,
+    editing: Boolean,
+    onEdit: (Boolean) -> Unit,
+    onFocus: (Boolean) -> Unit,
+    modifier: Modifier,
+    onNavigate: (String) -> Unit
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = Modifier
-            .clip(ButtonShape)
-            .background(
-                if (isLast) MaterialTheme.colors.primary
-                else MaterialTheme.colors.surface
-            )
-            .clickable { onClick() }
-            .padding(horizontal = 8.dp, vertical = 4.dp)
-    ) {
-        if (isRoot) {
-            Icon(
-                Icons.Default.PhoneAndroid,
-                contentDescription = text,
-                tint = if (isLast) MaterialTheme.colors.onPrimary else MaterialTheme.colors.primary,
-                modifier = Modifier.size(14.dp)
+    val pathLabel = uiString("file.path")
+    var input by remember(path, editing) { mutableStateOf(path) }
+    val requester = remember { FocusRequester() }
+    val navigate = {
+        if (input.startsWith('/')) {
+            onNavigate(input)
+            onEdit(false)
+        }
+    }
+    if (editing) {
+        LaunchedEffect(Unit) { requester.requestFocus() }
+        DisposableEffect(Unit) { onDispose { onFocus(false) } }
+        OutlinedTextField(
+            value = input, onValueChange = { input = it },
+            modifier = modifier.focusRequester(requester).onFocusChanged { onFocus(it.isFocused) }
+                .onPreviewKeyEvent {
+                    when {
+                        it.type != KeyEventType.KeyDown -> false
+                        it.key == Key.Enter -> { navigate(); true }
+                        it.key == Key.Escape -> { onEdit(false); true }
+                        else -> false
+                    }
+                },
+            shape = CircleShape,
+            placeholder = { Text(pathLabel) },
+            singleLine = true,
+            isError = !input.startsWith('/'),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+            keyboardActions = KeyboardActions(onGo = { navigate() })
+        )
+    } else {
+        OutlinedButton(
+            onClick = { onEdit(true) },
+            modifier = modifier.heightIn(min = TextFieldDefaults.MinHeight).semantics { contentDescription = pathLabel }
+        ) {
+            Text(
+                path, modifier = Modifier.fillMaxWidth(), maxLines = 1,
+                overflow = TextOverflow.Ellipsis, fontFamily = FontFamily.Monospace
             )
         }
-        Text(
-            text = text,
-            color = if (isLast) MaterialTheme.colors.onPrimary else MaterialTheme.colors.onSurface,
-            fontSize = 14.sp
-        )
     }
 }
 
 @Composable
-private fun FunctionButtonsRow(
-    viewModel: FileViewModel,
-    showBackButton: Boolean,
-    showDelectFilesButton: Boolean,
-    onBackClick: () -> Unit,
-    onRefreshClick: () -> Unit,
-    onNewFolderClick: () -> Unit,
-    onNewFileClick: () -> Unit,
-    onImportClick: () -> Unit,
-    onSelectionClick: () -> Unit,
-    onDeleteAllClick: () -> Unit,
-    backLabel: String,
-    refreshLabel: String,
-    newFolderLabel: String,
-    newFileLabel: String,
-    importLabel: String,
-    selectionLabel: String,
-    deleteAllLabel: String
+private fun SearchField(
+    query: String,
+    focus: FocusRequester,
+    onFocus: (Boolean) -> Unit,
+    onEvent: (FileUiEvent) -> Unit,
+    modifier: Modifier
 ) {
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 8.dp)
-    ) {
-        AnimatedVisibility(visible = showBackButton) {
-            FunctionButton(
-                icon = Icons.AutoMirrored.Filled.ArrowBack,
-                text = backLabel,
-                onClick = onBackClick
-            )
-        }
-
-        FunctionButton(
-            icon = Icons.Default.Refresh,
-            text = refreshLabel,
-            onClick = onRefreshClick
-        )
-
-        if (showDelectFilesButton) {
-            FunctionButton(
-                icon = Icons.Default.Checklist,
-                text = selectionLabel,
-                onClick = onSelectionClick
-            )
-        }
-
-        // 收藏夹按钮
-        FavoritesButton(viewModel)
-
-        FunctionButton(
-            icon = Icons.Default.CreateNewFolder,
-            text = newFolderLabel,
-            onClick = onNewFolderClick
-        )
-
-        FunctionButton(
-            icon = Icons.AutoMirrored.Filled.NoteAdd,
-            text = newFileLabel,
-            onClick = onNewFileClick
-        )
-
-        FunctionButton(
-            icon = Icons.Default.FileUpload,
-            text = importLabel,
-            onClick = onImportClick
-        )
-        if (showDelectFilesButton) {
-            FunctionButton(
-                icon = Icons.Default.DeleteSweep,
-                text = deleteAllLabel,
-                onClick = onDeleteAllClick
-            )
-        }
-    }
+    WorkspaceSearch(
+        query = query,
+        onQueryChange = { onEvent(FileUiEvent.UI.UpdateFilter(it)) },
+        modifier = modifier.focusRequester(focus).onFocusChanged { onFocus(it.isFocused) },
+        placeholder = uiString("file.search")
+    )
 }
 
 @Composable
-private fun SelectionButtonsRow(
-    selectedCount: Int,
-    onCancelClick: () -> Unit,
-    onExportClick: () -> Unit,
-    onFavoriteClick: () -> Unit,
-    onDeleteClick: () -> Unit,
-    cancelLabel: String,
-    selectedLabel: String,
-    exportLabel: String,
-    favoriteLabel: String,
-    allSelectedFavorites: Boolean,
-    deleteLabel: String
-) {
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
-    ) {
-        Text(
-            text = selectedLabel,
-            color = MaterialTheme.colors.onBackground,
-            fontSize = 12.sp,
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
-        )
-        FunctionButton(Icons.Default.Close, cancelLabel, onCancelClick)
-        if (selectedCount > 0) {
-            FunctionButton(
-                if (allSelectedFavorites) Icons.Default.Star else Icons.Outlined.StarBorder,
-                favoriteLabel,
-                onFavoriteClick
-            )
-            FunctionButton(Icons.Default.FileDownload, exportLabel, onExportClick)
-            FunctionButton(Icons.Default.Delete, deleteLabel, onDeleteClick)
-        }
-    }
-}
-
-@Composable
-private fun FunctionButton(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    text: String,
-    onClick: () -> Unit
-) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        modifier = Modifier
-            .clip(ButtonShape)
-            .background(MaterialTheme.colors.surface)
-            .clickable { onClick() }
-            .padding(horizontal = 12.dp, vertical = 6.dp)
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = text,
-            tint = MaterialTheme.colors.primary,
-            modifier = Modifier.size(16.dp)
-        )
-        Text(
-            text = text,
-            color = MaterialTheme.colors.onSurface,
-            fontSize = 12.sp
-        )
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun JumpToPathButton(
-    viewModel: FileViewModel
-) {
-    TooltipArea(tooltip = { Text(viewModel.getString("file.jumpToClipboard")) }) {
-        FunctionButton(
-            icon = Icons.Default.ArrowOutward,
-            text = viewModel.getString("file.jump"),
-            onClick = {
-                viewModel.onEvent(FileUiEvent.Navigation.JumpToClipboardPath)
-            }
-        )
-    }
-}
-
-@Composable
-private fun FavoritesButton(viewModel: FileViewModel) {
-    val uiState = viewModel.uiState.collectAsState().value
+private fun NewFileMenu(state: FileUiState, onPrompt: (FilePrompt) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
-
     Box {
-        FunctionButton(
-            icon = Icons.Default.Star,
-            text = viewModel.getString("favorites.title"),
-            onClick = {
-                viewModel.onEvent(FileUiEvent.Favorites.RefreshFavorites)
-                expanded = true
-            }
-        )
+        IconButton(onClick = { expanded = true }) { Icon(Icons.Default.Add, uiString("file.new")) }
+        DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = { Text(uiString("file.newFolder")) },
+                onClick = { expanded = false; onPrompt(FilePrompt.Name(state, folder = true)) }
+            )
+            DropdownMenuItem(
+                text = { Text(uiString("file.newFile")) },
+                onClick = { expanded = false; onPrompt(FilePrompt.Name(state)) }
+            )
+        }
+    }
+}
 
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-            modifier = Modifier.width(300.dp)
-        ) {
-            if (uiState.favorites.isEmpty()) {
+@Composable
+private fun FavoritesMenu(state: FileUiState, onEvent: (FileUiEvent) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { onEvent(FileUiEvent.Favorites.RefreshFavorites); expanded = true }) {
+            Icon(Icons.Default.StarBorder, uiString("favorites.title"))
+        }
+        DropdownMenu(expanded, onDismissRequest = { expanded = false }, modifier = Modifier.widthIn(max = 360.dp)) {
+            if (state.favorites.isEmpty()) {
+                DropdownMenuItem(text = { Text(uiString("favorites.empty")) }, enabled = false, onClick = {})
+            }
+            for (path in state.favorites) {
                 DropdownMenuItem(
-                    onClick = { },
-                    enabled = false
-                ) {
-                    Text(
-                        text = viewModel.getString("favorites.empty"),
-                        color = MaterialTheme.colors.onSurface.copy(alpha = 0.6f)
-                    )
-                }
-            } else {
-                uiState.favorites.forEach { path ->
-                    DropdownMenuItem(
-                        onClick = {
-                            viewModel.onEvent(FileUiEvent.Navigation.NavigateToFavorite(path))
-                            expanded = false
+                    text = { Text(path, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                    trailingIcon = {
+                        IconButton(onClick = { onEvent(FileUiEvent.Favorites.ToggleFavorite(path)) }) {
+                            Icon(Icons.Default.Close, uiString("favorites.cancel"))
                         }
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = path,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 1,
-                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
-                            )
-                            IconButton(
-                                onClick = {
-                                    viewModel.onEvent(FileUiEvent.Favorites.ToggleFavorite(path))
-                                },
-                                modifier = Modifier.size(24.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = viewModel.getString("favorites.remove"),
-                                    tint = MaterialTheme.colors.onSurface.copy(alpha = 0.6f),
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        }
+                    },
+                    onClick = {
+                        expanded = false
+                        onEvent(FileUiEvent.Navigation.NavigateToFavorite(path))
                     }
-                }
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun DirectoryMenu(state: FileUiState, onEvent: (FileUiEvent) -> Unit, onPrompt: (FilePrompt) -> Unit) {
+    var expanded by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { expanded = true }) { Icon(Icons.Default.MoreVert, uiString("action.more")) }
+        DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+            DropdownMenuItem(
+                text = { Text(uiString("file.selection.mode")) },
+                onClick = { expanded = false; onEvent(FileUiEvent.UI.ToggleSelectionMode) }
+            )
+            DropdownMenuItem(
+                text = { Text(uiString("file.copyPath")) },
+                onClick = {
+                    expanded = false
+                    ClipboardUtil.setSysClipboardText(state.parentPath)
+                    onEvent(FileUiEvent.UI.Toast(uiString("file.copyPath.success")))
+                }
+            )
+            DropdownMenuItem(
+                text = { Text(uiString("file.jumpToClipboard")) },
+                onClick = { expanded = false; onEvent(FileUiEvent.Navigation.JumpToClipboardPath) }
+            )
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        uiString(if (state.filterStr.isBlank()) "file.deleteVisible" else "file.deleteFiltered"),
+                        color = if (state.children.isEmpty()) MaterialTheme.colorScheme.onSurfaceVariant
+                        else MaterialTheme.colorScheme.error
+                    )
+                },
+                enabled = state.children.isNotEmpty() && !state.isLoading,
+                onClick = { expanded = false; onPrompt(FilePrompt.Delete(state, state.children)) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun SelectionToolbar(
+    state: FileUiState,
+    onEvent: (FileUiEvent) -> Unit,
+    onOperation: (FileUiEvent.FileOperation) -> Unit,
+    onPrompt: (FilePrompt) -> Unit
+) {
+    val files = state.children.filter { it.absolutePath in state.selectedFilePaths }
+    val allFavorites = files.isNotEmpty() && files.all { it.absolutePath in state.favorites }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = { onEvent(FileUiEvent.UI.ToggleSelectionMode) }) {
+            Icon(Icons.Default.Close, uiString("file.selection.cancel"))
+        }
+        Text(uiString("file.selection.count", files.size), modifier = Modifier.weight(1f))
+        TextButton(onClick = { onEvent(FileUiEvent.UI.SelectAllFiles) }) { Text(uiString("file.selectAll")) }
+        var expanded by remember { mutableStateOf(false) }
+        Box {
+            IconButton(onClick = { expanded = true }, enabled = files.isNotEmpty()) {
+                Icon(Icons.Default.MoreVert, uiString("action.more"))
+            }
+            DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+                DropdownMenuItem(
+                    text = { Text(uiString("file.download")) },
+                    onClick = { expanded = false; onOperation(FileUiEvent.FileOperation.DownloadFiles(files)) }
+                )
+                DropdownMenuItem(
+                    text = { Text(uiString(if (allFavorites) "favorites.cancel" else "favorites.add")) },
+                    onClick = {
+                        expanded = false
+                        onEvent(FileUiEvent.Favorites.SetFavorites(files.map { it.absolutePath }.toSet(), !allFavorites))
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text(uiString("file.delete"), color = MaterialTheme.colorScheme.error) },
+                    onClick = { expanded = false; onPrompt(FilePrompt.Delete(state, files)) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun FilePromptDialog(
+    prompt: FilePrompt,
+    onDismiss: () -> Unit,
+    onConfirm: (FileUiEvent.FileOperation) -> Unit
+) {
+    when (prompt) {
+        is FilePrompt.Name -> {
+            var name by remember(prompt) { mutableStateOf(prompt.entry?.name.orEmpty()) }
+            val focus = remember { FocusRequester() }
+            val valid = name.isNotBlank() && name != "." && name != ".." && '/' !in name && '\u0000' !in name
+            val title = when {
+                prompt.entry != null -> uiString("file.rename")
+                prompt.folder -> uiString("file.newFolder")
+                else -> uiString("file.newFile")
+            }
+            val submit = {
+                if (valid) onConfirm(
+                    when {
+                        prompt.entry != null -> FileUiEvent.FileOperation.RenameFile(prompt.entry.absolutePath, name)
+                        prompt.folder -> FileUiEvent.FileOperation.CreateFolder(name)
+                        else -> FileUiEvent.FileOperation.CreateFile(name)
+                    }
+                )
+            }
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                title = { Text(title) },
+                text = {
+                    LaunchedEffect(Unit) { focus.requestFocus() }
+                    OutlinedTextField(
+                        value = name, onValueChange = { name = it }, singleLine = true,
+                        modifier = Modifier.fillMaxWidth().focusRequester(focus).onPreviewKeyEvent {
+                            if (it.type == KeyEventType.KeyDown && it.key == Key.Enter) { submit(); true }
+                            else false
+                        },
+                        isError = name.isNotEmpty() && !valid,
+                        label = { Text(uiString("file.column.name")) },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { submit() })
+                    )
+                },
+                confirmButton = { TextButton(onClick = submit, enabled = valid) { Text(uiString("button.confirm")) } },
+                dismissButton = { TextButton(onClick = onDismiss) { Text(uiString("button.cancel")) } }
+            )
+        }
+        is FilePrompt.Delete -> AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text(uiString("file.confirmDelete", prompt.entries.size)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(prompt.directory.device?.serialNumber.orEmpty() + " · " + prompt.directory.parentPath)
+                    if (prompt.entries.size == 1) Text(prompt.entries.single().name)
+                    Text(uiString("file.deletePermanent"))
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { onConfirm(FileUiEvent.FileOperation.DeleteFiles(prompt.entries)) }) {
+                    Text(uiString("file.delete"), color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = { TextButton(onClick = onDismiss) { Text(uiString("button.cancel")) } }
+        )
     }
 }

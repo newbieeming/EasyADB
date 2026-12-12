@@ -4,6 +4,7 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.awtTransferable
+import me.newbieeming.component.uiString
 import me.newbieeming.model.DialogState
 import me.newbieeming.screen.file.extractFilesFromEvent
 import java.awt.datatransfer.DataFlavor
@@ -44,8 +45,8 @@ object GlobalDragHandler {
     ) {
         DialogUtil.showConfirm(
             dialogState = dialogState,
-            title = DialogUtil.strings.get("dialog.title.tip"),
-            message = "是否安装 ${File(apkPath).name}",
+            title = uiString("task.install"),
+            message = uiString("task.install.confirm", File(apkPath).name),
             confirmText = DialogUtil.strings.get("button.install"),
             onConfirm = { onInstall(apkPath) },
             onCancel = {}

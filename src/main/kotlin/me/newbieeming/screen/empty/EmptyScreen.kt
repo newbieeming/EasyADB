@@ -1,114 +1,63 @@
 package me.newbieeming.screen.empty
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.Icon
-import androidx.compose.material.MaterialTheme
-import androidx.compose.material.Text
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PhonelinkOff
-import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.outlined.PhonelinkOff
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.lifecycle.viewmodel.compose.viewModel
-import me.newbieeming.screen.navigation.NaviUiEvent
-import me.newbieeming.screen.navigation.NaviViewModule
+import com.android.ddmlib.IDevice
+import me.newbieeming.component.uiString
+import me.newbieeming.ddmlib.DeviceManager
 
 @Composable
-fun EmptyScreen(viewModel: NaviViewModule = viewModel()) {
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                if (MaterialTheme.colors.secondary == MaterialTheme.colors.background) {
-                    MaterialTheme.colors.surface
-                } else MaterialTheme.colors.secondary
-            )
-            .padding(32.dp),
-        contentAlignment = Alignment.Center
+fun EmptyScreen() {
+    val connections by DeviceManager.connections.collectAsState()
+    val selectable = connections.any { it.state == IDevice.DeviceState.ONLINE }
+    val unauthorized = connections.any { it.state == IDevice.DeviceState.UNAUTHORIZED }
+    val title = when {
+        selectable -> "device.select"
+        unauthorized -> "device.unauthorized"
+        else -> "empty.device.title"
+    }
+    val message = when {
+        selectable -> "device.detachedHint"
+        unauthorized -> "device.authorizeHint"
+        else -> "empty.device.description"
+    }
+    Column(
+        Modifier.fillMaxSize().padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(24.dp)
-        ) {
-            // 设备未连接图标
-            Icon(
-                imageVector = Icons.Default.PhonelinkOff,
-                contentDescription = "No device connected",
-                tint = MaterialTheme.colors.onSurface.copy(alpha = 0.6f),
-                modifier = Modifier.size(120.dp)
-            )
-
-            // 主标题
-            Text(
-                text = viewModel.getString("empty.device.title"),
-                style = MaterialTheme.typography.h4.copy(
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 28.sp
-                ),
-                color = MaterialTheme.colors.onSurface,
-                textAlign = TextAlign.Center
-            )
-
-            // 副标题说明
-            Text(
-                text = viewModel.getString("empty.device.description"),
-                style = MaterialTheme.typography.body1.copy(
-                    fontSize = 16.sp,
-                    lineHeight = 24.sp
-                ),
-                color = MaterialTheme.colors.onSurface.copy(alpha = 0.7f),
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(horizontal = 16.dp)
-            )
-
-            // 刷新按钮
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colors.primary)
-                    .clickable {
-                        viewModel.onEvent(NaviUiEvent.DeviceManagement.RefreshDevice)
-                    }
-                    .padding(horizontal = 24.dp, vertical = 12.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Refresh,
-                    contentDescription = "Refresh",
-                    tint = MaterialTheme.colors.onPrimary,
-                    modifier = Modifier.size(20.dp)
-                )
-                Text(
-                    text = viewModel.getString("empty.device.refresh"),
-                    color = MaterialTheme.colors.onPrimary,
-                    style = MaterialTheme.typography.button.copy(
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                )
+        Icon(
+            Icons.Outlined.PhonelinkOff, null, modifier = Modifier.size(40.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.height(16.dp))
+        Text(
+            uiString(title),
+            style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center
+        )
+        Spacer(Modifier.height(8.dp))
+        Text(
+            uiString(message),
+            modifier = Modifier.widthIn(max = 420.dp), textAlign = TextAlign.Center,
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        if (!selectable) {
+            Spacer(Modifier.height(16.dp))
+            FilledTonalButton(onClick = DeviceManager::refreshDevices) {
+                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text(uiString("empty.device.refresh"))
             }
-
-            // 帮助提示
-            Text(
-                text = viewModel.getString("empty.device.tip"),
-                style = MaterialTheme.typography.caption.copy(
-                    fontSize = 12.sp
-                ),
-                color = MaterialTheme.colors.onSurface.copy(alpha = 0.5f),
-                textAlign = TextAlign.Center,
-                modifier = Modifier.padding(top = 16.dp)
-            )
         }
     }
 }

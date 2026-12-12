@@ -4,11 +4,11 @@ import com.android.ddmlib.IDevice
 import com.android.ddmlib.IShellOutputReceiver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
-import org.jetbrains.skiko.hostOs
 import java.awt.Image
 import java.io.ByteArrayOutputStream
-import java.io.File
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.util.UUID
@@ -20,9 +20,7 @@ object DeviceOperate {
     private val device
         get() = DeviceManager.device.value
 
-    private const val CMD_CLOSE_TIMEOUT = 3
     private const val SHELL_TIMEOUT_MS = 10_000L
-    private val windowsDeviceNames = Regex("(?i)(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]|CONIN\\$|CONOUT\\$)")
 
     /**
      * top命令查询的字段
@@ -31,29 +29,29 @@ object DeviceOperate {
         listOf("pid", "user", "%cpu", "time+", "%mem", "virt", "res", "shr", "name")
     val topHeadColumns = listOf("pid", "user", "cpu", "time", "mem", "virt", "res", "shr")
 
-    suspend fun startApp(packageName: String) {
-        val activity = getLaunchActivity(packageName)
-        if (activity.isBlank()) shell("monkey -p $packageName -v 1") else shell(
-            "am start $activity"
-        )
+    suspend fun startApp(packageName: String, target: IDevice? = device) {
+        val activity = getLaunchActivity(packageName, target)
+        val command = if (activity.isBlank()) "monkey -p ${quoteShellArgument(packageName)} -v 1"
+            else "am start ${quoteShellArgument(activity)}"
+        target?.let { checkedShell(it, command) }
     }
 
-    fun forceStop(applicationName: String) {
+    fun forceStop(applicationName: String, target: IDevice? = device) {
         Log.i(TAG, "adb shell force-stop $applicationName")
-        device?.forceStop(applicationName)
+        target?.forceStop(applicationName)
     }
 
-    fun clear(applicationName: String) {
-        shell("pm clear $applicationName")
+    suspend fun clear(applicationName: String, target: IDevice? = device) {
+        target?.let { checkedShell(it, "pm clear ${quoteShellArgument(applicationName)}") }
     }
 
     /**
      * 需要设备root后，未root的机器推荐forceStop
      */
-    fun kill(pids: List<String>) {
-        val pidStr = pids.joinToString(" ")
+    suspend fun kill(pids: List<String>, target: IDevice? = device) {
+        val pidStr = pids.joinToString(" ") { requireNotNull(it.toIntOrNull()?.takeIf { pid -> pid > 0 }).toString() }
         Log.i(TAG, "adb shell kill $pidStr")
-        shell("kill $pidStr")
+        target?.let { checkedShell(it, "kill $pidStr") }
     }
 
     suspend fun rm(device: IDevice, paths: List<String>) {
@@ -77,14 +75,14 @@ object DeviceOperate {
         checkedShell(device, "mv -- ${remotePathArgument(start)} ${remotePathArgument(end)}")
     }
 
-    fun inputKey(key: Int) {
+    fun inputKey(key: Int, target: IDevice? = device) {
         Log.i(TAG, "adb shell input keyevent $key")
-        shell("input keyevent $key")
+        shell("input keyevent $key", target)
     }
 
-    fun reboot() {
+    fun reboot(target: IDevice? = device) {
         Log.i(TAG, "adb reboot")
-        device?.reboot(null)
+        target?.reboot(null)
     }
 
     suspend fun path(packageName: String): String {
@@ -104,8 +102,8 @@ object DeviceOperate {
      * 查找应用启动activity
      * @param packageName 包名
      */
-    private suspend fun getLaunchActivity(packageName: String): String {
-        val launchActivity = queryShell("dumpsys package $packageName -A 1 MAIN")
+    private suspend fun getLaunchActivity(packageName: String, target: IDevice?): String {
+        val launchActivity = queryShell("dumpsys package ${quoteShellArgument(packageName)} -A 1 MAIN", target)
         if (launchActivity.isBlank()) return ""
         val outLines = launchActivity.lines()
         if (outLines.isEmpty()) {
@@ -122,79 +120,24 @@ object DeviceOperate {
         }
     }
 
-    fun push(
-        device: IDevice,
-        files: List<String>,
-        remotePath: String,
-        autoCloseEnabled: Boolean = true,
-        autoCloseTimeoutSeconds: Int = CMD_CLOSE_TIMEOUT,
-        scriptDirectory: File
-    ) {
-        val adb = adbCommand(device, "push")
-        val commands = files.map { path ->
-            adb + listOf(path, "${remotePath.trimEnd('/')}/${File(path).name}")
-        }
-        AdbTerminal.launch(commands, scriptDirectory, autoCloseEnabled, autoCloseTimeoutSeconds)
-    }
-
-    fun pull(
-        device: IDevice,
-        files: List<String>,
-        localPath: String,
-        autoCloseEnabled: Boolean = true,
-        autoCloseTimeoutSeconds: Int = CMD_CLOSE_TIMEOUT,
-        scriptDirectory: File
-    ) {
-        val adb = adbCommand(device, "pull")
-        val commands = files.map { path ->
-            adb + listOf(path, downloadFile(localPath, path.substringAfterLast('/')).path)
-        }
-        AdbTerminal.launch(commands, scriptDirectory, autoCloseEnabled, autoCloseTimeoutSeconds)
-    }
-
-    fun install(
-        device: IDevice,
-        localApkPath: String,
-        autoCloseTimeoutSeconds: Int = CMD_CLOSE_TIMEOUT,
-        autoCloseEnabled: Boolean = true,
-        scriptDirectory: File
-    ) {
-        val command = adbCommand(device, "install") + localApkPath
-        AdbTerminal.launch(listOf(command), scriptDirectory, autoCloseEnabled, autoCloseTimeoutSeconds)
-    }
-
-    private fun adbCommand(device: IDevice, operation: String) =
-        listOf(DeviceManager.adbExecutablePath.value, "-s", device.serialNumber, operation)
-
-    private fun downloadFile(directory: String, name: String): File {
-        require(name.isNotEmpty() && name != "." && name != "..") { "Invalid download filename" }
-        if (hostOs.isWindows) {
-            require(
-                name.last() !in " ." && name.none { it < ' ' || it in "<>:\"/\\|?*" } &&
-                    !windowsDeviceNames.matches(name.substringBefore('.').trimEnd())
-            ) { "Windows does not support this filename: $name" }
-        }
-        return File(directory, name)
-    }
-
     /**
      * 卸载应用
      * @param packageName 应用包名
      * @return null success else error msg
      */
-    fun uninstall(packageName: String): String? {
-        return device?.uninstallPackage(packageName)
+    fun uninstall(packageName: String, target: IDevice? = device): String? {
+        return target?.uninstallPackage(packageName)
     }
 
     /**
      * 截图
      */
-    fun screenshot(): Image? {
-        return device?.screenshot?.asBufferedImage()
+    fun screenshot(target: IDevice? = device): Image? {
+        return target?.screenshot?.asBufferedImage()
     }
 
-    suspend fun findCurrentActivity(): String {
-        val shell = queryShell("dumpsys window | grep mCurrentFocus")
+    suspend fun findCurrentActivity(target: IDevice? = device): String {
+        val shell = queryShell("dumpsys window | grep mCurrentFocus", target)
         val regex = Regex(pattern = """\s\S+/\S+}""")
         return regex.find(shell)?.value?.replace("}", "")?.trim() ?: ""
     }
@@ -206,38 +149,63 @@ object DeviceOperate {
             DirectoryListing.parse(parentPath, listing)
         }
 
+    suspend fun pathType(device: IDevice, path: String): DevicePathType = runInterruptible(Dispatchers.IO) {
+        val target = remotePathArgument(path)
+        val command = "if [ -d $target ]; then printf directory; " +
+            "elif [ -e $target ] || [ -L $target ]; then printf file; else printf missing; fi"
+        when (checkedShellOutput(device, command, SHELL_TIMEOUT_MS)) {
+            "directory" -> DevicePathType.Directory
+            "file" -> DevicePathType.File
+            "missing" -> DevicePathType.Missing
+            else -> throw IOException("ADB returned an invalid path type")
+        }
+    }
+
+    suspend fun fileMetadata(device: IDevice, path: String): DeviceFileMetadata? =
+        runInterruptible(Dispatchers.IO) {
+            val format = "%a|%s|%u|%g|%U|%G|%x|%y|%z|%i|%h"
+            val command = "stat -c ${quoteShellArgument(format)} -- ${remotePathArgument(path)}"
+            try {
+                parseFileMetadata(checkedShellOutput(device, command, SHELL_TIMEOUT_MS))
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (_: Exception) {
+                null
+            }
+        }
+
     /**
      * 控制状态栏
      * @param show 显示、隐藏
      */
-    fun controlStatusbar(show: Boolean) {
-        shell("service call statusbar ${if (show) 1 else 2}")
+    fun controlStatusbar(show: Boolean, target: IDevice? = device) {
+        shell("service call statusbar ${if (show) 1 else 2}", target)
     }
 
-    fun openSettings() {
-        shell("am start  -n com.android.settings/com.android.settings.Settings")
+    fun openSettings(target: IDevice? = device) {
+        shell("am start -n com.android.settings/com.android.settings.Settings", target)
     }
 
-    fun tcpip(port: Int = 5555) {
-        CmdUtil.run("${DeviceManager.adbExecutablePath.value} -s ${device?.serialNumber} tcpip $port")
+    suspend fun tcpip(port: Int = 5555, target: IDevice? = device) {
+        if (target != null) AdbTransfer.tcpip(target, DeviceManager.adbExecutablePath.value, port)
     }
 
     /**
      * 清理logcat缓存
      */
-    fun logcatC() = shell("logcat -c")
+    fun logcatC(target: IDevice? = device) = shell("logcat -c", target)
 
     /**
      * 获取安装应用列表
      * @param filter 过滤关键词
      * @param thirdApp 是否第三方应用
      */
-    suspend fun getAppList(filter: String, thirdApp: Boolean = false): List<AppInfo> {
+    suspend fun getAppList(filter: String, thirdApp: Boolean = false, target: IDevice? = device): List<AppInfo> {
         val thirdPostfix = if (thirdApp) " -3" else ""
         val postfix = if (filter.isEmpty()) "" else " | grep -E '$filter'"
         val command = "pm list packages -f $thirdPostfix$postfix"
         Log.d(TAG, command)
-        val result = queryShell(command)
+        val result = queryShell(command, target)
         return result.split("\n")
             .filter { it.isNotBlank() }
             .mapNotNull { line ->
@@ -255,48 +223,25 @@ object DeviceOperate {
             }
     }
 
-    suspend fun getAppVersion(packageName: String): Map<String, String> {
-        val command = "dumpsys package $packageName | grep version"
-        val result = queryShell(command)
-
-        val versionMap = mutableMapOf<String, String>()
-
-        result.split("\n").forEach { line ->
-            val trimmedLine = line.trim()
-            if (trimmedLine.contains("versionCode=")) {
-                val versionCode = trimmedLine.substringAfter("versionCode=").substringBefore(" ")
-                versionMap["versionCode"] = versionCode
-            }
-
-            if (trimmedLine.contains("minSdk=")) {
-                val minSdk = trimmedLine.substringAfter("minSdk=").substringBefore(" ")
-                versionMap["minSdk"] = minSdk
-            }
-
-            if (trimmedLine.contains("targetSdk=")) {
-                val targetSdk = trimmedLine.substringAfter("targetSdk=").substringBefore(" ")
-                versionMap["targetSdk"] = targetSdk
-            }
-
-            if (trimmedLine.contains("versionName=")) {
-                val versionName = trimmedLine.substringAfter("versionName=").trim()
-                versionMap["versionName"] = versionName
-            }
-        }
-
-        return versionMap
-    }
+    internal suspend fun packagePaths(packageName: String, target: IDevice): List<String> =
+        queryShell("pm path ${quoteShellArgument(packageName)}", target).lineSequence()
+            .map(String::trim).filter { it.startsWith("package:/") }
+            .map { it.removePrefix("package:") }.distinct().toList()
 
     /**
      * 获取文件大小并格式化为合适的单位
-     * @param packageName 文件包名
+     * @param paths APK 文件路径
      * @return 格式化后的文件大小字符串（GB、MB或KB）
      */
-    suspend fun getFileSize(packageName: String): String {
+    internal suspend fun getFileSize(paths: List<String>, target: IDevice): String {
         return try {
-            val command = "pm path $packageName | cut -d: -f2 | xargs stat -c %s"
-            val result = queryShell(command)
-            val sizeInBytes = result.trim().toLongOrNull() ?: 0L
+            if (paths.isEmpty()) return ""
+            val arguments = paths.joinToString(" ", transform = ::quoteShellArgument)
+            val command = "stat -c %s -- $arguments"
+            val result = queryShell(command, target)
+            val sizes = result.lineSequence().mapNotNull { it.trim().toLongOrNull() }.toList()
+            if (sizes.isEmpty()) return ""
+            val sizeInBytes = sizes.sum()
 
             when {
                 sizeInBytes >= 1024 * 1024 * 1024 -> {
@@ -318,6 +263,8 @@ object DeviceOperate {
                     "$sizeInBytes B"
                 }
             }
+        } catch (exception: CancellationException) {
+            throw exception
         } catch (_: Exception) {
             "Unknown"
         }
@@ -326,18 +273,18 @@ object DeviceOperate {
     /**
      * 获取当前进程信息
      */
-    suspend fun getProcessList(filter: String): List<ProcessInfo> {
+    suspend fun getProcessList(filter: String, target: IDevice? = device): List<ProcessInfo> {
         // 第一次尝试：使用 `top -b -n 1 -o <column>` 格式
         val postfix = if (filter.isEmpty()) "" else " | grep -E '$filter'"
         val command = topColumns.joinToString(" -o ", "top -b -n 1 -o ", postfix)
         Log.d(TAG, "command = $command")
-        val result = queryShell(command)
+        val result = queryShell(command, target)
         var processes = parseTopOutput(result, topColumns)
 
         // 如果第一次解析失败（可能是旧版 top），尝试通用 `top -n 1` 格式
         if (processes.isEmpty()) {
             val cmd = "top -n 1$postfix"
-            val fallbackResult = queryShell(cmd)
+            val fallbackResult = queryShell(cmd, target)
             val fallbackColumns = fallbackResult.split("\n")
                 .firstOrNull { it.trim().startsWith("PID") }
                 ?.trim()
@@ -398,18 +345,21 @@ object DeviceOperate {
                     args = process["args"] ?: "",
                 )
             }
-            .filter { it.args != "top -b -n 1" } // 过滤掉 top 命令自身的进程
+            .filter { it.pid.toIntOrNull()?.let { pid -> pid > 0 } == true && it.args != "top -b -n 1" }
+            .distinctBy(ProcessInfo::pid)
     }
 
-    fun shell(command: String) = device?.executeShellCommand(command, EmptyReceiver())
+    fun shell(command: String, target: IDevice? = device) =
+        target?.executeShellCommand(command, EmptyReceiver(), SHELL_TIMEOUT_MS, TimeUnit.MILLISECONDS)
 
-    suspend fun queryShell(command: String): String {
-        val target = device ?: return ""
+    suspend fun queryShell(command: String, target: IDevice? = device): String {
+        if (target == null) return ""
         return try {
             readShellOutput(target, command)
         } catch (exception: CancellationException) {
             throw exception
         } catch (exception: Exception) {
+            currentCoroutineContext().ensureActive()
             Log.e(TAG, "ADB shell query failed: $command", exception)
             ""
         }
@@ -447,16 +397,32 @@ object DeviceOperate {
         collectShellOutput(device, command, timeoutMillis).replace("\r\n", "\n").trimEnd('\r', '\n')
     }
 
-    private fun collectShellOutput(device: IDevice, command: String, timeoutMillis: Long): String {
+    internal suspend fun readShellBytes(
+        device: IDevice, command: String, maxBytes: Int
+    ): ByteArray = runInterruptible(Dispatchers.IO) {
+        collectShellBytes(device, command, SHELL_TIMEOUT_MS, maxBytes)
+    }
+
+    private fun collectShellOutput(device: IDevice, command: String, timeoutMillis: Long): String =
+        Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(collectShellBytes(device, command, timeoutMillis))).toString()
+
+    private fun collectShellBytes(
+        device: IDevice, command: String, timeoutMillis: Long, maxBytes: Int = Int.MAX_VALUE
+    ): ByteArray {
         val output = ByteArrayOutputStream()
+        var limitReached = false
         val receiver = object : IShellOutputReceiver {
-            override fun isCancelled() = Thread.currentThread().isInterrupted
+            override fun isCancelled() = limitReached || Thread.currentThread().isInterrupted
             override fun addOutput(data: ByteArray, offset: Int, length: Int) {
-                output.write(data, offset, length)
+                if (length > maxBytes - output.size()) limitReached = true
+                if (!limitReached) output.write(data, offset, length)
             }
             override fun flush() = Unit
         }
         device.executeShellCommand(command, receiver, timeoutMillis, timeoutMillis, TimeUnit.MILLISECONDS)
-        return Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(output.toByteArray())).toString()
+        if (limitReached) throw IOException("ADB metadata exceeds the read limit")
+        return output.toByteArray()
     }
 }
+
+internal fun quoteShellArgument(value: String): String = "'${value.replace("'", "'\\''")}'"

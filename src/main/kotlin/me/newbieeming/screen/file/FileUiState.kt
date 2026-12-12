@@ -7,12 +7,13 @@ data class FileUiState(
     val device: IDevice? = null,
     val parentPath: String = "/sdcard",
     val children: List<DeviceFileEntry> = emptyList(),
+    val isLoading: Boolean = false,
+    val listingError: String? = null,
     val isDragging: Boolean = false,  // 是否处于拖拽状态
     val uploadTipText: String = "", // 上传提示文本
     val toast: String = "",
     val filterStr: String = "",
     val favorites: List<String> = emptyList(), // 收藏夹列表
-    val showFavoritesDropdown: Boolean = false, // 是否显示收藏夹下拉菜单
     val isSelectionMode: Boolean = false, // 是否为选中模式
     val selectedFilePaths: Set<String> = emptySet() // 选中的文件路径列表
 )

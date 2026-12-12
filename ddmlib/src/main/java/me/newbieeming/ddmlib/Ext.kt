@@ -20,12 +20,19 @@ val IDevice.productName: String?
 val IDevice.socModel: String?
     get() = getProperty("ro.soc.model")
 
-suspend fun cpuCoreSize() = DeviceOperate.queryShell("cat /proc/cpuinfo | grep processor | wc -l")
+suspend fun cpuCoreSize(device: IDevice? = DeviceManager.device.value) =
+    DeviceOperate.queryShell("cat /proc/cpuinfo | grep processor | wc -l", device)
 
-suspend fun wmSize() = DeviceOperate.queryShell("wm size | awk '{print \$NF}'")
+suspend fun wmSize(device: IDevice? = DeviceManager.device.value) =
+    DeviceOperate.queryShell("wm size | awk '{print \$NF}'", device).lineSequence().lastOrNull(String::isNotBlank).orEmpty()
 
-suspend fun ipAddress() = DeviceOperate.queryShell("ifconfig wlan0 |  grep addr:1 |  awk  '{print $2}'")
+suspend fun ipAddress(device: IDevice? = DeviceManager.device.value): String {
+    val result = DeviceOperate.queryShell("ifconfig wlan0", device)
+    return Regex("""\binet\s+(?:addr:)?(\d+\.\d+\.\d+\.\d+)""").find(result)?.groupValues?.get(1).orEmpty()
+}
 
-suspend fun memorySize() = DeviceOperate.queryShell("cat /proc/meminfo | grep MemTotal | awk '{print \$2/1024}'")
+suspend fun memorySize(device: IDevice? = DeviceManager.device.value) =
+    DeviceOperate.queryShell("cat /proc/meminfo | grep MemTotal | awk '{print \$2/1024}'", device)
 
-suspend fun batteryLevel() = DeviceOperate.queryShell("dumpsys battery | grep level| awk '{print \$2}'")
+suspend fun batteryLevel(device: IDevice? = DeviceManager.device.value) =
+    DeviceOperate.queryShell("dumpsys battery | grep level| awk '{print \$2}'", device)

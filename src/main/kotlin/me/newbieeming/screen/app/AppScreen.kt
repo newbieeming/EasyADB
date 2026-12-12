@@ -1,534 +1,470 @@
 package me.newbieeming.screen.app
 
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.TooltipArea
-import androidx.compose.foundation.background
-import androidx.compose.foundation.hoverable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsHoveredAsState
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material.Icon
-import androidx.compose.material.IconButton
-import androidx.compose.material.MaterialTheme
-import androidx.compose.material.Text
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Cancel
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.outlined.CleaningServices
-import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.outlined.Android
 import androidx.compose.material.icons.outlined.ContentCopy
-import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.PlayArrow
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Stop
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.SearchBarDefaults
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.viewmodel.compose.viewModel
-import me.newbieeming.LocalDialogState
+import com.android.ddmlib.IDevice
+import me.newbieeming.LocalSnackbarHostState
+import me.newbieeming.component.DetailField
+import me.newbieeming.component.DesktopFilterChip
+import me.newbieeming.component.PaneHeader
+import me.newbieeming.component.WorkspaceEmpty
+import me.newbieeming.component.WorkspaceSearch
+import me.newbieeming.component.uiString
+import me.newbieeming.ddmlib.ApkMetadata
 import me.newbieeming.ddmlib.AppInfo
+import me.newbieeming.ddmlib.AppPackageDetails
 import me.newbieeming.ddmlib.ClipboardUtil
-import me.newbieeming.ddmlib.DeviceOperate
-import me.newbieeming.ddmlib.Log
+import me.newbieeming.ddmlib.DeviceManager
+import me.newbieeming.ddmlib.ManifestMetaData
 import me.newbieeming.ddmlib.ProcessInfo
 import me.newbieeming.ddmlib.loadInfo
-import me.newbieeming.theme.CardShape
-import me.newbieeming.theme.blue_primary
-import me.newbieeming.theme.green_primary
-import me.newbieeming.theme.yellow_primary
-import me.newbieeming.util.DialogUtil
-
-private const val APP_ITEM_TAG = "AppItem"
+import me.newbieeming.ddmlib.loadApkMetadata
+import me.newbieeming.screen.empty.EmptyScreen
 
 @Composable
-fun AppScreen(viewModel: AppViewModel = viewModel()) {
-    val lazyListState = rememberLazyListState()
-    val uiState = viewModel.uiState.collectAsState().value
-
-    DisposableEffect(UInt) {
+fun AppScreen(onOpenFileLocation: (IDevice, String) -> Unit, viewModel: AppViewModel = viewModel()) {
+    val state by viewModel.uiState.collectAsState()
+    val activeDevice by DeviceManager.device.collectAsState()
+    val snackbar = LocalSnackbarHostState.current
+    DisposableEffect(viewModel) {
         viewModel.onEvent(AppUiEvent.Lifecycle.Show)
-        onDispose {
-            viewModel.onEvent(AppUiEvent.Lifecycle.Dispose)
+        onDispose { viewModel.onEvent(AppUiEvent.Lifecycle.Dispose) }
+    }
+    LaunchedEffect(state.message) {
+        if (state.message.isNotBlank()) {
+            snackbar.showSnackbar(state.message)
+            viewModel.clearMessage(state.message)
         }
     }
 
-    // 监听parentPath变化，自动滚动到顶部
-    LaunchedEffect(uiState.filter, uiState.mode) {
-        lazyListState.scrollToItem(0)
-    }
-
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
-        HeaderTool(viewModel, uiState)
-
-        LazyColumn {
-            stickyHeader {
-                Header(uiState)
-            }
-            if (uiState.mode == AppShowMode.ProcessMode) {
-                items(uiState.processList) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    ProcessItem(it)
-                }
-            } else {
-                items(uiState.appList) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    AppItem(it)
-                }
-            }
-        }
+    val device = activeDevice
+    if (device == null || state.device !== device) EmptyScreen()
+    else BoxWithConstraints(Modifier.fillMaxSize()) {
+        AppWorkspace(
+            device, state, viewModel::onEvent, inlineDetails = maxWidth >= 800.dp,
+            onOpenFileLocation = { path -> onOpenFileLocation(device, path) }
+        )
     }
 }
 
-private data class AppItemDetail(
-    val versionName: String,
-    val versionCode: String,
-    val minSdk: String,
-    val targetSdk: String,
-    val size: String,
-    val isLoading: Boolean,
+@Composable
+private fun AppWorkspace(
+    device: IDevice, state: AppUiState, onEvent: (AppUiEvent) -> Unit, inlineDetails: Boolean,
+    onOpenFileLocation: (String) -> Unit
 ) {
-    val minTarget: String get() = "$minSdk/$targetSdk"
+    val processes = state.mode == AppShowMode.ProcessMode
+    val icon = if (processes) Icons.Outlined.Memory else Icons.Outlined.Android
+    var selectedKey by remember(device, state.mode) { mutableStateOf<String?>(null) }
+    var detailsDismissed by remember(device, state.mode, state.filter) { mutableStateOf(false) }
+    var confirmation by remember(device) { mutableStateOf<Pair<String, AppUiEvent.AppOperation>?>(null) }
+    val filter = remember(state.filter) {
+        val query = state.filter.trim()
+        val regex = runCatching { Regex(query, RegexOption.IGNORE_CASE) }.getOrNull()
+        val matches: (String) -> Boolean = { regex?.containsMatchIn(it) ?: it.contains(query, ignoreCase = true) }
+        matches
+    }
+    val inspectedArchives = remember(device) { mutableStateMapOf<AppInfo, ApkMetadata>() }
+    val archives = state.appMetadata + inspectedArchives.toMap()
+    val apps = remember(state.appList, filter, archives) {
+        state.appList.filter { entry -> filter(entry.packageName) || archives[entry]?.label?.let(filter) == true }
+    }
+    val running = remember(state.processList, filter) {
+        state.processList.filter { filter(it.name) || state.filter.isNotBlank() && it.pid == state.filter.trim() }
+    }
+    val app = if (processes || detailsDismissed) null else {
+        apps.firstOrNull { it.packageName == selectedKey } ?: apps.firstOrNull().takeIf { inlineDetails }
+    }
+    val process = if (processes) running.firstOrNull { it.pid == selectedKey } else null
+    val archive = app?.let(archives::get)
+    val explicitlySelected = app != null && selectedKey == app.packageName
+    var loadingManifest by remember(device, app) { mutableStateOf(archive?.manifestMetaData == null) }
+    LaunchedEffect(device, app, explicitlySelected) {
+        if (app != null && archive?.manifestMetaData == null) {
+            loadingManifest = archive?.manifestMetaData == null
+            try {
+                app.loadApkMetadata(device, allowFullPull = explicitlySelected, includeManifestMetaData = true)
+                    ?.let { inspectedArchives[app] = it }
+            } finally {
+                loadingManifest = false
+            }
+        }
+    }
 
-    companion object {
-        fun from(appInfo: AppInfo, isLoading: Boolean) = AppItemDetail(
-            versionName = appInfo.versionName,
-            versionCode = appInfo.versionCode,
-            minSdk = appInfo.minSdk,
-            targetSdk = appInfo.targetSdk,
-            size = appInfo.size,
-            isLoading = isLoading
+    val operate: (AppUiEvent.AppOperation) -> Unit = { operation ->
+        if (DeviceManager.device.value === device) onEvent(operation)
+    }
+    val details: @Composable () -> Unit = {
+        if (app != null) AppDetails(
+            app, archive, device, state.appRevision, loadingManifest, onOpenFileLocation,
+            onClose = { selectedKey = null; detailsDismissed = true }, operate = operate,
+            confirm = { message, event -> confirmation = message to event }
         )
+        if (process != null) ProcessDetails(process, state.isRoot, { selectedKey = null }, operate)
     }
-}
 
-private data class AppItemColumn(
-    val text: String,
-    val weight: Float,
-    val textAlign: TextAlign = TextAlign.Center,
-)
-
-private data class AppAction(
-    val tooltip: String,
-    val icon: ImageVector,
-    val tint: Color,
-    val iconSize: Dp,
-    val onClick: () -> Unit,
-)
-
-@Composable
-private fun RowScope.AppInfoCell(column: AppItemColumn) {
-    SelectionContainer(Modifier.weight(column.weight)) {
-        Text(
-            text = column.text,
-            textAlign = column.textAlign,
-            modifier = Modifier.align(Alignment.CenterVertically)
-        )
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun ActionIcon(action: AppAction) {
-    IconButton(onClick = action.onClick, modifier = Modifier.width(32.dp)) {
-        TooltipArea({ Text(action.tooltip) }) {
-            Icon(
-                imageVector = action.icon,
-                contentDescription = action.tooltip,
-                modifier = Modifier.size(action.iconSize),
-                tint = action.tint
-            )
+    Column(Modifier.fillMaxSize()) {
+        AppToolbar(state, onEvent)
+        val loadingNames = !processes && state.isLoadingLabels
+        Box(Modifier.fillMaxWidth().height(4.dp), contentAlignment = Alignment.BottomCenter) {
+            if (state.isLoading || loadingNames) LinearProgressIndicator(Modifier.fillMaxWidth()) else HorizontalDivider()
         }
-    }
-}
-
-@Composable
-fun AppItem(appInfo: AppInfo, viewModel: AppViewModel = viewModel()) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val isHovered by interactionSource.collectIsHoveredAsState()
-    val detail by produceState(
-        initialValue = AppItemDetail.from(appInfo, isLoading = true),
-        key1 = appInfo.packageName
-    ) {
-        runCatching { appInfo.loadInfo() }
-            .onFailure {
-                Log.e(APP_ITEM_TAG, "Failed to load info for ${appInfo.packageName}", it)
-            }
-        value = AppItemDetail.from(appInfo, isLoading = false)
-    }
-    val loadingText = viewModel.getString("app.loading")
-    val dialogState = LocalDialogState.current
-    val errorColor = MaterialTheme.colors.error
-    val copyTooltip = viewModel.getString("file.copyPath")
-    val startTooltip = viewModel.getString("app.startApp")
-    val forceStopTooltip = viewModel.getString("app.forceStop")
-    val clearTooltip = viewModel.getString("settings.clearData")
-    val clearConfirmText = viewModel.getString("app.clearData.confirm")
-    val uninstallTooltip = viewModel.getString("app.uninstall")
-    val uninstallConfirmText = viewModel.getString("app.uninstall.confirm")
-    val columnData = listOf(
-        AppItemColumn(appInfo.packageName, 3.5f),
-        AppItemColumn(
-            text = if (detail.isLoading) loadingText else detail.versionName,
-            weight = 2f
-        ),
-        AppItemColumn(
-            text = if (detail.isLoading) loadingText else detail.versionCode,
-            weight = 2f
-        ),
-        AppItemColumn(
-            text = if (detail.isLoading) loadingText else detail.minTarget,
-            weight = 2f
-        ),
-        AppItemColumn(
-            text = if (detail.isLoading) loadingText else detail.size,
-            weight = 2f
-        )
-    )
-    val actions = listOf(
-        AppAction(
-            tooltip = copyTooltip,
-            icon = Icons.Outlined.ContentCopy,
-            tint = blue_primary,
-            iconSize = 18.dp
-        ) {
-            ClipboardUtil.setSysClipboardText(appInfo.path)
-        },
-        AppAction(
-            tooltip = startTooltip,
-            icon = Icons.Outlined.PlayArrow,
-            tint = green_primary,
-            iconSize = 24.dp
-        ) {
-            viewModel.onEvent(AppUiEvent.AppOperation.StartApp(appInfo.packageName))
-        },
-        AppAction(
-            tooltip = forceStopTooltip,
-            icon = Icons.Outlined.Close,
-            tint = yellow_primary,
-            iconSize = 20.dp
-        ) {
-            viewModel.onEvent(AppUiEvent.AppOperation.ForceStop(appInfo.packageName))
-        },
-        AppAction(
-            tooltip = clearTooltip,
-            icon = Icons.Outlined.CleaningServices,
-            tint = errorColor,
-            iconSize = 16.dp
-        ) {
-            DialogUtil.showWarning(
-                dialogState = dialogState,
-                message = clearConfirmText.format(appInfo.packageName),
-                onConfirm = {
-                    viewModel.onEvent(AppUiEvent.AppOperation.ClearData(appInfo.packageName))
-                },
-                onCancel = {}
-            )
-        },
-        AppAction(
-            tooltip = uninstallTooltip,
-            icon = Icons.Outlined.DeleteOutline,
-            tint = errorColor,
-            iconSize = 18.dp
-        ) {
-            DialogUtil.showWarning(
-                dialogState = dialogState,
-                message = uninstallConfirmText.format(appInfo.packageName),
-                onConfirm = {
-                    viewModel.onEvent(AppUiEvent.AppOperation.Uninstall(appInfo.packageName))
-                },
-                onCancel = {}
-            )
-        }
-    )
-
-    Row(
-        modifier = Modifier.fillMaxWidth()
-            .height(64.dp)
-            .clip(CardShape)
-            .background(MaterialTheme.colors.surface)
-            .hoverable(interactionSource)
-            .padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(24.dp)
-    ) {
-        columnData.forEach { AppInfoCell(it) }
-        Row(Modifier.weight(3.5f), horizontalArrangement = Arrangement.SpaceBetween) {
-            if (isHovered) {
-                actions.forEach { ActionIcon(it) }
-            }
-        }
-    }
-}
-
-@Composable
-fun Header(uiState: AppUiState, viewModel: AppViewModel = viewModel()) {
-    Row(
-        modifier = Modifier.fillMaxWidth().height(64.dp).clip(CardShape)
-            .background(MaterialTheme.colors.surface)
-            .padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(24.dp)
-    ) {
-        if (uiState.mode == AppShowMode.ProcessMode) {
-            DeviceOperate.topHeadColumns.forEach { item ->
-                Text(
-                    text = item,
-                    textAlign = TextAlign.Center,
-                    color = MaterialTheme.colors.onSurface,
-                    modifier = Modifier.weight(1f).align(Alignment.CenterVertically)
-                )
-            }
-            Text(
-                "name",
-                textAlign = TextAlign.Center,
-                color = MaterialTheme.colors.onSurface,
-                modifier = Modifier.weight(5f).align(Alignment.CenterVertically)
-            )
-            Row(Modifier.weight(1.5f)) {
-                Text(
-                    "action",
-                    textAlign = TextAlign.Center,
-                    color = MaterialTheme.colors.onSurface,
-                    modifier = Modifier.align(Alignment.CenterVertically)
-                )
-            }
-        } else {
-            Text(
-                text = "packageName",
-                textAlign = TextAlign.Start,
-                color = MaterialTheme.colors.onSurface,
-                modifier = Modifier.weight(3.5f).padding(start = 4.dp)
-                    .align(Alignment.CenterVertically)
-            )
-            Text(
-                text = "versionName",
-                textAlign = TextAlign.Center,
-                color = MaterialTheme.colors.onSurface,
-                modifier = Modifier.weight(2f).align(Alignment.CenterVertically)
-            )
-            Text(
-                text = "versionCode",
-                textAlign = TextAlign.Center,
-                color = MaterialTheme.colors.onSurface,
-                modifier = Modifier.weight(2f).align(Alignment.CenterVertically)
-            )
-            Text(
-                text = "min/target",
-                textAlign = TextAlign.Center,
-                color = MaterialTheme.colors.onSurface,
-                modifier = Modifier.weight(2f).align(Alignment.CenterVertically)
-            )
-            Text(
-                text = "size",
-                textAlign = TextAlign.Center,
-                color = MaterialTheme.colors.onSurface,
-                modifier = Modifier.weight(2f).align(Alignment.CenterVertically)
-            )
-            Text(
-                text = viewModel.getString("app.action"),
-                textAlign = TextAlign.Center,
-                color = MaterialTheme.colors.onSurface,
-                modifier = Modifier.weight(3.5f).align(Alignment.CenterVertically)
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-fun ProcessItem(process: ProcessInfo, viewModel: AppViewModel = viewModel()) {
-    val list = listOf(
-        process.pid,
-        process.user,
-        process.cpu,
-        process.time,
-        process.virt,
-        process.res,
-        process.shr,
-        process.mem
-    )
-    val interactionSource = remember { MutableInteractionSource() }
-    val isHovered by interactionSource.collectIsHoveredAsState()
-    Row(
-        modifier = Modifier.fillMaxWidth()
-            .height(64.dp)
-            .clip(CardShape)
-            .background(MaterialTheme.colors.surface)
-            .hoverable(interactionSource)
-            .padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(24.dp)
-    ) {
-        list.forEach { item ->
-            SelectionContainer(Modifier.weight(1f)) {
-                Text(
-                    text = item,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.align(Alignment.CenterVertically)
-                )
-            }
-        }
-        SelectionContainer(Modifier.weight(5f)) {
-            Text(
-                process.name,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.align(Alignment.CenterVertically)
-            )
-        }
-
-        Row(Modifier.weight(1.5f), horizontalArrangement = Arrangement.SpaceBetween) {
-            if (isHovered) {
-                if (viewModel.uiState.value.device?.isRoot == true){
-                    IconButton(onClick = {
-                        viewModel.onEvent(AppUiEvent.AppOperation.Kill(listOf(process.pid)))
-                    }) {
-                        TooltipArea({ Text(viewModel.getString("app.kill")) }) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "",
-                                modifier = Modifier.size(20.dp),
-                                tint = MaterialTheme.colors.primary
-                            )
+        Box(Modifier.fillMaxWidth().weight(1f)) {
+            Row(Modifier.fillMaxSize()) {
+                val listModifier = Modifier.weight(1f).fillMaxHeight()
+                val noResults = if (processes) running.isEmpty() else apps.isEmpty()
+                if (noResults) {
+                    if (!state.isLoading) WorkspaceEmpty(
+                        icon, uiString(if (loadingNames) "app.loadingNames" else "app.noResults"), modifier = listModifier
+                    )
+                    else Spacer(listModifier)
+                } else {
+                    LazyColumn(listModifier, contentPadding = PaddingValues(vertical = 8.dp)) {
+                        if (processes) {
+                            items(running, key = { it.pid }) { entry ->
+                                AppRow(
+                                    entry.name, uiString("app.processSummary", entry.pid, entry.user), icon,
+                                    selected = entry.pid == selectedKey, onClick = { selectedKey = entry.pid },
+                                    trailing = uiString("app.processUsage", entry.cpu, entry.mem)
+                                )
+                            }
+                        } else {
+                            items(apps, key = { it.packageName }) { entry ->
+                                val label = archives[entry]?.label
+                                AppRow(
+                                    label ?: entry.packageName,
+                                    if (label == null) entry.path.takeIf { it.isNotBlank() } else entry.packageName,
+                                    icon,
+                                    selected = entry.packageName == app?.packageName,
+                                    onClick = { selectedKey = entry.packageName; detailsDismissed = false }
+                                )
+                            }
                         }
                     }
                 }
-                IconButton(onClick = {
-                    viewModel.onEvent(AppUiEvent.AppOperation.ForceStop(process.name))
-                }) {
-                    TooltipArea({ Text(viewModel.getString("app.forceStop")) }) {
-                        Icon(
-                            imageVector = Icons.Outlined.Stop,
-                            contentDescription = "",
-                            modifier = Modifier.size(20.dp),
-                            tint = MaterialTheme.colors.error
-                        )
+                if (inlineDetails) {
+                    VerticalDivider()
+                    Surface(Modifier.width(328.dp).fillMaxHeight(), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+                        if (app != null || process != null) details()
+                        else WorkspaceEmpty(icon, uiString(if (processes) "app.selectProcess" else "app.selectPackage"))
                     }
                 }
             }
+            if (!inlineDetails && (app != null || process != null)) {
+                Dialog(onDismissRequest = { selectedKey = null }) {
+                    Surface(
+                        Modifier.widthIn(max = 480.dp).fillMaxWidth().heightIn(max = 580.dp),
+                        shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainerHigh
+                    ) { details() }
+                }
+            }
         }
+    }
+
+    confirmation?.let { (message, operation) ->
+        AlertDialog(
+            onDismissRequest = { confirmation = null },
+            title = { Text(uiString(if (operation is AppUiEvent.AppOperation.Uninstall) "app.uninstall" else "settings.clearData")) },
+            text = { Text(message) },
+            dismissButton = { TextButton(onClick = { confirmation = null }) { Text(uiString("button.cancel")) } },
+            confirmButton = {
+                TextButton(onClick = { confirmation = null; operate(operation) }) {
+                    Text(uiString("button.confirm"), color = MaterialTheme.colorScheme.error)
+                }
+            }
+        )
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun HeaderTool(viewModel: AppViewModel, uiState: AppUiState) {
-    val searchTextColor = MaterialTheme.colors.onSurface
-
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.padding(bottom = 8.dp)
-    ) {
-        SearchBarDefaults.InputField(
-            query = uiState.filter,
-            onQueryChange = {
-                Log.d("", "onQueryChange $it")
-                viewModel.onEvent(AppUiEvent.Settings.ChangeFilter(it))
-            },
-            onSearch = {
-                Log.d("", "onSearch $it")
-                viewModel.onEvent(AppUiEvent.Settings.ChangeFilter(it))
-            },
-            expanded = false,
-            onExpandedChange = { },
-            placeholder = {
-                Text(
-                    text = viewModel.getString("app.search"),
-                    color = searchTextColor.copy(alpha = 0.6f)
-                )
-            },
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Default.Search,
-                    contentDescription = "Filter",
-                    tint = MaterialTheme.colors.primary,
-                    modifier = Modifier.size(20.dp)
-                )
-            },
-            trailingIcon = {
-                if (uiState.filter.isNotEmpty()) {
-                    IconButton(
-                        onClick = { viewModel.onEvent(AppUiEvent.Settings.ChangeFilter("")) },
-                        modifier = Modifier.size(48.dp).clip(CircleShape)
-                            .background(MaterialTheme.colors.surface)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Cancel,
-                            contentDescription = "",
-                            tint = searchTextColor
-                        )
-                    }
-                }
-            },
-            colors = SearchBarDefaults.inputFieldColors(
-                focusedTextColor = searchTextColor,
-                unfocusedTextColor = searchTextColor,
-                cursorColor = MaterialTheme.colors.primary,
-                focusedPlaceholderColor = searchTextColor.copy(alpha = 0.6f),
-                unfocusedPlaceholderColor = searchTextColor.copy(alpha = 0.6f)
-            ),
-            modifier = Modifier.weight(1f).clip(CircleShape)
-                .background(MaterialTheme.colors.surface)
+private fun AppToolbar(state: AppUiState, onEvent: (AppUiEvent) -> Unit) {
+    val processes = state.mode == AppShowMode.ProcessMode
+    val modes: @Composable () -> Unit = {
+        SingleChoiceSegmentedButtonRow {
+            SegmentedButton(
+                selected = !processes, onClick = { onEvent(AppUiEvent.Settings.ChangeAppMode(AppShowMode.AppMode)) },
+                shape = SegmentedButtonDefaults.itemShape(0, 2)
+            ) { Text(uiString("app.appList"), maxLines = 1) }
+            SegmentedButton(
+                selected = processes, onClick = { onEvent(AppUiEvent.Settings.ChangeAppMode(AppShowMode.ProcessMode)) },
+                shape = SegmentedButtonDefaults.itemShape(1, 2)
+            ) { Text(uiString("app.processList"), maxLines = 1) }
+        }
+    }
+    val search: @Composable (Modifier) -> Unit = { modifier ->
+        WorkspaceSearch(
+            state.filter, { onEvent(AppUiEvent.Settings.ChangeFilter(it)) },
+            uiString(if (processes) "app.search" else "app.searchNameOrPackage"), modifier
         )
-
-        uiState.buttonList.filter { it.isShow() }.forEach { button ->
-            Spacer(modifier = Modifier.width(16.dp))
-            AppIconButton(
-                icon = button.icon,
-                description = button.description,
-                backgroundColor = if (button.isSelected()) MaterialTheme.colors.primary else MaterialTheme.colors.surface,
-                foregroundColor = if (button.isSelected()) MaterialTheme.colors.onPrimary else MaterialTheme.colors.onSurface,
-                click = button.onClick
-            )
+    }
+    val filter: @Composable () -> Unit = {
+        val selected = if (processes) state.auto else state.third
+        DesktopFilterChip(
+            selected = selected,
+            onClick = { onEvent(if (processes) AppUiEvent.Settings.ChangeAuto else AppUiEvent.Settings.ChangeThird) },
+            label = { Text(uiString(if (processes) "app.autoRefresh" else "app.thirdParty"), maxLines = 1) },
+            leadingIcon = if (selected) ({ Icon(Icons.Default.Check, null, Modifier.size(FilterChipDefaults.IconSize)) }) else null
+        )
+    }
+    val refresh: @Composable () -> Unit = {
+        IconButton(onClick = { onEvent(AppUiEvent.Settings.ChangeFilter(null)) }) {
+            Icon(Icons.Outlined.Refresh, uiString("file.refresh"))
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp)) {
+        if (maxWidth >= 700.dp) {
+            val searchWidth = (maxWidth - 460.dp).coerceIn(216.dp, 344.dp)
+            Row(
+                Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                modes()
+                search(Modifier.width(searchWidth))
+                filter()
+                Spacer(Modifier.weight(1f))
+                refresh()
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    modes()
+                    Spacer(Modifier.weight(1f))
+                    refresh()
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    search(Modifier.weight(1f))
+                    filter()
+                }
+            }
         }
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-fun AppIconButton(
-    icon: ImageVector,
-    description: String,
-    backgroundColor: Color = MaterialTheme.colors.surface,
-    foregroundColor: Color = MaterialTheme.colors.onSurface,
-    click: () -> Unit,
+private fun AppRow(
+    title: String, subtitle: String?, icon: ImageVector, selected: Boolean, onClick: () -> Unit,
+    trailing: String? = null
 ) {
-    TooltipArea({ Text(description) }) {
-        IconButton(
-            onClick = {
-                click()
-            }, modifier = Modifier.size(48.dp).clip(CircleShape).background(backgroundColor)
-        ) {
-            Icon(icon, "", tint = foregroundColor)
+    val colors = MaterialTheme.colorScheme
+    ListItem(
+        onClick = onClick, modifier = Modifier.heightIn(min = 60.dp),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
+        colors = ListItemDefaults.colors(containerColor = if (selected) colors.secondaryContainer else colors.surface),
+        leadingContent = { Icon(icon, null, tint = colors.onSurfaceVariant) },
+        supportingContent = subtitle?.let { { Text(it, maxLines = 1, overflow = TextOverflow.Ellipsis) } },
+        trailingContent = trailing?.let { { Text(it, style = MaterialTheme.typography.labelMedium) } }
+    ) {
+        Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+@Composable
+private fun AppDetails(
+    app: AppInfo, archive: ApkMetadata?, device: IDevice, revision: Long,
+    loadingManifest: Boolean, onOpenFileLocation: (String) -> Unit,
+    onClose: () -> Unit, operate: (AppUiEvent.AppOperation) -> Unit,
+    confirm: (String, AppUiEvent.AppOperation) -> Unit
+) {
+    val detail = key(device, app.packageName) {
+        val details by produceState<AppPackageDetails?>(null, app.path, revision) { value = app.loadInfo(device) }
+        details
+    }
+    val clearMessage = uiString("app.clearData.confirm", app.packageName)
+    val uninstallMessage = uiString("app.uninstall.confirm", app.packageName)
+    val colors = MaterialTheme.colorScheme
+    val actionPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
+    DetailsLayout(
+        title = archive?.label ?: app.packageName,
+        onClose = onClose,
+        actions = {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(
+                    onClick = { operate(AppUiEvent.AppOperation.StartApp(app.packageName)) },
+                    modifier = Modifier.weight(1f), contentPadding = actionPadding
+                ) {
+                    Icon(Icons.Outlined.PlayArrow, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(uiString("app.startApp"))
+                }
+                Button(
+                    onClick = { operate(AppUiEvent.AppOperation.ForceStop(app.packageName)) },
+                    modifier = Modifier.weight(1f), contentPadding = actionPadding,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.errorContainer, contentColor = colors.onErrorContainer
+                    )
+                ) {
+                    Icon(Icons.Outlined.Stop, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(uiString("app.forceStop"))
+                }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                TextButton(
+                    onClick = { ClipboardUtil.setSysClipboardText(app.packageName) },
+                    modifier = Modifier.weight(1f), contentPadding = actionPadding
+                ) { Text(uiString("app.copyPackage"), textAlign = TextAlign.Center) }
+                TextButton(
+                    onClick = { confirm(clearMessage, AppUiEvent.AppOperation.ClearData(app.packageName)) },
+                    modifier = Modifier.weight(1f), contentPadding = actionPadding
+                ) { Text(uiString("settings.clearData"), textAlign = TextAlign.Center) }
+                TextButton(
+                    onClick = { confirm(uninstallMessage, AppUiEvent.AppOperation.Uninstall(app.packageName)) },
+                    modifier = Modifier.weight(1f), contentPadding = actionPadding
+                ) { Text(uiString("app.uninstall"), color = colors.error, textAlign = TextAlign.Center) }
+            }
+        }
+    ) {
+        if (detail == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+        Text(uiString("file.apkMetadata"), style = MaterialTheme.typography.titleSmall)
+        archive?.label?.let { DetailField(uiString("file.apkLabel"), it) }
+        DetailField(uiString("app.packageName"), app.packageName)
+        val metadata = detail?.installed
+        val versionName = archive?.versionName ?: metadata?.versionName.orEmpty()
+        val versionCode = archive?.versionCode?.toString() ?: metadata?.versionCode.orEmpty()
+        val minSdk = archive?.minSdk ?: metadata?.minSdk.orEmpty()
+        val targetSdk = archive?.targetSdk ?: metadata?.targetSdk.orEmpty()
+        if (archive != null || metadata != null) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                DetailField(uiString("file.apkVersion"), versionLabel(versionName, versionCode), Modifier.weight(1f))
+                DetailField(uiString("app.sdkRange"), "${minSdk.ifBlank { "—" }} / ${targetSdk.ifBlank { "—" }}", Modifier.weight(1f))
+            }
+        }
+        if (metadata != null) {
+            detail.factory?.let { version ->
+                DetailField(uiString("app.factoryVersion"), versionLabel(version.versionName, version.versionCode))
+            }
+            if (metadata.updatedAt.isNotBlank()) DetailField(uiString("app.updatedAt"), metadata.updatedAt)
+        }
+        val paths = detail?.paths ?: listOf(app.path).filter(String::isNotBlank)
+        HorizontalDivider()
+        Text(uiString("app.apkPath"), style = MaterialTheme.typography.titleSmall)
+        paths.forEach { path ->
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                DetailField(path.substringAfterLast('/'), path, Modifier.weight(1f))
+                IconButton(onClick = { onOpenFileLocation(path) }) {
+                    Icon(Icons.Outlined.FolderOpen, uiString("app.openApkLocation"), modifier = Modifier.size(20.dp))
+                }
+                IconButton(onClick = { ClipboardUtil.setSysClipboardText(path) }) {
+                    Icon(Icons.Outlined.ContentCopy, uiString("file.copyPath"), modifier = Modifier.size(18.dp))
+                }
+            }
+        }
+        HorizontalDivider()
+        AppManifestMetaData(archive?.manifestMetaData, loadingManifest)
+        if (detail != null && metadata != null) {
+            HorizontalDivider()
+            if (metadata.installedAt.isNotBlank()) DetailField(uiString("app.installedAt"), metadata.installedAt)
+            DetailField(uiString("file.column.size"), detail.size)
+            if (metadata.installer.isNotBlank()) DetailField(uiString("app.installer"), metadata.installer)
+            if (metadata.dataDir.isNotBlank()) DetailField(uiString("app.dataDir"), metadata.dataDir)
         }
     }
+}
 
+@Composable
+private fun AppManifestMetaData(entries: List<ManifestMetaData>?, loading: Boolean) {
+    Text(uiString("app.manifestMetaData"), style = MaterialTheme.typography.titleSmall)
+    val visibleEntries = remember(entries) {
+        entries?.mapNotNull { entry ->
+            val isStartupInitializer = entry.element == "provider" &&
+                entry.componentName == "androidx.startup.InitializationProvider" &&
+                entry.value == "androidx.startup"
+            val value = entry.value ?: entry.resource
+            if (isStartupInitializer || value == null) null else entry.name to value
+        }
+    }
+    if (visibleEntries.isNullOrEmpty()) {
+        val status = when {
+            visibleEntries != null -> "app.manifestMetaData.empty"
+            loading -> "app.manifestMetaData.loading"
+            else -> "app.manifestMetaData.unavailable"
+        }
+        Text(
+            uiString(status), style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        return
+    }
+    SelectionContainer {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            visibleEntries.forEach { (name, value) ->
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(uiString("app.manifestMetaData.key", name), style = MaterialTheme.typography.labelLarge)
+                    Text(uiString("app.manifestMetaData.value", value), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+}
+
+private fun versionLabel(name: String, code: String): String =
+    if (name.isNotBlank() && code.isNotBlank()) "$name ($code)" else name.ifBlank { code }
+
+@Composable
+private fun ProcessDetails(
+    process: ProcessInfo, root: Boolean, onClose: () -> Unit, operate: (AppUiEvent.AppOperation) -> Unit
+) {
+    DetailsLayout(process.name, onClose, actions = {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val packageName = process.name.substringBefore(':')
+            if (packageName.matches(Regex("[a-zA-Z_][a-zA-Z0-9_]*(\\.[a-zA-Z_][a-zA-Z0-9_]*)+"))) {
+                OutlinedButton(onClick = { operate(AppUiEvent.AppOperation.ForceStop(packageName)) }) {
+                    Text(uiString("app.forceStop"))
+                }
+            }
+            if (root) OutlinedButton(onClick = { operate(AppUiEvent.AppOperation.Kill(listOf(process.pid))) }) {
+                Text(uiString("app.kill"))
+            }
+        }
+    }) {
+        DetailField(uiString("app.processPid"), process.pid)
+        DetailField(uiString("app.processUser"), process.user)
+        DetailField(uiString("app.processCpu"), process.cpu)
+        DetailField(uiString("app.processMemory"), process.mem)
+        DetailField(uiString("app.processCpuTime"), process.time)
+        DetailField(uiString("app.processMemoryBreakdown"), "${process.virt} / ${process.res} / ${process.shr}")
+        DetailField(uiString("app.processArgs"), process.args)
+    }
+}
+
+@Composable
+private fun DetailsLayout(
+    title: String,
+    onClose: () -> Unit,
+    actions: @Composable () -> Unit,
+    details: @Composable ColumnScope.() -> Unit
+) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp)) {
+        PaneHeader(title, onClose)
+        actions()
+        HorizontalDivider(Modifier.padding(vertical = 4.dp))
+        Column(
+            Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp), content = details
+        )
+    }
 }

@@ -3,14 +3,14 @@ package me.newbieeming.screen.settings
 import androidx.lifecycle.viewModelScope
 import io.github.vinceglb.filekit.FileKit
 import io.github.vinceglb.filekit.absolutePath
-import io.github.vinceglb.filekit.dialogs.FileKitMode
 import io.github.vinceglb.filekit.dialogs.FileKitType
 import io.github.vinceglb.filekit.dialogs.openDirectoryPicker
 import io.github.vinceglb.filekit.dialogs.openFilePicker
 import io.github.vinceglb.filekit.path
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.newbieeming.Config
@@ -18,202 +18,113 @@ import me.newbieeming.base.BaseViewModel
 import me.newbieeming.customerAdbAbsolutePath
 import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.model.Environment
-import me.newbieeming.model.Theme
 import me.newbieeming.screenshotSaveAbsolutePath
 import me.newbieeming.util.PreferencesUtil
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_ADB_PATH
-import me.newbieeming.util.PreferencesUtil.PREFERENCES_CMD_AUTO_CLOSE_ENABLED
-import me.newbieeming.util.PreferencesUtil.PREFERENCES_CMD_AUTO_CLOSE_TIMEOUT
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_CUSTOMER_ADB_PATH
-import me.newbieeming.util.PreferencesUtil.PREFERENCES_LOADING_MIN_DURATION_MS
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_KEEP_RUNNING_ON_CLOSE
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_LOADING_MIN_DURATION_MS
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_SCREENSHOT_SAVE_ENABLED
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_SCREENSHOT_SAVE_PATH
-import me.newbieeming.util.PreferencesUtil.PREFERENCES_THEME
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_TITLE_BAR_ALPHA
 import org.jetbrains.skiko.hostOs
 import kotlin.system.exitProcess
 
 class SettingsViewModel : BaseViewModel<SettingsUiState>() {
-
-
-    override val _uiState =
-        MutableStateFlow(
-            SettingsUiState(
-                DeviceManager.adbPath.value,
-                customerAdbAbsolutePath,
-                Config.theme.value,
-                PreferencesUtil.get(PREFERENCES_SCREENSHOT_SAVE_ENABLED, false),
-                screenshotSaveAbsolutePath,
-                PreferencesUtil.get(PREFERENCES_CMD_AUTO_CLOSE_ENABLED, true),
-                PreferencesUtil.get(PREFERENCES_CMD_AUTO_CLOSE_TIMEOUT, 3),
-                PreferencesUtil.get(PREFERENCES_TITLE_BAR_ALPHA, 0.8f),
-                PreferencesUtil.get(PREFERENCES_LOADING_MIN_DURATION_MS, 500),
-                PreferencesUtil.get(PREFERENCES_KEEP_RUNNING_ON_CLOSE, false),
-            )
+    override val _uiState = MutableStateFlow(
+        SettingsUiState(
+            adbPath = DeviceManager.adbPath.value,
+            adbExecutable = DeviceManager.adbExecutablePath.value,
+            customerAdbPath = customerAdbAbsolutePath,
+            theme = Config.theme.value,
+            screenshotSaveEnabled = PreferencesUtil.get(PREFERENCES_SCREENSHOT_SAVE_ENABLED, false),
+            screenshotSavePath = screenshotSaveAbsolutePath,
+            titleBarAlpha = PreferencesUtil.get(PREFERENCES_TITLE_BAR_ALPHA, 0.8f),
+            loadingMinDurationMs = PreferencesUtil.get(PREFERENCES_LOADING_MIN_DURATION_MS, 500),
+            keepRunningOnClose = PreferencesUtil.get(PREFERENCES_KEEP_RUNNING_ON_CLOSE, true)
         )
+    )
 
     init {
-        viewModelScope.launch(Dispatchers.Default) {
-            Config.theme.collectLatest { newTheme ->
-                _uiState.value = _uiState.value.copy(theme = newTheme)
-            }
-        }
-
-        viewModelScope.launch(Dispatchers.Default) {
-            DeviceManager.adbPath.collectLatest { path ->
-                _uiState.value = _uiState.value.copy(adbPath = path)
-            }
+        viewModelScope.launch { Config.theme.collect { theme -> _uiState.update { it.copy(theme = theme) } } }
+        viewModelScope.launch { DeviceManager.adbPath.collect { path -> _uiState.update { it.copy(adbPath = path) } } }
+        viewModelScope.launch {
+            DeviceManager.adbExecutablePath.collect { path -> _uiState.update { it.copy(adbExecutable = path) } }
         }
     }
 
     fun onEvent(event: SettingsUiEvent) {
-        viewModelScope.launch(Dispatchers.Default) {
+        viewModelScope.launch {
             when (event) {
-                is SettingsUiEvent.ThemeSettings -> handleThemeSettingsEvent(event)
-                is SettingsUiEvent.AdbSettings -> handleAdbSettingsEvent(event)
-                is SettingsUiEvent.ScreenshotSettings -> handleScreenshotSettingsEvent(event)
-                is SettingsUiEvent.TerminalSettings -> handleTerminalSettingsEvent(event)
-                is SettingsUiEvent.TitleBarSettings -> handleTitleBarSettingsEvent(event)
-                is SettingsUiEvent.LoadingSettings -> handleLoadingSettingsEvent(event)
-                is SettingsUiEvent.WindowSettings -> handleWindowSettingsEvent(event)
-                is SettingsUiEvent.DataManagement -> handleDataManagementEvent(event)
+                is SettingsUiEvent.ThemeSettings.UpdateTheme -> {
+                    Config.changeTheme(event.theme)
+                }
+                is SettingsUiEvent.AdbSettings -> changeAdb(event)
+                is SettingsUiEvent.ScreenshotSettings.UpdateScreenshotSaveEnabled -> {
+                    PreferencesUtil.set(PREFERENCES_SCREENSHOT_SAVE_ENABLED, event.enabled)
+                    _uiState.update { it.copy(screenshotSaveEnabled = event.enabled) }
+                }
+                SettingsUiEvent.ScreenshotSettings.UpdateScreenshotSavePath -> {
+                    val directory = FileKit.openDirectoryPicker(title = getString("settings.screenshot.save.select"))
+                    if (directory != null) {
+                        PreferencesUtil.set(PREFERENCES_SCREENSHOT_SAVE_PATH, directory.path)
+                        _uiState.update { it.copy(screenshotSavePath = directory.path) }
+                    }
+                }
+                is SettingsUiEvent.TitleBarSettings.UpdateTitleBarAlpha -> {
+                    Config.setTitleBarAlpha(event.alpha)
+                    _uiState.update { it.copy(titleBarAlpha = event.alpha) }
+                }
+                is SettingsUiEvent.LoadingSettings.UpdateLoadingMinDuration -> {
+                    val value = event.ms.coerceAtLeast(0)
+                    PreferencesUtil.set(PREFERENCES_LOADING_MIN_DURATION_MS, value)
+                    _uiState.update { it.copy(loadingMinDurationMs = value) }
+                }
+                is SettingsUiEvent.WindowSettings.UpdateKeepRunningOnClose -> {
+                    PreferencesUtil.set(PREFERENCES_KEEP_RUNNING_ON_CLOSE, event.enabled)
+                    _uiState.update { it.copy(keepRunningOnClose = event.enabled) }
+                }
+                SettingsUiEvent.DataManagement.ClearData -> {
+                    PreferencesUtil.clear()
+                    exitProcess(0)
+                }
             }
         }
     }
 
-    private fun handleTitleBarSettingsEvent(event: SettingsUiEvent.TitleBarSettings) {
-        when (event) {
-            is SettingsUiEvent.TitleBarSettings.UpdateTitleBarAlpha -> changeTitleBarAlpha(event.alpha)
+    private suspend fun changeAdb(event: SettingsUiEvent.AdbSettings) {
+        if (uiState.value.switchingAdb) return
+        _uiState.update { it.copy(switchingAdb = true, adbError = null) }
+        try {
+            val path = when (event) {
+                SettingsUiEvent.AdbSettings.UpdateCustomerAdb -> pickAdb() ?: return
+                is SettingsUiEvent.AdbSettings.UpdateAdbEnv -> when (event.environment) {
+                    Environment.Custom -> customerAdbAbsolutePath.ifEmpty { pickAdb() ?: return }
+                    else -> event.environment.path
+                }
+            }
+            if (DeviceManager.adbPath.value != path) withContext(Dispatchers.IO) {
+                PreferencesUtil.set(PREFERENCES_ADB_PATH, path)
+                DeviceManager.initialize(path)
+            }
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: Exception) {
+            _uiState.update { it.copy(adbError = exception.message ?: exception.javaClass.simpleName) }
+        } finally {
+            _uiState.update { it.copy(switchingAdb = false) }
         }
     }
 
-    private fun handleLoadingSettingsEvent(event: SettingsUiEvent.LoadingSettings) {
-        when (event) {
-            is SettingsUiEvent.LoadingSettings.UpdateLoadingMinDuration -> changeLoadingMinDuration(event.ms)
-        }
-    }
-
-    private fun handleThemeSettingsEvent(event: SettingsUiEvent.ThemeSettings) {
-        when (event) {
-            is SettingsUiEvent.ThemeSettings.UpdateTheme -> changeTheme(event.theme)
-        }
-    }
-
-    private suspend fun handleAdbSettingsEvent(event: SettingsUiEvent.AdbSettings) {
-        when (event) {
-            is SettingsUiEvent.AdbSettings.UpdateAdbEnv -> changeAdbEnv(event.environment)
-            is SettingsUiEvent.AdbSettings.UpdateCustomerAdb -> changeCustomerAdb()
-        }
-    }
-
-    private suspend fun handleScreenshotSettingsEvent(event: SettingsUiEvent.ScreenshotSettings) {
-        when (event) {
-            is SettingsUiEvent.ScreenshotSettings.UpdateScreenshotSaveEnabled -> changeScreenshotSaveEnabled(event.enabled)
-            is SettingsUiEvent.ScreenshotSettings.UpdateScreenshotSavePath -> changeScreenshotSavePath()
-        }
-    }
-
-    private fun handleTerminalSettingsEvent(event: SettingsUiEvent.TerminalSettings) {
-        when (event) {
-            is SettingsUiEvent.TerminalSettings.UpdateCmdAutoCloseEnabled -> changeCmdAutoCloseEnabled(event.enabled)
-            is SettingsUiEvent.TerminalSettings.UpdateCmdAutoCloseTimeout -> changeCmdAutoCloseTimeout(event.seconds)
-        }
-    }
-
-    private fun handleWindowSettingsEvent(event: SettingsUiEvent.WindowSettings) {
-        when (event) {
-            is SettingsUiEvent.WindowSettings.UpdateKeepRunningOnClose -> changeKeepRunningOnClose(event.enabled)
-        }
-    }
-
-    private fun handleDataManagementEvent(event: SettingsUiEvent.DataManagement) {
-        when (event) {
-            is SettingsUiEvent.DataManagement.ClearData -> clearData()
-        }
-    }
-
-    private suspend fun changeAdbEnv(environment: Environment) {
-        if (DeviceManager.adbPath.value == environment.path) return
-        if (environment is Environment.Custom && customerAdbAbsolutePath.isEmpty()) {
-            changeCustomerAdb()?.let {
-                environment.path = it
-                _uiState.value = _uiState.value.copy(customerAdbPath = customerAdbAbsolutePath)
-            } ?: return
-        }
-
-        withContext(Dispatchers.IO) {
-            PreferencesUtil.set(PREFERENCES_ADB_PATH, environment.path)
-            DeviceManager.initialize(environment.path)
-        }
-    }
-
-    private suspend fun changeCustomerAdb(): String? {
-        val filePicker = FileKit.openFilePicker(
+    private suspend fun pickAdb(): String? {
+        val file = FileKit.openFilePicker(
             title = getString("settings.adb.selectExecutable"),
-            mode = FileKitMode.Single,
-            type = FileKitType.File(if (hostOs.isWindows) "exe" else "")
-        )
-
-        return filePicker?.let {
-            val path = it.absolutePath()
-            PreferencesUtil.set(PREFERENCES_CUSTOMER_ADB_PATH, path)
-            _uiState.value = _uiState.value.copy(customerAdbPath = customerAdbAbsolutePath)
-            path
-        }
+            type = if (hostOs.isWindows) FileKitType.File("exe") else FileKitType.File()
+        ) ?: return null
+        val path = file.absolutePath()
+        Environment.Custom.path = path
+        PreferencesUtil.set(PREFERENCES_CUSTOMER_ADB_PATH, path)
+        _uiState.update { it.copy(customerAdbPath = path) }
+        return path
     }
-
-    private fun changeTheme(newTheme: Theme) {
-        viewModelScope.launch(Dispatchers.Default) {
-            PreferencesUtil.set(PREFERENCES_THEME, newTheme.label)
-            Config.changeTheme(newTheme)
-        }
-    }
-
-    private fun changeTitleBarAlpha(alpha: Float) {
-        Config.setTitleBarAlpha(alpha)
-        _uiState.value = _uiState.value.copy(titleBarAlpha = alpha)
-    }
-
-    private fun changeLoadingMinDuration(ms: Int) {
-        val safeMs = ms.coerceAtLeast(0)
-        PreferencesUtil.set(PREFERENCES_LOADING_MIN_DURATION_MS, safeMs)
-        _uiState.value = _uiState.value.copy(loadingMinDurationMs = safeMs)
-    }
-
-    private fun changeKeepRunningOnClose(enabled: Boolean) {
-        PreferencesUtil.set(PREFERENCES_KEEP_RUNNING_ON_CLOSE, enabled)
-        _uiState.value = _uiState.value.copy(keepRunningOnClose = enabled)
-    }
-
-    private fun changeScreenshotSaveEnabled(enabled: Boolean) {
-        PreferencesUtil.set(PREFERENCES_SCREENSHOT_SAVE_ENABLED, enabled)
-        _uiState.value = _uiState.value.copy(screenshotSaveEnabled = enabled)
-    }
-
-    private fun changeCmdAutoCloseEnabled(enabled: Boolean) {
-        PreferencesUtil.set(PREFERENCES_CMD_AUTO_CLOSE_ENABLED, enabled)
-        _uiState.value = _uiState.value.copy(cmdAutoCloseEnabled = enabled)
-    }
-
-    private fun changeCmdAutoCloseTimeout(seconds: Int) {
-        val safeSeconds = seconds.coerceAtLeast(0)
-        PreferencesUtil.set(PREFERENCES_CMD_AUTO_CLOSE_TIMEOUT, safeSeconds)
-        _uiState.value = _uiState.value.copy(cmdAutoCloseTimeoutSeconds = safeSeconds)
-    }
-
-    private suspend fun changeScreenshotSavePath() {
-        val directory = FileKit.openDirectoryPicker(
-            title = getString("settings.screenshot.save.select")
-        ) ?: return
-        val path = directory.path
-        PreferencesUtil.set(PREFERENCES_SCREENSHOT_SAVE_PATH, path)
-        _uiState.value = _uiState.value.copy(screenshotSavePath = path)
-    }
-
-    private fun clearData() {
-        PreferencesUtil.clear()
-        exitProcess(0)
-    }
-
 }

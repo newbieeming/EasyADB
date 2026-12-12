@@ -1,178 +1,139 @@
 package me.newbieeming.screen.customer
 
-import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.TooltipArea
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.*
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Terminal
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Upload
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import me.newbieeming.LocalSnackbarHostState
+import me.newbieeming.component.WorkspaceEmpty
+import me.newbieeming.component.uiString
+import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.screen.customer.entity.ButtonGroupData
 import me.newbieeming.screen.customer.entity.InputSendData
 import me.newbieeming.screen.customer.entity.ShellSendData
 import me.newbieeming.screen.customer.widget.ButtonGroupWidget
 import me.newbieeming.screen.customer.widget.InputSendWidget
 import me.newbieeming.screen.customer.widget.ShellSendWidget
+import me.newbieeming.screen.empty.EmptyScreen
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CustomerScreen() {
     val viewModel: CustomerViewModel = viewModel()
-    val uiState by viewModel.uiState.collectAsState()
-    val scroll = rememberScrollState()
-    val snackbarHostState = LocalSnackbarHostState.current
+    val state by viewModel.uiState.collectAsState()
+    val device by DeviceManager.device.collectAsState()
+    val snackbar = LocalSnackbarHostState.current
+    var configurationOpen by remember { mutableStateOf(false) }
 
-    LaunchedEffect(uiState.toast) {
-        if (uiState.toast.isNotEmpty()) {
-            snackbarHostState.showSnackbar(uiState.toast, viewModel.getString("button.confirm"))
-            viewModel.onEvent(CustomerUiEvent.UI.Toast(""))
+    LaunchedEffect(state.toast) {
+        if (state.toast.isNotEmpty()) {
+            snackbar.showSnackbar(state.toast)
+            if (viewModel.uiState.value.toast == state.toast) viewModel.onEvent(CustomerUiEvent.UI.Toast(""))
         }
     }
 
-    Column(
-        modifier = Modifier.fillMaxSize().padding(16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
+    Column(Modifier.fillMaxSize()) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.End
         ) {
-            Text(
-                text = viewModel.getString("router.item.quickActions"),
-                style = MaterialTheme.typography.h6,
-                color = MaterialTheme.colors.onSurface
-            )
-
-            Row(
-                horizontalArrangement = Arrangement.End,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                TooltipArea(
-                    tooltip = {
-                        Surface(
-                            color = MaterialTheme.colors.surface,
-                            elevation = 4.dp
-                        ) {
-                            Text(
-                                text = viewModel.getString("customer.export.title"),
-                                modifier = Modifier.padding(8.dp),
-                                color = MaterialTheme.colors.onSurface
-                            )
-                        }
-                    }
-                ) {
-                    IconButton(
-                        onClick = { viewModel.onEvent(CustomerUiEvent.Config.Export) }
-                    ) {
-                        Icon(
-                            Icons.Outlined.Download,
-                            contentDescription = "Export",
-                            modifier = Modifier.size(24.dp),
-                            tint = MaterialTheme.colors.primary
-                        )
-                    }
+            Box {
+                OutlinedButton(onClick = { configurationOpen = true }) {
+                    Icon(Icons.Outlined.Settings, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(uiString("customer.configuration"))
+                    Icon(Icons.Default.ArrowDropDown, null)
                 }
-
-                Spacer(modifier = Modifier.width(8.dp))
-
-                TooltipArea(
-                    tooltip = {
-                        Surface(
-                            color = MaterialTheme.colors.surface,
-                            elevation = 4.dp
-                        ) {
-                            Text(
-                                text = viewModel.getString("customer.import.title"),
-                                modifier = Modifier.padding(8.dp),
-                                color = MaterialTheme.colors.onSurface
-                            )
-                        }
-                    }
-                ) {
-                    IconButton(
-                        onClick = { viewModel.onEvent(CustomerUiEvent.Config.Import) }
-                    ) {
-                        Icon(
-                            Icons.Outlined.Upload,
-                            contentDescription = "Import",
-                            modifier = Modifier.size(24.dp),
-                            tint = MaterialTheme.colors.primary
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.width(8.dp))
-
-                TooltipArea(
-                    tooltip = {
-                        Surface(
-                            color = MaterialTheme.colors.surface,
-                            elevation = 4.dp
-                        ) {
-                            Text(
-                                text = viewModel.getString("customer.refresh.title"),
-                                modifier = Modifier.padding(8.dp),
-                                color = MaterialTheme.colors.onSurface
-                            )
-                        }
-                    }
-                ) {
-                    IconButton(
-                        onClick = { viewModel.onEvent(CustomerUiEvent.Config.Refresh) }
-                    ) {
-                        Icon(
-                            Icons.Outlined.Refresh,
-                            contentDescription = "Refresh",
-                            modifier = Modifier.size(24.dp),
-                            tint = MaterialTheme.colors.primary
+                DropdownMenu(configurationOpen, onDismissRequest = { configurationOpen = false }) {
+                    val actions = listOf(
+                        Triple("customer.import.title", Icons.Outlined.Upload, CustomerUiEvent.Config.Import),
+                        Triple("customer.export.title", Icons.Outlined.Download, CustomerUiEvent.Config.Export),
+                        Triple("customer.refresh.title", Icons.Outlined.Refresh, CustomerUiEvent.Config.Refresh)
+                    )
+                    actions.forEach { (label, icon, event) ->
+                        DropdownMenuItem(
+                            text = { Text(uiString(label)) }, leadingIcon = { Icon(icon, null) },
+                            onClick = { configurationOpen = false; viewModel.onEvent(event) }
                         )
                     }
                 }
             }
         }
-
-        Column(
-            modifier = Modifier.fillMaxSize().verticalScroll(scroll),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            uiState.configList.forEach { config ->
-                when (config) {
-                    is InputSendData -> {
-                        InputSendWidget(
-                            data = config,
-                            savedValue = uiState.inputValues[config.uuid] ?: "",
-                            onEvent = viewModel::onEvent
-                        )
-                    }
-                    is ButtonGroupData -> {
-                        ButtonGroupWidget(
-                            data = config,
-                            onEvent = viewModel::onEvent
-                        )
-                    }
-                    is ShellSendData -> {
-                        ShellSendWidget(
-                            data = config,
-                            savedValue = uiState.inputValues[config.uuid] ?: "",
-                            onEvent = viewModel::onEvent
-                        )
+        val target = device
+        if (target == null) {
+            EmptyScreen()
+        } else if (state.configList.isEmpty()) {
+            WorkspaceEmpty(Icons.Outlined.Terminal, uiString("customer.empty"), modifier = Modifier.fillMaxSize())
+        } else {
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                val columns = if (maxWidth >= 740.dp) 2 else 1
+                val dispatch: (CustomerUiEvent) -> Unit = { event ->
+                    if (event !is CustomerUiEvent.Command || DeviceManager.device.value === target) viewModel.onEvent(event)
+                }
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(columns),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(start = 20.dp, top = 8.dp, end = 20.dp, bottom = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    items(
+                        state.configList,
+                        span = { GridItemSpan(if (it is ButtonGroupData) 1 else maxLineSpan) }
+                    ) { config ->
+                        when (config) {
+                            is InputSendData -> QuickActionGroup(config.title, Icons.Outlined.Keyboard) {
+                                InputSendWidget(config, state.inputValues[config.uuid].orEmpty(), dispatch)
+                            }
+                            is ButtonGroupData -> QuickActionGroup(config.title, Icons.Outlined.Tune) {
+                                ButtonGroupWidget(config, dispatch)
+                            }
+                            is ShellSendData -> QuickActionGroup(config.title, Icons.Outlined.Terminal) {
+                                ShellSendWidget(config, state.inputValues[config.uuid].orEmpty(), dispatch)
+                            }
+                        }
                     }
                 }
-                Spacer(modifier = Modifier.height(16.dp))
             }
+        }
+    }
+}
+
+@Composable
+private fun QuickActionGroup(title: String, icon: ImageVector, content: @Composable () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = colors.surfaceContainerLow
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium, color = colors.secondaryContainer,
+                    contentColor = colors.onSecondaryContainer
+                ) {
+                    Icon(icon, null, Modifier.padding(8.dp).size(20.dp))
+                }
+                Text(title, style = MaterialTheme.typography.titleMedium)
+            }
+            content()
         }
     }
 }

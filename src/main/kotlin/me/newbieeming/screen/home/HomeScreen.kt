@@ -1,402 +1,316 @@
 package me.newbieeming.screen.home
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.Icon
-import androidx.compose.material.IconButton
-import androidx.compose.material.MaterialTheme
-import androidx.compose.material.Text
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Android
+import androidx.compose.material.icons.automirrored.outlined.ArrowForward
+import androidx.compose.material.icons.automirrored.outlined.Assignment
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.android.ddmlib.IDevice
-import me.newbieeming.LocalDialogState
-import me.newbieeming.component.Item
-import me.newbieeming.ddmlib.androidVersion
-import me.newbieeming.ddmlib.buildDate
-import me.newbieeming.ddmlib.buildType
-import me.newbieeming.ddmlib.productBrand
-import me.newbieeming.ddmlib.productName
-import me.newbieeming.ddmlib.socModel
-import me.newbieeming.theme.CardShape
-import me.newbieeming.util.DialogUtil
-
+import me.newbieeming.Config
+import me.newbieeming.component.DetailField
+import me.newbieeming.component.uiString
+import me.newbieeming.ddmlib.ClipboardUtil
+import me.newbieeming.ddmlib.DeviceManager
+import me.newbieeming.screen.empty.EmptyScreen
+import me.newbieeming.screen.tasks.fileSize
+import java.text.NumberFormat
 
 @Composable
-fun HomeScreen(viewModel: HomeViewModel = viewModel()) {
-    val scrollState = rememberScrollState()
-    Column(modifier = Modifier.fillMaxWidth().verticalScroll(scrollState)) {
-        val uiState = viewModel.uiState.collectAsState().value
-        FirstRow(viewModel, uiState)
-        SecondRow(viewModel, uiState)
+fun HomeScreen(onOpenFiles: () -> Unit, onOpenTasks: () -> Unit, viewModel: HomeViewModel = viewModel()) {
+    val state by viewModel.uiState.collectAsState()
+    val activeDevice by DeviceManager.device.collectAsState()
+    val device = state.device
+    if (device == null || device !== activeDevice) {
+        EmptyScreen()
+        return
     }
-}
 
-/**
- * 设备信息项组件
- * @param label 信息标签
- * @param value 信息值
- */
-@Composable
-private fun DeviceInfoItem(
-    label: String, value: String
-) {
-    SelectionContainer {
-        Text(
-            text = "$label: $value", fontSize = 14.sp, color = MaterialTheme.colors.onSurface
-        )
-    }
-}
-
-/**
- * 设备信息卡片组件
- * @param device 设备信息
- * @param wmSize 屏幕尺寸
- * @param ipAddress IP地址
- * @param memory 内存信息
- */
-@Composable
-private fun DeviceInfoCard(
-    viewModel: HomeViewModel,
-    device: IDevice?,
-    wmSize: String?,
-    coreSize: String?,
-    ipAddress: String?,
-    memory: String?
-) {
-    Column(
-        modifier = Modifier.clip(CardShape).widthIn(min = 440.dp).heightIn(min = 224.dp)
-            .background(MaterialTheme.colors.surface).padding(10.dp)
-    ) {
-        Text(
-            text = viewModel.getString("device.info"),
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colors.primary
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        if (device != null) {
-            DeviceInfoItem(
-                viewModel.getString("device.serialNumber"),
-                (device.serialNumber
-                    ?: viewModel.getString("device.unknown")).plus(
-                    try {
-                        if (device.isRoot) "(root)" else ""
-                    } catch (_: Exception) {
-                        ""
-                    }
-                )
-            )
-            DeviceInfoItem(
-                viewModel.getString("device.name"),
-                device.name ?: viewModel.getString("device.unknown")
-            )
-            DeviceInfoItem(
-                viewModel.getString("device.buildInfo"),
-                "${device.buildDate ?: viewModel.getString("device.unknown")} (${
-                    device.buildType ?: viewModel.getString("device.unknown")
-                })"
-            )
-            DeviceInfoItem(
-                viewModel.getString("device.cpuInfo"),
-                "${device.socModel}(${device.abis.joinToString(",")}|$coreSize ${
-                    viewModel.getString(
-                        "device.core"
-                    )
-                })"
-            )
-            DeviceInfoItem(
-                viewModel.getString("device.screenInfo"),
-                "${wmSize ?: viewModel.getString("device.unknown")} dpi: ${device.density}"
-            )
-            DeviceInfoItem(
-                viewModel.getString("device.ipAddress"),
-                ipAddress?.removePrefix("addr:") ?: viewModel.getString("device.unknown")
-            )
-            DeviceInfoItem(
-                viewModel.getString("device.memoryInfo"),
-                memory?.plus(" MB") ?: viewModel.getString("device.unknown")
-            )
-        } else {
-            Text(
-                text = viewModel.getString("device.notConnected"),
-                fontSize = 14.sp,
-                color = MaterialTheme.colors.onSurface.copy(alpha = 0.6f)
-            )
-        }
-    }
-}
-
-/**
- * 设备版本显示
- * @param device 设备信息
- * @param batteryLevel 电池电量
- */
-@Composable
-private fun DeviceVersionDisplay(
-    viewModel: HomeViewModel,
-    device: IDevice?,
-    batteryLevel: String?,
-    modifier: Modifier,
-) {
-    Column(
-        modifier = modifier
-    ) {
-        Box(
-            modifier = Modifier.size(196.dp, 156.dp).clip(CircleShape)
-                .background(MaterialTheme.colors.surface).padding(8.dp),
-        ) {
-            Icon(
-                imageVector = Icons.Default.Android,
-                contentDescription = viewModel.getString("device.icon"),
-                tint = MaterialTheme.colors.onSurface,
-                modifier = Modifier.padding(top = 56.dp, start = 12.dp).size(64.dp).rotate(45F)
-            )
-
-            Text(
-                text = device?.androidVersion ?: "?",
-                fontSize = 52.sp,
-                color = MaterialTheme.colors.primary,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier.padding(top = 16.dp, start = 96.dp).rotate(45F)
-            )
-
-            Text(
-                text = device?.productBrand ?: "",
-                fontSize = 14.sp,
-                color = MaterialTheme.colors.onSurface.copy(alpha = 0.4f),
-                modifier = Modifier.align(Alignment.TopCenter)
-            )
-
-            Text(
-                text = device?.productName ?: "",
-                fontSize = 14.sp,
-                color = MaterialTheme.colors.onSurface.copy(alpha = 0.6f),
-                modifier = Modifier.align(Alignment.CenterEnd).rotate(90F)
-            )
-
-            Text(
-                text = viewModel.getString("device.apiLevel")
-                    .plus(device?.version?.apiLevel ?: "?"),
-                fontSize = 14.sp,
-                color = MaterialTheme.colors.onSurface.copy(alpha = 0.8f),
-                modifier = Modifier.align(Alignment.Center).rotate(45F)
-            )
-
-            Text(
-                text = batteryLevel?.plus("%") ?: "",
-                fontSize = 14.sp,
-                color = MaterialTheme.colors.onSurface.copy(alpha = 0.8f),
-                modifier = Modifier.align(Alignment.BottomCenter).rotate(45F)
-            )
-
-            if (device?.version?.isPreview == true) {
-                Text(
-                    text = viewModel.getString("device.isPreview"),
-                    fontSize = 14.sp,
-                    color = MaterialTheme.colors.onSurface.copy(alpha = 0.8f),
-                    modifier = Modifier.padding(top = 32.dp, start = 12.dp).rotate(45F)
-                )
-            }
-        }
-    }
-}
-
-/**
- * 方向控制
- * @param onEvent 事件处理函数
- */
-@Composable
-private fun ControlPanel(
-    onEvent: (HomeUiEvent) -> Unit,
-    modifier: Modifier
-) {
-    Column(
-        modifier
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            Box(
-                modifier = Modifier.align(Alignment.Center)
-                    .size(100.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colors.background)
-            ) {
-                IconButton(
-                    onClick = { onEvent(HomeUiEvent.DeviceControl.InputKey(66)) },
-                    modifier = Modifier.size(64.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colors.surface)
-                        .align(Alignment.Center)
-
-                ) {
-                    Icon(Icons.Default.Check, "")
-                }
-            }
-
-            IconButton(
-                onClick = { onEvent(HomeUiEvent.DeviceControl.InputKey(21)) },
-                modifier = Modifier.size(24.dp)
-                    .align(Alignment.CenterStart)
-            ) {
-                Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "")
-            }
-
-            IconButton(
-                onClick = { onEvent(HomeUiEvent.DeviceControl.InputKey(19)) },
-                modifier = Modifier.size(24.dp)
-                    .align(Alignment.TopCenter)
-            ) {
-                Icon(Icons.Default.KeyboardArrowUp, "")
-            }
-
-            IconButton(
-                onClick = { onEvent(HomeUiEvent.DeviceControl.InputKey(22)) },
-                modifier = Modifier.size(24.dp)
-                    .align(Alignment.CenterEnd)
-            ) {
-                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "")
-            }
-
-            IconButton(
-                onClick = { onEvent(HomeUiEvent.DeviceControl.InputKey(20)) },
-                modifier = Modifier.size(24.dp)
-                    .align(Alignment.BottomCenter)
-            ) {
-                Icon(Icons.Default.KeyboardArrowDown, "")
-            }
-        }
-    }
-}
-
-@Composable
-fun FirstRow(viewModel: HomeViewModel, uiState: HomeUiState) {
-    Row(
-        modifier = Modifier.fillMaxWidth().padding(10.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        // 设备信息卡片
-        DeviceInfoCard(
-            viewModel = viewModel,
-            device = uiState.device,
-            wmSize = uiState.wmSize,
-            ipAddress = uiState.ipAddress,
-            coreSize = uiState.cpuCoreSize,
-            memory = uiState.memory
-        )
-
-        // 设备版本显示
-        DeviceVersionDisplay(
-            viewModel = viewModel,
-            device = uiState.device,
-            batteryLevel = uiState.batteryLevel,
-            modifier = Modifier
-                .rotate(-45F)
-                .align(Alignment.CenterVertically)
-        )
-
-        // 方向控制
-        ControlPanel(
-            onEvent = viewModel::onEvent,
-            modifier = Modifier
-                .size(180.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colors.surface).padding(10.dp)
-                .align(Alignment.CenterVertically)
-        )
-    }
-}
-
-@Composable
-fun SecondRow(viewModel: HomeViewModel, uiState: HomeUiState) {
-    Row(modifier = Modifier.fillMaxWidth()) {
-        val dialogState = LocalDialogState.current
+    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        val wide = maxWidth >= 780.dp
         Column(
-            modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, bottom = 10.dp).clip(CardShape)
-                .background(MaterialTheme.colors.surface).padding(10.dp)
+            Modifier.widthIn(max = 1240.dp).fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Text(
-                text = viewModel.getString("router.item.commonFeatures"),
-                fontSize = 18.sp,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colors.primary
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            FlowRow(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-
-                // 显示查询出的activity值弹窗
-                uiState.currentActivity?.let { activity ->
-                    DialogUtil.showConfirm(
-                        dialogState = dialogState,
-                        title = viewModel.getString("home.currentActivity.copied"),
-                        message = activity
-                    )
-                    viewModel.onEvent(HomeUiEvent.AppOperation.ClearCurrentActivity)
+            if (wide) {
+                Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        DeviceOverview(state)
+                        StorageSummary(state.storage, onOpenFiles, onOpenTasks)
+                        DeviceActions(state, viewModel::onEvent, Modifier.fillMaxWidth())
+                    }
+                    DeviceControls(state, viewModel::onEvent, Modifier.width(306.dp).fillMaxHeight(), stretch = true)
                 }
+            } else {
+                DeviceOverview(state)
+                StorageSummary(state.storage, onOpenFiles, onOpenTasks)
+                DeviceActions(state, viewModel::onEvent, Modifier.fillMaxWidth())
+                DeviceControls(state, viewModel::onEvent, Modifier.fillMaxWidth())
+            }
+        }
+    }
+    state.currentActivity?.let { activity ->
+        val dismiss = { viewModel.onEvent(HomeUiEvent.AppOperation.ClearCurrentActivity) }
+        AlertDialog(
+            onDismissRequest = dismiss,
+            title = { Text(uiString("home.currentActivity")) },
+            text = {
+                SelectionContainer {
+                    Text(activity.ifBlank { uiString("device.unknown") })
+                }
+            },
+            confirmButton = { TextButton(onClick = dismiss) { Text(uiString("action.close")) } }
+        )
+    }
+}
 
-                // 渲染统一的功能项列表
-                uiState.actionList.forEach { actionItem ->
-                    Item(
-                        icon = actionItem.icon,
-                        viewModel.getString(actionItem.titleKey),
-                        uiState.device != null
-                    ) {
-                        if (actionItem.needsConfirmation && actionItem.confirmationMessageKey != null) {
-                            DialogUtil.showWarning(
-                                dialogState,
-                                message = viewModel.getString(actionItem.confirmationMessageKey),
-                                onCancel = {},
-                                onConfirm = {
-                                    viewModel.onEvent(HomeUiEvent.Action.ExecuteAction(actionItem.action))
-                                }
-                            )
-                        } else {
-                            viewModel.onEvent(HomeUiEvent.Action.ExecuteAction(actionItem.action))
+@Composable
+private fun StorageSummary(storage: HomeStorage?, onOpenFiles: () -> Unit, onOpenTasks: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(shape = MaterialTheme.shapes.medium, color = colors.surfaceContainerLow) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp),
+                itemVerticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(Modifier.weight(1f).widthIn(min = 148.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.Storage, null, modifier = Modifier.size(20.dp), tint = colors.onSurfaceVariant)
+                    Spacer(Modifier.width(8.dp))
+                    Text(uiString("home.storage"), style = MaterialTheme.typography.titleSmall)
+                }
+                TextButton(onClick = onOpenFiles) { ActionLabel(Icons.Outlined.FolderOpen, uiString("home.openFiles")) }
+                TextButton(onClick = onOpenTasks) { ActionLabel(Icons.AutoMirrored.Outlined.Assignment, uiString("tasks.title")) }
+            }
+            if (storage != null) {
+                val ratio = storage.used.toDouble() / storage.capacity
+                LinearProgressIndicator(progress = { ratio.toFloat() }, modifier = Modifier.fillMaxWidth())
+                Text(
+                    uiString("home.storage.usedAndAvailable", fileSize(storage.used), fileSize(storage.capacity), fileSize(storage.available)),
+                    modifier = Modifier.padding(top = 6.dp, bottom = 6.dp),
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant
+                )
+            } else {
+                Text(
+                    uiString("home.storage.unavailable"), modifier = Modifier.padding(bottom = 6.dp),
+                    style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeviceOverview(state: HomeUiState) {
+    val info = state.details
+    val unknown = uiString("device.unknown")
+    val serial = state.device?.serialNumber.orEmpty()
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            val name = info?.name?.removeSuffix("-$serial").orEmpty()
+            Text(name.ifBlank { serial }, style = MaterialTheme.typography.headlineSmall)
+            if (name.isNotBlank() && name != serial) {
+                SelectionContainer {
+                    Text(serial, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            val android = listOfNotNull(info?.androidVersion, info?.apiLevel?.let { uiString("device.apiValue", it) }).joinToString(" · ")
+            DeviceMetric("Android", android.ifBlank { "—" })
+            val battery = state.batteryLevel?.toIntOrNull()?.let { NumberFormat.getPercentInstance(Config.locale).format(it / 100.0) }
+            DeviceMetric(uiString("device.battery"), battery ?: "—")
+            DeviceMetric(uiString("device.screenInfo"), state.wmSize.orEmpty().ifBlank { "—" })
+            DeviceMetric(uiString("device.memoryInfo"), state.memory.orEmpty().ifBlank { "—" })
+        }
+        HorizontalDivider()
+        FlowRow(
+            Modifier.fillMaxWidth(), maxItemsInEachRow = 2,
+            horizontalArrangement = Arrangement.spacedBy(20.dp), verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            DetailField(uiString("device.cpuInfo"), info?.cpu ?: unknown, Modifier.weight(1f).widthIn(min = 180.dp))
+            val ip = state.ipAddress.orEmpty()
+            Column(Modifier.weight(1f).widthIn(min = 170.dp)) {
+                Text(
+                    uiString("device.ipAddress"), style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SelectionContainer { Text(ip.ifBlank { unknown }, style = MaterialTheme.typography.bodyMedium) }
+                    if (ip.isNotBlank()) {
+                        IconButton(onClick = { ClipboardUtil.setSysClipboardText(ip) }, modifier = Modifier.size(32.dp)) {
+                            Icon(Icons.Outlined.ContentCopy, uiString("device.copyIp"), modifier = Modifier.size(16.dp))
                         }
                     }
                 }
+            }
+            DetailField(uiString("device.buildInfo"), info?.build ?: unknown, Modifier.fillMaxWidth())
+        }
+    }
+}
 
-                uiState.keyEventList.forEach {
-                    Item(
-                        icon = it.second, it.first, isClick = uiState.device != null, click = {
-                            viewModel.onEvent(HomeUiEvent.DeviceControl.InputKey(it.third))
-                        }
-                    )
+@Composable
+private fun DeviceMetric(label: String, value: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.titleMedium)
+    }
+}
+
+@Composable
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+private fun DeviceActions(state: HomeUiState, onEvent: (HomeUiEvent) -> Unit, modifier: Modifier) {
+    var pendingAction by remember { mutableStateOf<Pair<HomeActionItem, IDevice>?>(null) }
+    val execute: (HomeActionItem) -> Unit = { item ->
+        state.device?.let { device ->
+            if (item.needsConfirmation) pendingAction = item to device
+            else if (DeviceManager.device.value === device) onEvent(HomeUiEvent.Action.ExecuteAction(item.action))
+        }
+    }
+
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(uiString("home.quickActions"), style = MaterialTheme.typography.titleLarge)
+        FlowRow(
+            Modifier.fillMaxWidth(), maxItemsInEachRow = 2,
+            horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            for (action in shortcutActions.mapNotNull { key -> state.actionList.firstOrNull { it.action == key } }) {
+                Column(Modifier.weight(1f).widthIn(min = 208.dp)) {
+                    ListItem(
+                        onClick = { execute(action) },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        leadingContent = { Icon(action.icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
+                        trailingContent = { Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, modifier = Modifier.size(18.dp)) }
+                    ) { Text(uiString(action.titleKey)) }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                 }
             }
         }
     }
+    pendingAction?.let { (item, device) ->
+        AlertDialog(
+            onDismissRequest = { pendingAction = null },
+            title = { Text(uiString(item.titleKey)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(uiString(item.confirmationMessageKey ?: item.titleKey))
+                    Text(device.serialNumber, style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingAction = null
+                    if (DeviceManager.device.value === device) onEvent(HomeUiEvent.Action.ExecuteAction(item.action))
+                }) { Text(uiString("button.confirm")) }
+            },
+            dismissButton = { TextButton(onClick = { pendingAction = null }) { Text(uiString("button.cancel")) } }
+        )
+    }
+}
+
+private val shortcutActions = listOf(
+    HomeAction.SCREENSHOT, HomeAction.CURRENT_ACTIVITY, HomeAction.NATIVE_SETTINGS,
+    HomeAction.WIFI_ADB, HomeAction.REBOOT, HomeAction.CLEAR_LOGCAT
+)
+
+private val statusBarActions = setOf(HomeAction.SHOW_STATUSBAR, HomeAction.HIDE_STATUSBAR)
+
+@Composable
+private fun DeviceControls(
+    state: HomeUiState, onEvent: (HomeUiEvent) -> Unit, modifier: Modifier, stretch: Boolean = false
+) {
+    val press: (Int) -> Unit = { key ->
+        if (DeviceManager.device.value === state.device) onEvent(HomeUiEvent.DeviceControl.InputKey(key))
+    }
+    Surface(modifier, shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(uiString("home.deviceControls"), style = MaterialTheme.typography.titleMedium)
+            val padModifier = if (stretch) Modifier.weight(1f) else Modifier
+            Box(padModifier.fillMaxWidth(), contentAlignment = Alignment.Center) { DirectionPad(press) }
+            HorizontalDivider()
+            ControlButtons(state.keyEventList.take(4), press)
+            HorizontalDivider()
+            ControlButtons(state.keyEventList.drop(4), press)
+            HorizontalDivider()
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (item in state.actionList.filter { it.action in statusBarActions }) {
+                    TextButton(
+                        onClick = {
+                            if (DeviceManager.device.value === state.device) onEvent(HomeUiEvent.Action.ExecuteAction(item.action))
+                        },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
+                    ) {
+                        ActionLabel(item.icon, uiString(item.titleKey))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DirectionPad(press: (Int) -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(40.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest
+    ) {
+        Box(Modifier.size(width = 164.dp, height = 148.dp).padding(horizontal = 4.dp)) {
+            DirectionButton(Icons.Default.KeyboardArrowUp, "home.direction.up", Modifier.align(Alignment.TopCenter)) { press(19) }
+            DirectionButton(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "home.direction.left", Modifier.align(Alignment.CenterStart)) { press(21) }
+            FilledTonalIconButton(onClick = { press(23) }, modifier = Modifier.align(Alignment.Center).size(50.dp)) {
+                Icon(Icons.Default.Check, uiString("button.confirm"))
+            }
+            DirectionButton(Icons.AutoMirrored.Filled.KeyboardArrowRight, "home.direction.right", Modifier.align(Alignment.CenterEnd)) { press(22) }
+            DirectionButton(Icons.Default.KeyboardArrowDown, "home.direction.down", Modifier.align(Alignment.BottomCenter)) { press(20) }
+        }
+    }
+}
+
+@Composable
+private fun ControlButtons(keys: List<Triple<String, ImageVector, Int>>, press: (Int) -> Unit) {
+    FlowRow(
+        Modifier.fillMaxWidth(), maxItemsInEachRow = 2,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        for ((label, icon, key) in keys) {
+            TextButton(onClick = { press(key) }, modifier = Modifier.weight(1f).widthIn(min = 126.dp)) {
+                ActionLabel(icon, label)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DirectionButton(icon: ImageVector, label: String, modifier: Modifier, onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = modifier.size(48.dp)) { Icon(icon, uiString(label)) }
+}
+
+@Composable
+private fun RowScope.ActionLabel(icon: ImageVector, label: String) {
+    Icon(icon, null, modifier = Modifier.size(18.dp))
+    Spacer(Modifier.width(8.dp))
+    Text(label)
 }

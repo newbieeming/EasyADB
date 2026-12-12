@@ -7,8 +7,12 @@ import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.lifecycle.viewModelScope
+import com.android.ddmlib.IDevice
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import me.newbieeming.ddmlib.ClipboardUtil
 import me.newbieeming.ddmlib.DeviceManager
@@ -18,10 +22,14 @@ import me.newbieeming.screenshotSaveEnabled
 import me.newbieeming.base.BaseViewModel
 import me.newbieeming.ddmlib.DeviceOperate.findCurrentActivity
 import me.newbieeming.ddmlib.Log
+import me.newbieeming.ddmlib.androidVersion
 import me.newbieeming.ddmlib.batteryLevel
+import me.newbieeming.ddmlib.buildDate
+import me.newbieeming.ddmlib.buildType
 import me.newbieeming.ddmlib.cpuCoreSize
 import me.newbieeming.ddmlib.ipAddress
 import me.newbieeming.ddmlib.memorySize
+import me.newbieeming.ddmlib.socModel
 import me.newbieeming.ddmlib.wmSize
 import java.awt.Image
 import java.awt.image.BufferedImage
@@ -29,6 +37,7 @@ import java.io.File
 import java.time.LocalDateTime
 import java.time.format.DateTimeFormatter
 import javax.imageio.ImageIO
+import kotlin.math.ceil
 
 class HomeViewModel : BaseViewModel<HomeUiState>() {
 
@@ -97,19 +106,40 @@ class HomeViewModel : BaseViewModel<HomeUiState>() {
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
-            DeviceManager.device.collect { device ->
-                runCatching {
-                    _uiState.value = _uiState.value.copy(
-                        device = device,
-                        wmSize = wmSize(),
-                        ipAddress = ipAddress(),
-                        memory = memorySize(),
-                        cpuCoreSize = cpuCoreSize(),
-                        batteryLevel = batteryLevel().replace("\nlevel:",""),
+            DeviceManager.device.collectLatest { device ->
+                _uiState.update {
+                    it.copy(device = device, details = null, wmSize = null, ipAddress = null,
+                        memory = null, batteryLevel = null, storage = null, currentActivity = null)
+                }
+                if (device == null) return@collectLatest
+                try {
+                    val cores = cpuCoreSize(device).trim().toIntOrNull()?.takeIf { it > 0 }
+                        ?.let { getString("device.cores", it) }
+                    val overview = HomeDeviceDetails(
+                        device.name, device.androidVersion, device.getProperty("ro.build.version.sdk"),
+                        listOfNotNull(device.buildDate, device.buildType).joinToString(" · "),
+                        listOfNotNull(device.socModel, device.abis.joinToString(", "), cores).joinToString(" · ")
                     )
-                }.onFailure {
-                    Log.e(TAG, "onFailure!", it)
-                    _uiState.value = _uiState.value.copy(device = device)
+                    val screen = listOf(wmSize(device), "${device.density} dpi").filter(String::isNotBlank).joinToString(" · ")
+                    val ip = ipAddress(device)
+                    val memory = memorySize(device).trim().toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
+                        ?.let { getString("home.memory.capacity", ceil(it / 1024.0).toInt()) }
+                    val battery = batteryLevel(device).lineSequence().map(String::trim)
+                        .firstOrNull { it.toIntOrNull()?.let { level -> level in 0..100 } == true }
+                    if (DeviceManager.device.value === device) {
+                        _uiState.update {
+                            it.copy(details = overview, wmSize = screen, ipAddress = ip,
+                                memory = memory, batteryLevel = battery)
+                        }
+                    }
+                    val storage = parseHomeStorage(DeviceOperate.queryShell("df -k /data", device))
+                    if (DeviceManager.device.value === device) {
+                        _uiState.update { it.copy(storage = storage) }
+                    }
+                } catch (exception: CancellationException) {
+                    throw exception
+                } catch (exception: Exception) {
+                    Log.e(TAG, "Could not read device information", exception)
                 }
             }
         }
@@ -117,72 +147,69 @@ class HomeViewModel : BaseViewModel<HomeUiState>() {
 
 
     fun onEvent(event: HomeUiEvent) {
-        viewModelScope.launch(Dispatchers.Default) {
-            when (event) {
-                is HomeUiEvent.DeviceControl -> handleDeviceControlEvent(event)
-                is HomeUiEvent.AppOperation -> handleAppOperationEvent(event)
-                is HomeUiEvent.SystemFeature -> handleSystemFeatureEvent(event)
-                is HomeUiEvent.Action -> handleActionEvent(event)
+        if (event == HomeUiEvent.AppOperation.ClearCurrentActivity) {
+            _uiState.update { it.copy(currentActivity = null) }
+            return
+        }
+        val target = uiState.value.device ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            if (DeviceManager.device.value !== target) return@launch
+            try {
+                when (event) {
+                    is HomeUiEvent.DeviceControl -> handleDeviceControlEvent(event, target)
+                    HomeUiEvent.AppOperation.FindCurrentActivity -> handleFindCurrentActivity(target)
+                    HomeUiEvent.AppOperation.ClearCurrentActivity -> Unit
+                    is HomeUiEvent.SystemFeature -> handleSystemFeatureEvent(event, target)
+                    is HomeUiEvent.Action.ExecuteAction -> handleAction(event.action, target)
+                }
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                Log.e(TAG, "Could not execute device action", exception)
             }
         }
     }
 
-    private suspend fun handleDeviceControlEvent(event: HomeUiEvent.DeviceControl) {
+    private fun handleDeviceControlEvent(event: HomeUiEvent.DeviceControl, target: IDevice) {
         when (event) {
-            is HomeUiEvent.DeviceControl.InputKey -> DeviceOperate.inputKey(event.key)
-            is HomeUiEvent.DeviceControl.Reboot -> DeviceOperate.reboot()
-            is HomeUiEvent.DeviceControl.ShowStatusbar -> DeviceOperate.controlStatusbar(true)
-            is HomeUiEvent.DeviceControl.HideStatusbar -> DeviceOperate.controlStatusbar(false)
+            is HomeUiEvent.DeviceControl.InputKey -> DeviceOperate.inputKey(event.key, target)
+            is HomeUiEvent.DeviceControl.Reboot -> DeviceOperate.reboot(target)
+            is HomeUiEvent.DeviceControl.ShowStatusbar -> DeviceOperate.controlStatusbar(true, target)
+            is HomeUiEvent.DeviceControl.HideStatusbar -> DeviceOperate.controlStatusbar(false, target)
         }
     }
 
-    private suspend fun handleAppOperationEvent(event: HomeUiEvent.AppOperation) {
+    private suspend fun handleSystemFeatureEvent(event: HomeUiEvent.SystemFeature, target: IDevice) {
         when (event) {
-            is HomeUiEvent.AppOperation.FindCurrentActivity -> handleFindCurrentActivity()
-            is HomeUiEvent.AppOperation.ClearCurrentActivity -> handleClearCurrentActivity()
+            is HomeUiEvent.SystemFeature.OpenSettings -> DeviceOperate.openSettings(target)
+            is HomeUiEvent.SystemFeature.OpenWifiAdb -> DeviceOperate.tcpip(target = target)
+            is HomeUiEvent.SystemFeature.ScreenShot -> handleScreenShot(target)
         }
     }
 
-    private suspend fun handleSystemFeatureEvent(event: HomeUiEvent.SystemFeature) {
-        when (event) {
-            is HomeUiEvent.SystemFeature.OpenSettings -> DeviceOperate.openSettings()
-            is HomeUiEvent.SystemFeature.OpenWifiAdb -> DeviceOperate.tcpip()
-            is HomeUiEvent.SystemFeature.ScreenShot -> handleScreenShot()
-        }
-    }
-
-    private suspend fun handleActionEvent(event: HomeUiEvent.Action) {
-        when (event) {
-            is HomeUiEvent.Action.ExecuteAction -> handleAction(event.action)
-        }
-    }
-
-    private suspend fun handleAction(action: HomeAction) {
+    private suspend fun handleAction(action: HomeAction, target: IDevice) {
         when (action) {
-            HomeAction.CURRENT_ACTIVITY -> handleFindCurrentActivity()
-            HomeAction.REBOOT -> DeviceOperate.reboot()
-            HomeAction.SCREENSHOT -> handleScreenShot()
-            HomeAction.WIFI_ADB -> DeviceOperate.tcpip()
-            HomeAction.NATIVE_SETTINGS -> DeviceOperate.openSettings()
-            HomeAction.CLEAR_LOGCAT -> DeviceOperate.logcatC()
-            HomeAction.SHOW_STATUSBAR -> DeviceOperate.controlStatusbar(true)
-            HomeAction.HIDE_STATUSBAR -> DeviceOperate.controlStatusbar(false)
+            HomeAction.CURRENT_ACTIVITY -> handleFindCurrentActivity(target)
+            HomeAction.REBOOT -> DeviceOperate.reboot(target)
+            HomeAction.SCREENSHOT -> handleScreenShot(target)
+            HomeAction.WIFI_ADB -> DeviceOperate.tcpip(target = target)
+            HomeAction.NATIVE_SETTINGS -> DeviceOperate.openSettings(target)
+            HomeAction.CLEAR_LOGCAT -> DeviceOperate.logcatC(target)
+            HomeAction.SHOW_STATUSBAR -> DeviceOperate.controlStatusbar(true, target)
+            HomeAction.HIDE_STATUSBAR -> DeviceOperate.controlStatusbar(false, target)
         }
     }
 
-    private fun handleClearCurrentActivity(){
-        _uiState.value = _uiState.value.copy(currentActivity = null)
+    private suspend fun handleFindCurrentActivity(target: IDevice) {
+        val activity = findCurrentActivity(target)
+        if (DeviceManager.device.value === target) {
+            ClipboardUtil.setSysClipboardText(activity)
+            _uiState.update { it.copy(currentActivity = activity) }
+        }
     }
 
-
-    private suspend fun handleFindCurrentActivity() {
-        val activity = findCurrentActivity()
-        ClipboardUtil.setSysClipboardText(activity)
-        _uiState.value = _uiState.value.copy(currentActivity = activity)
-    }
-
-    private fun handleScreenShot() {
-        DeviceOperate.screenshot()?.let { image ->
+    private fun handleScreenShot(target: IDevice) {
+        DeviceOperate.screenshot(target)?.let { image ->
             ClipboardUtil.setClipboardImage(image)
             if (screenshotSaveEnabled) {
                 saveScreenshot(image)

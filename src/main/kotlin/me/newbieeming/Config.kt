@@ -35,7 +35,7 @@ import kotlin.math.roundToInt
 object Config {
     const val STRINGS_NAME = "strings"
     val buildVersion: String by lazy {
-        System.getProperty("build_version")?.ifBlank { "unknown" } ?: "unknown"
+        System.getProperty("build_version")?.takeIf(String::isNotBlank) ?: strings.get("settings.versionUnknown")
     }
     enum class WindowSizeMode {
         Follow,
@@ -43,8 +43,7 @@ object Config {
         Custom
     }
 
-    private val _locale = MutableStateFlow(Locale.CHINA)
-    val locale = _locale.asStateFlow()
+    val locale: Locale = Locale.getDefault(Locale.Category.DISPLAY)
 
     private val strings = PropertiesLocalization.create(STRINGS_NAME)
 
@@ -52,16 +51,16 @@ object Config {
         Theme.System,
         Theme.Light,
         Theme.Night,
-        Theme.Other(strings.get("theme.red"), red),
-        Theme.Other(strings.get("theme.orange"), orange),
-        Theme.Other(strings.get("theme.yellow"), yellow),
-        Theme.Other(strings.get("theme.green"), green),
-        Theme.Other(strings.get("theme.cyan"), cyan),
-        Theme.Other(strings.get("theme.blue"), blue),
-        Theme.Other(strings.get("theme.purple"), purple),
-        Theme.Other(strings.get("theme.pink"), pink),
-        Theme.Other(strings.get("theme.brown"), brown),
-        Theme.Other(strings.get("theme.gray"), gray)
+        Theme.Other("theme.red", red),
+        Theme.Other("theme.orange", orange),
+        Theme.Other("theme.yellow", yellow),
+        Theme.Other("theme.green", green),
+        Theme.Other("theme.cyan", cyan),
+        Theme.Other("theme.blue", blue),
+        Theme.Other("theme.purple", purple),
+        Theme.Other("theme.pink", pink),
+        Theme.Other("theme.brown", brown),
+        Theme.Other("theme.gray", gray)
     )
 
     val envList = listOf(
@@ -81,15 +80,24 @@ object Config {
 
     val windowState = _windowState.asStateFlow()
 
-    private val currentTheme = themeList.firstOrNull {
-        it.label == PreferencesUtil.get(PREFERENCES_THEME, Theme.System.label)
-    } ?: Theme.System
+    private val currentTheme = loadTheme()
+
+    private fun loadTheme(): Theme {
+        val saved = PreferencesUtil.get(PREFERENCES_THEME, Theme.System.key)
+        themeList.firstOrNull { it.key == saved }?.let { return it }
+        val legacyBundles = listOf(Locale.SIMPLIFIED_CHINESE, Locale.ENGLISH).map {
+            PropertiesLocalization.create(STRINGS_NAME, it)
+        }
+        return themeList.firstOrNull { theme -> legacyBundles.any { it.get(theme.key) == saved } }
+            ?.also { PreferencesUtil.set(PREFERENCES_THEME, it.key) } ?: Theme.System
+    }
 
     private val _theme = MutableStateFlow(currentTheme)
 
     val theme = _theme.asStateFlow()
 
     fun changeTheme(newTheme: Theme) {
+        PreferencesUtil.set(PREFERENCES_THEME, newTheme.key)
         _theme.update { newTheme }
     }
 

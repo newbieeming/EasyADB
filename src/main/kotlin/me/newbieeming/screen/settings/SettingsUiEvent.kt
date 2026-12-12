@@ -21,12 +21,6 @@ sealed class SettingsUiEvent {
         data object UpdateScreenshotSavePath : ScreenshotSettings()
     }
 
-    // 终端设置相关事件
-    sealed class TerminalSettings : SettingsUiEvent() {
-        data class UpdateCmdAutoCloseEnabled(val enabled: Boolean) : TerminalSettings()
-        data class UpdateCmdAutoCloseTimeout(val seconds: Int) : TerminalSettings()
-    }
-
     // 标题栏透明度设置相关事件
     sealed class TitleBarSettings : SettingsUiEvent() {
         data class UpdateTitleBarAlpha(val alpha: Float) : TitleBarSettings()

@@ -17,6 +17,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import me.newbieeming.ddmlib.DeviceFileEntry
+import me.newbieeming.ddmlib.DevicePathType
 import java.lang.reflect.Proxy
 import javax.swing.SwingUtilities
 import kotlin.test.Test
@@ -24,6 +25,53 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class FileViewModelTest {
+    @Test
+    fun openingAFileUsesItsParentAndOpeningADirectoryKeepsItsPath() = runBlocking<Unit> {
+        val file = "/product/priv-app/SettingsIntelligence/SettingsIntelligence.apk"
+        val parent = "/product/priv-app/SettingsIntelligence"
+        val device = fakeDevice()
+        val entry = DeviceFileEntry(
+            "SettingsIntelligence.apk", file, "-rw-r--r--", "1",
+            "2026-12-13", "01:00", FileListingService.TYPE_FILE
+        )
+        val viewModel = withContext(Dispatchers.Main) {
+            FileViewModel(
+                MutableStateFlow(device),
+                readPathType = { target, path ->
+                    assertTrue(target === device)
+                    when (path) {
+                        file -> DevicePathType.File
+                        "/product/priv-app" -> DevicePathType.Directory
+                        else -> DevicePathType.Missing
+                    }
+                }
+            ) { target, path ->
+                assertTrue(target === device)
+                assertTrue(path != file, "A file path cannot be passed to the directory reader")
+                if (path == parent) listOf(entry) else emptyList()
+            }
+        }
+        try {
+            withTimeout(5_000) {
+                viewModel.uiState.first { it.device === device && !it.isLoading }
+                withContext(Dispatchers.Main) { viewModel.onEvent(FileUiEvent.Navigation.OpenPath(file)) }
+                val opened = viewModel.uiState.first { it.children == listOf(entry) && !it.isLoading }
+                assertEquals(parent, opened.parentPath)
+                assertEquals(null, opened.listingError)
+
+                withContext(Dispatchers.Main) { viewModel.onEvent(FileUiEvent.Navigation.OpenPath("$parent/absent.apk")) }
+                val missing = viewModel.uiState.first { it.toast.contains("absent.apk") }
+                assertEquals(parent, missing.parentPath)
+                assertEquals(listOf(entry), missing.children)
+
+                withContext(Dispatchers.Main) { viewModel.onEvent(FileUiEvent.Navigation.OpenPath("/product/priv-app/")) }
+                viewModel.uiState.first { it.parentPath == "/product/priv-app" && !it.isLoading }
+            }
+        } finally {
+            viewModel.viewModelScope.cancel()
+        }
+    }
+
     @Test
     fun fileViewModelScopeRunsOnTheSwingEventThread() = runBlocking {
         val viewModel = FileViewModel()

@@ -7,6 +7,7 @@ sealed class FileUiEvent {
     sealed class Navigation : FileUiEvent() {
         data object Refresh : Navigation()
         data class NavigateToPath(val path: String) : Navigation()
+        data class OpenPath(val path: String) : Navigation()
         data object JumpToClipboardPath : Navigation()
         data class NavigateToFavorite(val favoritePath: String) : Navigation()
     }
@@ -17,7 +18,6 @@ sealed class FileUiEvent {
         data class UploadFiles(val files: List<String>) : FileOperation()
         data class DownloadFiles(val files: List<DeviceFileEntry>) : FileOperation()
         data class DeleteFiles(val files: List<DeviceFileEntry>) : FileOperation()
-        data object DeleteAllFiles : FileOperation()
         data class CreateFolder(val folderName: String) : FileOperation()
         data class CreateFile(val fileName: String) : FileOperation()
         data class RenameFile(val oldPath: String, val newName: String) : FileOperation()

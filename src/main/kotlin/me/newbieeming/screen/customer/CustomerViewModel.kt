@@ -1,6 +1,7 @@
 package me.newbieeming.screen.customer
 
 import androidx.lifecycle.viewModelScope
+import com.android.ddmlib.IDevice
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import io.github.vinceglb.filekit.FileKit
@@ -8,16 +9,21 @@ import io.github.vinceglb.filekit.dialogs.openFilePicker
 import io.github.vinceglb.filekit.dialogs.openFileSaver
 import io.github.vinceglb.filekit.path
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import me.newbieeming.Config
 import me.newbieeming.appStorageAbsolutePath
 import me.newbieeming.base.BaseViewModel
-import me.newbieeming.cfg
+import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.ddmlib.DeviceOperate
 import me.newbieeming.ddmlib.Log
+import me.newbieeming.locale.PropertiesLocalization
 import me.newbieeming.screen.customer.entity.*
 import java.io.File
+import java.util.Locale
 
 class CustomerViewModel : BaseViewModel<CustomerUiState>() {
 
@@ -34,17 +40,31 @@ class CustomerViewModel : BaseViewModel<CustomerUiState>() {
     }
 
     override val _uiState: MutableStateFlow<CustomerUiState> = MutableStateFlow(CustomerUiState())
+    private val configFile = File(appStorageAbsolutePath, "config.json")
+    private val gson = Gson()
+    private val legacyDefaults by lazy {
+        // Older versions copied the Simplified Chinese defaults to the user directory.
+        val chinese = PropertiesLocalization.create(Config.STRINGS_NAME, Locale.SIMPLIFIED_CHINESE)
+        getDefaultConfig(chinese::get)
+    }
 
     init {
         loadConfig()
     }
 
     fun onEvent(event: CustomerUiEvent) {
-        viewModelScope.launch(Dispatchers.Default) {
+        val target = DeviceManager.device.value
+        if (event is CustomerUiEvent.UI) {
+            handleUIEvent(event)
+            return
+        }
+        viewModelScope.launch {
             when (event) {
                 is CustomerUiEvent.Config -> handleConfigEvent(event)
-                is CustomerUiEvent.Command -> handleCommandEvent(event)
-                is CustomerUiEvent.UI -> handleUIEvent(event)
+                is CustomerUiEvent.Command -> if (target != null && DeviceManager.device.value === target) {
+                    handleCommandEvent(event, target)
+                }
+                is CustomerUiEvent.UI -> Unit
             }
         }
     }
@@ -57,9 +77,9 @@ class CustomerViewModel : BaseViewModel<CustomerUiState>() {
         }
     }
 
-    private suspend fun handleCommandEvent(event: CustomerUiEvent.Command) {
+    private suspend fun handleCommandEvent(event: CustomerUiEvent.Command, target: IDevice) {
         when (event) {
-            is CustomerUiEvent.Command.Execute -> handleExecuteCommand(event.cmd)
+            is CustomerUiEvent.Command.Execute -> handleExecuteCommand(event.cmd, target)
         }
     }
 
@@ -73,29 +93,15 @@ class CustomerViewModel : BaseViewModel<CustomerUiState>() {
     private fun loadConfig() {
         var toastMessage = ""
         val configList = runCatching {
-            val gson = Gson()
-            val configFile = File(appStorageAbsolutePath, cfg.second)
             if (!configFile.exists()) {
                 return@runCatching getDefaultConfig()
             }
 
-            val configJson = configFile.readText()
-            val configList = mutableListOf<BaseFastBroadData>()
-            Log.d(TAG, "configJson = $configJson")
-            val listMap: List<Map<String, Any>> =
-                gson.fromJson(configJson, object : TypeToken<List<Map<String, Any>>>() {}.type)
-            listMap.forEach {
-                configList.add(
-                    gson.fromJson(
-                        gson.toJson(it),
-                        typeMap[it["type"]]
-                    )
-                )
-            }
-            if (configList.isEmpty()) {
+            val saved = parseConfig(configFile.readText())
+            if (saved.isEmpty()) {
                 toastMessage = getString("customer.config.empty")
             }
-            configList
+            if (saved.isEmpty() || saved == legacyDefaults) getDefaultConfig() else saved
         }.onFailure {
             Log.e(TAG, "Error: ${it.message}")
             toastMessage = getString("customer.config.load.failed")
@@ -108,22 +114,28 @@ class CustomerViewModel : BaseViewModel<CustomerUiState>() {
         Log.e(TAG, "loadConfig finished, toast: $toastMessage")
     }
 
+    private fun parseConfig(json: String): List<BaseFastBroadData> {
+        val entries: List<Map<String, Any>> =
+            gson.fromJson(json, object : TypeToken<List<Map<String, Any>>>() {}.type)
+        return entries.map {
+            val dataClass = requireNotNull(typeMap[it["type"]])
+            gson.fromJson(gson.toJson(it), dataClass)
+        }
+    }
+
     private suspend fun handleExportConfig() {
         withContext(Dispatchers.IO) {
             try {
-                val configFile = File(appStorageAbsolutePath, cfg.second)
-                if (!configFile.exists()) {
-                    _uiState.value = _uiState.value.copy(toast = getString("customer.export.no.config"))
-                    return@withContext
-                }
-
                 val file = FileKit.openFileSaver(
                     extension = "json",
                     suggestedName = "config"
                 )
 
                 if (file != null) {
-                    val configContent = configFile.readText()
+                    val saved = configFile.takeIf(File::exists)?.readText()
+                    val configContent = saved?.takeUnless {
+                        runCatching { parseConfig(it) }.getOrNull() == legacyDefaults
+                    } ?: gson.toJson(getDefaultConfig())
                     File(file.path).writeText(configContent)
                     _uiState.value = _uiState.value.copy(toast = getString("customer.export.success"))
                 }
@@ -201,89 +213,93 @@ class CustomerViewModel : BaseViewModel<CustomerUiState>() {
     )
 
     private fun saveConfig(str: String) {
-        val configFile = File(appStorageAbsolutePath, cfg.second)
+        configFile.parentFile.mkdirs()
         configFile.writeText(str)
         loadConfig()
     }
 
-    private suspend fun handleExecuteCommand(cmd: String) {
-        withContext(Dispatchers.IO) {
-            try {
-                DeviceOperate.shell(cmd.replaceFirst("adb shell", ""))
-            } catch (e: Exception) {
-                e.printStackTrace()
-                _uiState.value = _uiState.value.copy(toast = "${getString("customer.command.failed")}: ${e.message}")
+    private suspend fun handleExecuteCommand(cmd: String, target: IDevice) {
+        try {
+            withContext(Dispatchers.IO) {
+                if (DeviceManager.device.value === target) {
+                    DeviceOperate.shell(cmd.trim().removePrefix("adb shell ").trimStart(), target)
+                }
             }
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: Exception) {
+            Log.e(TAG, "Unable to execute command", exception)
+            handleToast("${getString("customer.command.failed")}: ${exception.message.orEmpty()}")
         }
     }
 
     private fun handleUpdateInputValue(uuid: String?, value: String) {
-
+        if (uuid != null) _uiState.update { it.copy(inputValues = it.inputValues + (uuid to value)) }
     }
 
     private fun handleToast(message: String) {
         _uiState.value = _uiState.value.copy(toast = message)
     }
 
-    private fun getDefaultConfig(): List<BaseFastBroadData> {
+    private fun getDefaultConfig(text: (String) -> String = ::getString): List<BaseFastBroadData> {
         return listOf(
             InputSendData(
-                title = getString("customer.default.textInput.title"),
+                title = text("customer.default.textInput.title"),
                 cmd = "input keyboard text \"{action}\"",
                 template = "{action}",
-                hint = getString("customer.default.textInput.hint"),
-                btnText = getString("customer.default.textInput.btn")
+                hint = text("customer.default.textInput.hint"),
+                btnText = text("customer.default.textInput.btn")
             ),
             ButtonGroupData(
-                title = getString("customer.default.systemSettings.title"),
+                title = text("customer.default.systemSettings.title"),
                 list = listOf(
                     ButtonData(
-                        btnText = getString("customer.default.systemSettings.home"),
+                        btnText = text("customer.default.systemSettings.home"),
                         cmd = "adb shell am start com.android.settings/com.android.settings.Settings"
                     ),
                     ButtonData(
-                        btnText = getString("customer.default.systemSettings.wifi"),
+                        btnText = text("customer.default.systemSettings.wifi"),
                         cmd = "adb shell am start -a android.settings.WIFI_SETTINGS"
                     ),
                     ButtonData(
-                        btnText = getString("customer.default.systemSettings.bluetooth"),
+                        btnText = text("customer.default.systemSettings.bluetooth"),
                         cmd = "adb shell am start -a android.settings.BLUETOOTH_SETTINGS"
                     ),
                     ButtonData(
-                        btnText = getString("customer.default.systemSettings.notification"),
+                        btnText = text("customer.default.systemSettings.notification"),
                         cmd = "adb shell am start -a android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"
                     ),
                     ButtonData(
-                        btnText = getString("customer.default.systemSettings.accessibility"),
+                        btnText = text("customer.default.systemSettings.accessibility"),
                         cmd = "adb shell am start -a android.settings.ACCESSIBILITY_SETTINGS"
                     )
                 )
             ),
             ButtonGroupData(
-                title = getString("customer.default.displaySettings.title"),
+                title = text("customer.default.displaySettings.title"),
                 list = listOf(
                     ButtonData(
-                        btnText = getString("customer.default.displaySettings.pointerOn"),
+                        btnText = text("customer.default.displaySettings.pointerOn"),
                         cmd = "adb shell settings put system pointer_location 1"
                     ),
                     ButtonData(
-                        btnText = getString("customer.default.displaySettings.pointerOff"),
+                        btnText = text("customer.default.displaySettings.pointerOff"),
                         cmd = "adb shell settings put system pointer_location 0"
                     ),
                     ButtonData(
-                        btnText = getString("customer.default.displaySettings.touchOn"),
+                        btnText = text("customer.default.displaySettings.touchOn"),
                         cmd = "adb shell settings put system show_touches 1"
                     ),
                     ButtonData(
-                        btnText = getString("customer.default.displaySettings.touchOff"),
+                        btnText = text("customer.default.displaySettings.touchOff"),
                         cmd = "adb shell settings put system show_touches 0"
                     ),
                 )
             ),
             ShellSendData(
-                title = getString("customer.default.shell.title"),
-                btnText = getString("customer.default.shell.btn"),
-                hintText = getString("customer.default.shell.hint"),
+                title = text("customer.default.shell.title"),
+                btnText = text("customer.default.shell.btn"),
+                hintText = text("customer.default.shell.hint"),
                 minHeight = 270
             )
         )

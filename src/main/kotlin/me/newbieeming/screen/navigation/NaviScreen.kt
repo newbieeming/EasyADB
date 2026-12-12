@@ -1,227 +1,412 @@
-@file:Suppress("DEPRECATION")
-
 package me.newbieeming.screen.navigation
 
-import androidx.compose.animation.ExperimentalAnimationApi
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.DropdownMenu
-import androidx.compose.material.DropdownMenuItem
-import androidx.compose.material.ExperimentalMaterialApi
-import androidx.compose.material.Icon
-import androidx.compose.material.ListItem
-import androidx.compose.material.MaterialTheme
-import androidx.compose.material.Scaffold
-import androidx.compose.material.SnackbarHost
-import androidx.compose.material.SnackbarHostState
-import androidx.compose.material.Text
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Phonelink
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.mutableStateListOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.material.icons.automirrored.outlined.Assignment
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.outlined.LinkOff
+import androidx.compose.material.icons.outlined.Phonelink
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
+import com.android.ddmlib.IDevice
+import io.github.vinceglb.filekit.FileKit
+import io.github.vinceglb.filekit.dialogs.FileKitType
+import io.github.vinceglb.filekit.dialogs.openFilePicker
+import io.github.vinceglb.filekit.path
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import me.newbieeming.LocalDialogState
 import me.newbieeming.LocalSnackbarHostState
 import me.newbieeming.component.GlobalDialog
-import me.newbieeming.model.DialogState
-import me.newbieeming.util.GlobalDragHandler
+import me.newbieeming.component.uiString
+import me.newbieeming.ddmlib.DeviceConnection
 import me.newbieeming.ddmlib.DeviceManager
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.launch
-
+import me.newbieeming.model.DialogState
+import me.newbieeming.screen.app.AppScreen
+import me.newbieeming.screen.customer.CustomerScreen
+import me.newbieeming.screen.file.FilePathRequest
+import me.newbieeming.screen.file.FileScreen
+import me.newbieeming.screen.home.HomeScreen
+import me.newbieeming.screen.settings.SettingsScreen
+import me.newbieeming.screen.tasks.AdbTasks
+import me.newbieeming.screen.tasks.TaskDialog
+import me.newbieeming.screen.tasks.TaskPanel
+import me.newbieeming.screen.tasks.TaskStatus
+import me.newbieeming.util.GlobalDragHandler
 
 @Composable
 fun NaviScreen(viewModel: NaviViewModule = viewModel()) {
-    val uiState = viewModel.uiState.collectAsState().value
-    val snackbarHostState = remember { SnackbarHostState() }
-    val dialogState = remember { mutableStateOf(DialogState()) }
+    val state by viewModel.uiState.collectAsState()
+    val tasks by AdbTasks.tasks.collectAsState()
+    val snackbar = remember { SnackbarHostState() }
+    val dialog = remember { mutableStateOf(DialogState()) }
+    var tasksOpen by remember { mutableStateOf(false) }
+    var filePathRequest by remember { mutableStateOf<FilePathRequest?>(null) }
+    var disconnectTarget by remember { mutableStateOf<DeviceConnection?>(null) }
     val scope = rememberCoroutineScope()
 
-    val dragTarget = remember(viewModel, dialogState, snackbarHostState, scope) {
+    fun install(path: String, device: IDevice) {
+        try {
+            viewModel.install(path, device)
+            tasksOpen = true
+        } catch (exception: Exception) {
+            scope.launch { snackbar.showSnackbar(exception.message.orEmpty()) }
+        }
+    }
+
+    val selectApk: () -> Unit = {
+        val device = DeviceManager.device.value
+        if (device != null) {
+            tasksOpen = false
+            scope.launch {
+                try {
+                    val file = FileKit.openFilePicker(
+                        type = FileKitType.File("apk"),
+                        title = uiString("task.install")
+                    )
+                    if (file != null) install(file.path, device)
+                    else tasksOpen = true
+                } catch (exception: CancellationException) {
+                    throw exception
+                } catch (exception: Exception) {
+                    snackbar.showSnackbar(exception.message.orEmpty())
+                }
+            }
+        }
+    }
+
+    val dragTarget = remember(viewModel, dialog) {
         object : DragAndDropTarget {
             override fun onDrop(event: DragAndDropEvent): Boolean {
                 val device = DeviceManager.device.value ?: return false
-                return GlobalDragHandler.handleDrop(
-                    event = event,
-                    dialogState = dialogState,
-                    onInstall = { apkPath ->
-                        scope.launch {
-                            try {
-                                viewModel.install(apkPath, device)
-                            } catch (exception: CancellationException) {
-                                throw exception
-                            } catch (exception: Exception) {
-                                snackbarHostState.showSnackbar(
-                                    viewModel.getString("file.operation.failed").format(exception.message.orEmpty())
+                return GlobalDragHandler.handleDrop(event, dialog) { path -> install(path, device) }
+            }
+        }
+    }
+
+    CompositionLocalProvider(LocalSnackbarHostState provides snackbar, LocalDialogState provides dialog) {
+        BoxWithConstraints(
+            Modifier.fillMaxSize().dragAndDropTarget(
+                shouldStartDragAndDrop = GlobalDragHandler::shouldStartDragAndDrop,
+                target = dragTarget
+            )
+        ) {
+            val availableWidth = maxWidth
+            val showTaskPane = availableWidth >= 1150.dp
+            val destination = viewModel.destinations.first { it.route == state.currentRoute }
+            Row(Modifier.fillMaxSize()) {
+                DesktopNavigation(
+                    destinations = viewModel.destinations,
+                    route = state.currentRoute,
+                    onSelect = { viewModel.onEvent(NaviUiEvent.Navigation.SelectDestination(it)) }
+                )
+                Scaffold(
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    topBar = {
+                        WorkspaceBar(
+                            title = destination.name,
+                            state = state,
+                            compact = availableWidth < 800.dp,
+                            activeTasks = tasks.count { it.status.active },
+                            hasFailure = tasks.any { it.status == TaskStatus.Failed },
+                            tasksOpen = tasksOpen,
+                            onEvent = viewModel::onEvent,
+                            onDisconnect = { disconnectTarget = it },
+                            onTasks = { tasksOpen = !tasksOpen }
+                        )
+                    },
+                    snackbarHost = { SnackbarHost(snackbar) }
+                ) { padding ->
+                    Column(Modifier.fillMaxSize().padding(padding)) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                        Row(Modifier.weight(1f).fillMaxWidth()) {
+                            NavigationContent(
+                                Modifier.fillMaxHeight().weight(1f), state.currentRoute,
+                                filePathRequest = filePathRequest,
+                                onFilePathHandled = { request ->
+                                    if (filePathRequest === request) filePathRequest = null
+                                },
+                                onOpenFileLocation = { target, path ->
+                                    if (DeviceManager.device.value === target) {
+                                        filePathRequest = FilePathRequest(target, path)
+                                        viewModel.onEvent(NaviUiEvent.Navigation.SelectDestination(FileRoute))
+                                    }
+                                },
+                                onOpenFiles = { viewModel.onEvent(NaviUiEvent.Navigation.SelectDestination(FileRoute)) },
+                                onOpenTasks = { tasksOpen = true }
+                            )
+                            if (showTaskPane && tasksOpen) {
+                                VerticalDivider()
+                                TaskPanel(
+                                    tasks = tasks, canInstall = state.device != null,
+                                    onInstall = selectApk, onDismiss = { tasksOpen = false },
+                                    modifier = Modifier.width(336.dp).fillMaxHeight()
                                 )
                             }
                         }
                     }
-                )
+                }
+            }
+            if (!showTaskPane && tasksOpen) {
+                TaskDialog(tasks, state.device != null, selectApk, onDismiss = { tasksOpen = false })
             }
         }
-    }
-
-    CompositionLocalProvider(
-        LocalSnackbarHostState provides snackbarHostState,
-        LocalDialogState provides dialogState
-    ) {
-        Scaffold(
-            snackbarHost = { SnackbarHost(snackbarHostState) },
-        ) {
-            Row(
-                modifier = Modifier.fillMaxSize().dragAndDropTarget(
-                    shouldStartDragAndDrop = GlobalDragHandler::shouldStartDragAndDrop,
-                    target = dragTarget
-                )
-            ) {
-                Left(modifier = Modifier.fillMaxHeight().width(240.dp), uiState)
-                Right(
-                    modifier = Modifier.fillMaxHeight().weight(1f),
-                    currentRoute = uiState.currentRoute
-                )
-            }
-        }
-
         GlobalDialog()
-    }
-}
-
-@OptIn(ExperimentalMaterialApi::class)
-@Composable
-fun Left(
-    modifier: Modifier = Modifier, uiState: NaviUiState, viewModel: NaviViewModule = viewModel()
-) {
-    Column(
-        modifier.background(MaterialTheme.colors.background).padding(start = 12.dp, end = 12.dp)
-    ) {
-        viewModel.destinations.forEach { item ->
-            val selected = item.route == uiState.currentRoute
-            Spacer(modifier = Modifier.height(8.dp))
-            ListItem(
-                modifier = Modifier.height(44.dp).clip(RoundedCornerShape(8.dp)).background(
-                    if (selected) MaterialTheme.colors.primary
-                    else MaterialTheme.colors.background
-                ).clickable {
-                    viewModel.onEvent(NaviUiEvent.Navigation.SelectDestination(item.route))
-                }, icon = {
-                    Icon(
-                        item.icon, item.icon.name, tint = optionColor(selected)
-                    )
-                }) {
-                Text(
-                    text = item.name, color = optionColor(selected)
-                )
-            }
-        }
-        Row(
-            modifier = Modifier.weight(1f).padding(bottom = 8.dp).fillMaxWidth(),
-            verticalAlignment = Alignment.Bottom
-        ) {
-            ListItem(modifier = Modifier.height(44.dp).clip(RoundedCornerShape(8.dp)).clickable {
-                viewModel.onEvent(NaviUiEvent.DeviceManagement.ShowDeviceList(true))
-            }, icon = {
-                Icon(
-                    Icons.Default.Phonelink,
-                    contentDescription = "refresh devices",
-                    tint = MaterialTheme.colors.onBackground,
-                    modifier = Modifier.clickable {
-                        viewModel.onEvent(NaviUiEvent.DeviceManagement.RefreshDevice)
-                    })
-            }) {
-                Text(
-                    uiState.device?.serialNumber ?: viewModel.getString("device.select"),
-                    maxLines = 2,
-                    color = MaterialTheme.colors.onBackground,
-                )
-            }
-        }
-
-        DropdownMenu(
-            expanded = uiState.devicesListShow, onDismissRequest = {
-                viewModel.onEvent(NaviUiEvent.DeviceManagement.ShowDeviceList(!uiState.devicesListShow))
-            }, modifier = Modifier.width(216.dp)
-        ) {
-            if (uiState.devices.isEmpty()) {
-                DropdownMenuItem(onClick = {}) {
-                    Text(text = viewModel.getString("device.empty"))
-                }
-            } else {
-                uiState.devices.forEach {
-                    DropdownMenuItem(onClick = {
-                        viewModel.onEvent(NaviUiEvent.DeviceManagement.SelectDevice(it))
-                    }) {
-                        Text(text = it.serialNumber)
+        disconnectTarget?.let { target ->
+            AlertDialog(
+                onDismissRequest = { disconnectTarget = null },
+                icon = { Icon(Icons.Outlined.LinkOff, null) },
+                title = { Text(uiString("device.disconnect")) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(target.name.ifBlank { target.serial }, style = MaterialTheme.typography.titleSmall)
+                        Text(target.serial, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(uiString(if (target.wireless) "device.disconnectWirelessHint" else "device.disconnectLocalHint"))
                     }
-                }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        disconnectTarget = null
+                        scope.launch {
+                            try {
+                                DeviceManager.disconnectDevice(target.device)
+                            } catch (exception: CancellationException) {
+                                throw exception
+                            } catch (exception: Exception) {
+                                snackbar.showSnackbar(uiString("device.disconnectError", exception.message.orEmpty()))
+                            }
+                        }
+                    }) { Text(uiString("device.disconnect")) }
+                },
+                dismissButton = { TextButton(onClick = { disconnectTarget = null }) { Text(uiString("button.cancel")) } }
+            )
+        }
+    }
+}
+
+@Composable
+private fun AdbStatusSummary(modifier: Modifier = Modifier) {
+    val status by DeviceManager.adbServerStatus.collectAsState()
+    val colors = MaterialTheme.colorScheme
+    val connection = uiString(if (status.connected) "adb.status.connected" else "adb.status.disconnected")
+    val port = uiString("adb.status.port", status.port)
+    val devices = uiString("adb.status.devices", status.onlineDeviceCount)
+    Row(
+        modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Surface(
+            Modifier.size(6.dp), shape = CircleShape,
+            color = if (status.connected) colors.onSurfaceVariant else colors.outline
+        ) {}
+        Text(
+            "$connection · $port · $devices",
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun DesktopNavigation(
+    destinations: List<NaviDestination>,
+    route: NaviRoute,
+    onSelect: (NaviRoute) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    NavigationRail(
+        modifier = Modifier.fillMaxHeight(),
+        containerColor = colors.surfaceContainerLow,
+        header = {
+            Image(painterResource("icon/android.png"), "EasyADB", modifier = Modifier.padding(10.dp).size(32.dp))
+        }
+    ) {
+        Column(Modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
+            destinations.forEach { destination ->
+                NavigationRailItem(
+                    selected = route == destination.route,
+                    onClick = { onSelect(destination.route) },
+                    icon = { Icon(destination.icon, null) },
+                    label = { Text(destination.name, maxLines = 1) }
+                )
             }
         }
     }
 }
 
-@OptIn(ExperimentalAnimationApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Right(modifier: Modifier, currentRoute: NaviRoute, viewModel: NaviViewModule = viewModel()) {
-    val backStack = remember { mutableStateListOf(currentRoute) }
-    val destinationMap = remember(viewModel.destinations) {
-        viewModel.destinations.associateBy { it.route }
-    }
+private fun WorkspaceBar(
+    title: String,
+    state: NaviUiState,
+    compact: Boolean,
+    activeTasks: Int,
+    hasFailure: Boolean,
+    tasksOpen: Boolean,
+    onEvent: (NaviUiEvent) -> Unit,
+    onDisconnect: (DeviceConnection) -> Unit,
+    onTasks: () -> Unit
+) {
+    TopAppBar(
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (compact) AdbStatusSummary()
+            }
+        },
+        actions = {
+            if (!compact) AdbStatusSummary(Modifier.padding(end = 12.dp))
+            DeviceSelector(state, compact, onEvent, onDisconnect)
+            val taskIcon: @Composable () -> Unit = {
+                BadgedBox(badge = {
+                    if (activeTasks > 0) Badge { Text(activeTasks.toString()) }
+                    else if (hasFailure) Badge()
+                }) { Icon(Icons.AutoMirrored.Outlined.Assignment, uiString("tasks.title")) }
+            }
+            if (compact) {
+                IconToggleButton(checked = tasksOpen, onCheckedChange = { onTasks() }) { taskIcon() }
+            } else {
+                TextButton(onClick = onTasks, modifier = Modifier.padding(end = 8.dp)) {
+                    taskIcon()
+                    Spacer(Modifier.width(8.dp))
+                    Text(uiString("tasks.title"))
+                }
+            }
+        },
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
+    )
+}
 
-    LaunchedEffect(currentRoute) {
-        when {
-           backStack.isEmpty() -> backStack.add(currentRoute)
-           backStack.last() != currentRoute -> backStack[backStack.lastIndex] = currentRoute
+@Composable
+private fun DeviceSelector(
+    state: NaviUiState,
+    compact: Boolean,
+    onEvent: (NaviUiEvent) -> Unit,
+    onDisconnect: (DeviceConnection) -> Unit
+) {
+    val device = state.device
+    val active = state.devices.firstOrNull { it.device === device }
+    val description = active?.name?.ifBlank { active.serial } ?: device?.serialNumber ?: uiString("device.select")
+    val status = when {
+        device != null -> uiString("device.connected")
+        state.devices.any { it.detached } -> uiString("device.detached")
+        state.devices.any { it.state == IDevice.DeviceState.UNAUTHORIZED } -> uiString("device.unauthorized")
+        state.devices.isNotEmpty() -> uiString("device.offline")
+        else -> uiString("device.notConnected")
+    }
+    val open = { onEvent(NaviUiEvent.DeviceManagement.ShowDeviceList(true)) }
+    Box {
+        if (compact) {
+            IconButton(open) { Icon(Icons.Outlined.Phonelink, "$description · $status") }
+        } else {
+            TextButton(onClick = open, modifier = Modifier.widthIn(max = 270.dp)) {
+                Icon(Icons.Outlined.Phonelink, null)
+                Column(Modifier.weight(1f, fill = false).padding(horizontal = 8.dp)) {
+                    Text(description, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        if (device == null) status else "$status · ${device.serialNumber.takeLast(8)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1
+                    )
+                }
+                Icon(Icons.Default.ArrowDropDown, null)
+            }
+        }
+        val dismiss = { onEvent(NaviUiEvent.DeviceManagement.ShowDeviceList(false)) }
+        DropdownMenu(state.devicesListShow, onDismissRequest = dismiss, modifier = Modifier.widthIn(min = 280.dp, max = 384.dp)) {
+            if (state.devices.isEmpty()) {
+                DropdownMenuItem(text = { Text(uiString("device.empty")) }, enabled = false, onClick = {})
+            }
+            for (entry in state.devices) {
+                val online = entry.state == IDevice.DeviceState.ONLINE
+                val secondary = when {
+                    entry.disconnecting -> uiString("device.disconnecting")
+                    entry.detached && online -> uiString("device.detachedSelect")
+                    online -> uiString("device.connected")
+                    entry.state == IDevice.DeviceState.UNAUTHORIZED -> uiString("device.unauthorized")
+                    else -> uiString("device.offline")
+                }
+                DropdownMenuItem(
+                    text = {
+                        Column {
+                            Text(entry.name.ifBlank { entry.serial }, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${entry.serial} · $secondary", style = MaterialTheme.typography.bodySmall, maxLines = 2,
+                                overflow = TextOverflow.Ellipsis)
+                        }
+                    },
+                    enabled = online && !entry.disconnecting,
+                    trailingIcon = if (entry.device === device) ({ Icon(Icons.Default.Check, null) }) else null,
+                    onClick = { onEvent(NaviUiEvent.DeviceManagement.SelectDevice(entry.device)) }
+                )
+            }
+            HorizontalDivider()
+            DropdownMenuItem(
+                text = { Text(uiString("device.refresh")) },
+                leadingIcon = { Icon(Icons.Default.Refresh, null) },
+                onClick = { onEvent(NaviUiEvent.DeviceManagement.RefreshDevice) }
+            )
+            if (active != null) {
+                DropdownMenuItem(
+                    text = { Text(uiString("device.disconnect")) },
+                    leadingIcon = { Icon(Icons.Outlined.LinkOff, null) },
+                    onClick = { dismiss(); onDisconnect(active) }
+                )
+            }
         }
     }
+}
 
+@Composable
+private fun NavigationContent(
+    modifier: Modifier,
+    route: NaviRoute,
+    filePathRequest: FilePathRequest?,
+    onFilePathHandled: (FilePathRequest) -> Unit,
+    onOpenFileLocation: (IDevice, String) -> Unit,
+    onOpenFiles: () -> Unit,
+    onOpenTasks: () -> Unit
+) {
+    val backStack = remember { mutableStateListOf(route) }
+    LaunchedEffect(route) {
+        if (backStack.last() != route) backStack[backStack.lastIndex] = route
+    }
     NavDisplay(
         backStack = backStack,
         onBack = {},
-        modifier = modifier.background(color = MaterialTheme.colors.secondary),
-        entryDecorators = listOf(
-            rememberSaveableStateHolderNavEntryDecorator()
-        ),
-        entryProvider = { route ->
-            val destination = destinationMap[route]
-            if (destination == null) {
-                NavEntry(route) {
-                    Text(text = "Unknown route")
-                }
-            } else {
-                NavEntry(route) {
-                    destination.content()
+        modifier = modifier,
+        entryDecorators = listOf(rememberSaveableStateHolderNavEntryDecorator()),
+        entryProvider = { key ->
+            NavEntry(key) {
+                when (key) {
+                    HomeRoute -> HomeScreen(onOpenFiles = onOpenFiles, onOpenTasks = onOpenTasks)
+                    AppRoute -> AppScreen(onOpenFileLocation)
+                    FileRoute -> FileScreen(filePathRequest, onFilePathHandled)
+                    CustomerRoute -> CustomerScreen()
+                    SettingsRoute -> SettingsScreen()
                 }
             }
         }
     )
 }
-
-@Composable
-fun optionColor(value: Boolean) = if (value) MaterialTheme.colors.onPrimary
-else MaterialTheme.colors.onBackground

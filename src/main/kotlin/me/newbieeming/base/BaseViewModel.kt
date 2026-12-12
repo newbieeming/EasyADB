@@ -14,4 +14,5 @@ abstract class BaseViewModel<T> : ViewModel() {
     val uiState by lazy { _uiState.asStateFlow() }
 
     fun getString(key: String) = strings.get(key)
+    fun getString(key: String, vararg args: Any) = strings.get(key, *args)
 }

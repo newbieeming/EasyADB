@@ -1,218 +1,217 @@
 package me.newbieeming.screen.app
 
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.*
 import androidx.lifecycle.viewModelScope
-import kotlinx.coroutines.*
+import com.android.ddmlib.IDevice
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import me.newbieeming.base.BaseViewModel
+import me.newbieeming.ddmlib.AppInfo
 import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.ddmlib.DeviceOperate
-import me.newbieeming.ddmlib.DeviceOperate.clear
-import me.newbieeming.ddmlib.DeviceOperate.forceStop
-import me.newbieeming.ddmlib.DeviceOperate.kill
-import me.newbieeming.ddmlib.DeviceOperate.startApp
-import me.newbieeming.ddmlib.DeviceOperate.uninstall
-import me.newbieeming.ddmlib.Log
+import me.newbieeming.ddmlib.loadApkMetadata
 import me.newbieeming.util.PreferencesUtil
-import kotlin.system.measureTimeMillis
+import java.io.IOException
 
 class AppViewModel : BaseViewModel<AppUiState>() {
-
-    companion object {
-        private const val TAG = "AppViewModel"
-    }
-
-    override val _uiState =
-        MutableStateFlow(
-            AppUiState(
-                filter = PreferencesUtil.get(PreferencesUtil.PREFERENCES_APP_FILTER, ""),
-                auto = PreferencesUtil.get(PreferencesUtil.PREFERENCES_APP_AUTO, true),
-                third = PreferencesUtil.get(PreferencesUtil.PREFERENCES_APP_THIRD, false),
-                mode = when (PreferencesUtil.get(PreferencesUtil.PREFERENCES_APP_MODE, "ProcessMode")) {
-                    "AppMode" -> AppShowMode.AppMode
-                    else -> AppShowMode.ProcessMode
-                },
-                buttonList = listOf(
-                    ButtonInfo(
-                        icon = Icons.Filled.Search,
-                        description = getString("app.find"),
-                        isSelected = { false },
-                        isShow = { true },
-                        onClick = {
-                            onEvent(AppUiEvent.Settings.ChangeFilter(null))
-                        }), ButtonInfo(
-                        icon = Icons.Filled.HdrAuto,
-                        description = getString("app.autoRefresh"),
-                        isSelected = { uiState.value.auto },
-                        isShow = { uiState.value.mode == AppShowMode.ProcessMode },
-                        onClick = {
-                            onEvent(AppUiEvent.Settings.ChangeAuto)
-                        }), ButtonInfo(
-                        icon = Icons.Filled.Looks3,
-                        description = getString("app.thirdParty"),
-                        isSelected = { uiState.value.third },
-                        isShow = { uiState.value.mode == AppShowMode.AppMode },
-                        onClick = {
-                            onEvent(AppUiEvent.Settings.ChangeThird)
-                        }), ButtonInfo(
-                        icon = Icons.Filled.Android,
-                        description = getString("app.appList"),
-                        isSelected = { uiState.value.mode == AppShowMode.AppMode },
-                        isShow = { true },
-                        onClick = {
-                            onEvent(AppUiEvent.Settings.ChangeAppMode(AppShowMode.AppMode))
-                        }), ButtonInfo(
-                        icon = Icons.Filled.Workspaces,
-                        description = getString("app.processList"),
-                        isSelected = { uiState.value.mode == AppShowMode.ProcessMode },
-                        isShow = { true },
-                        onClick = {
-                            onEvent(AppUiEvent.Settings.ChangeAppMode(AppShowMode.ProcessMode))
-                        })
-                )
-            )
+    override val _uiState = MutableStateFlow(
+        AppUiState(
+            filter = PreferencesUtil.get(PreferencesUtil.PREFERENCES_APP_FILTER, ""),
+            auto = PreferencesUtil.get(PreferencesUtil.PREFERENCES_APP_AUTO, true),
+            third = PreferencesUtil.get(PreferencesUtil.PREFERENCES_APP_THIRD, false),
+            mode = if (PreferencesUtil.get(PreferencesUtil.PREFERENCES_APP_MODE, "ProcessMode") == "AppMode") {
+                AppShowMode.AppMode
+            } else AppShowMode.ProcessMode
         )
+    )
 
-    private var loadProcessJob: Job? = null
-    private var loadAppsJob: Job? = null
-    private var autoSyncJob: Job? = null
-
+    private var listening = false
+    private var loadJob: Job? = null
+    private var refreshJob: Job? = null
+    private var rootJob: Job? = null
+    private var labelJob: Job? = null
 
     init {
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch {
             DeviceManager.device.collect { device ->
-                _uiState.value = _uiState.value.copy(device = device)
+                loadJob?.cancel()
+                rootJob?.cancel()
+                labelJob?.cancel()
+                _uiState.update {
+                    it.copy(
+                        device = device, isRoot = false, appList = emptyList(), appMetadata = emptyMap(),
+                        processList = emptyList(), isLoading = false, isLoadingLabels = false
+                    )
+                }
+                if (device != null) {
+                    rootJob = launch {
+                        val root = withContext(Dispatchers.IO) { runCatching { device.isRoot }.getOrDefault(false) }
+                        if (uiState.value.device === device) _uiState.update { it.copy(isRoot = root) }
+                    }
+                    if (listening) refresh()
+                }
             }
         }
     }
 
     fun onEvent(event: AppUiEvent) {
-        viewModelScope.launch(Dispatchers.IO) {
+        val target = uiState.value.device
+        viewModelScope.launch {
             when (event) {
-                is AppUiEvent.Settings -> handleSettingsEvent(event)
-                is AppUiEvent.Lifecycle -> handleLifecycleEvent(event)
-                is AppUiEvent.AppOperation -> handleAppOperationEvent(event)
-            }
-        }
-    }
-
-    private fun handleSettingsEvent(event: AppUiEvent.Settings) {
-        when (event) {
-            is AppUiEvent.Settings.ChangeFilter -> updateFilter(event.filter)
-            is AppUiEvent.Settings.ChangeAuto -> updateAuto()
-            is AppUiEvent.Settings.ChangeThird -> updateThird()
-            is AppUiEvent.Settings.ChangeAppMode -> updateAppMode(event.mode)
-        }
-    }
-
-    private fun handleLifecycleEvent(event: AppUiEvent.Lifecycle) {
-        when (event) {
-            is AppUiEvent.Lifecycle.Show -> show()
-            is AppUiEvent.Lifecycle.Dispose -> dispose()
-        }
-    }
-
-    private suspend fun handleAppOperationEvent(event: AppUiEvent.AppOperation) {
-        when (event) {
-            is AppUiEvent.AppOperation.Kill -> kill(event.pids)
-            is AppUiEvent.AppOperation.ForceStop -> forceStop(event.applicationId)
-            is AppUiEvent.AppOperation.StartApp -> startApp(event.packageName)
-            is AppUiEvent.AppOperation.ClearData -> clear(event.packageName)
-            is AppUiEvent.AppOperation.Uninstall -> uninstall(event.packageName)
-        }
-    }
-
-    private fun show() {
-        loadPrecessList()
-        loadAppList()
-        createAutoJob()
-    }
-
-    private fun dispose() {
-        loadProcessJob?.cancel()
-        loadAppsJob?.cancel()
-        autoSyncJob?.cancel()
-    }
-
-    private fun updateFilter(filter: String?) {
-        val realFilter = filter ?: uiState.value.filter
-        _uiState.value = _uiState.value.copy(filter = realFilter)
-        // 保存过滤器到存储
-        PreferencesUtil.set(PreferencesUtil.PREFERENCES_APP_FILTER, realFilter)
-        if (uiState.value.mode == AppShowMode.ProcessMode) {
-            loadPrecessList()
-        } else {
-            loadAppList()
-        }
-    }
-
-    private fun updateAppMode(appMode: AppShowMode) {
-        _uiState.value = _uiState.value.copy(mode = appMode)
-        // 保存应用模式到存储
-        val modeString = when (appMode) {
-            is AppShowMode.AppMode -> "AppMode"
-            is AppShowMode.ProcessMode -> "ProcessMode"
-        }
-        PreferencesUtil.set(PreferencesUtil.PREFERENCES_APP_MODE, modeString)
-        if (appMode == AppShowMode.ProcessMode) {
-            loadPrecessList()
-            createAutoJob()
-        } else {
-            loadAppList()
-        }
-    }
-
-    private fun updateAuto() {
-        val newAutoValue = !uiState.value.auto
-        _uiState.value = _uiState.value.copy(auto = newAutoValue)
-        // 保存自动刷新开关到存储
-        PreferencesUtil.set(PreferencesUtil.PREFERENCES_APP_AUTO, newAutoValue)
-        createAutoJob()
-    }
-
-    private fun updateThird() {
-        val newValue = !uiState.value.third
-        _uiState.value = _uiState.value.copy(third = newValue)
-        // 保存自动刷新开关到存储
-        PreferencesUtil.set(PreferencesUtil.PREFERENCES_APP_THIRD, newValue)
-        loadAppList()
-    }
-
-    private fun createAutoJob() {
-        autoSyncJob?.cancel()
-        if (uiState.value.auto) {
-            autoSyncJob = viewModelScope.launch(Dispatchers.IO) {
-                while (isActive && uiState.value.mode == AppShowMode.ProcessMode) {
-                    loadPrecessList()
-                    delay(1500)
+                is AppUiEvent.Settings -> updateSettings(event)
+                AppUiEvent.Lifecycle.Show -> {
+                    listening = true
+                    refresh(replacePending = false)
+                    updateAutoRefresh()
+                }
+                AppUiEvent.Lifecycle.Dispose -> {
+                    listening = false
+                    refreshJob?.cancel()
+                    loadJob?.cancel()
+                    stopLoadingLabels()
+                }
+                is AppUiEvent.AppOperation -> {
+                    if (target == null || DeviceManager.device.value !== target) return@launch
+                    try {
+                        withContext(Dispatchers.IO) {
+                            when (event) {
+                                is AppUiEvent.AppOperation.Kill -> DeviceOperate.kill(event.pids, target)
+                                is AppUiEvent.AppOperation.ForceStop -> DeviceOperate.forceStop(event.applicationId, target)
+                                is AppUiEvent.AppOperation.StartApp -> DeviceOperate.startApp(event.packageName, target)
+                                is AppUiEvent.AppOperation.ClearData -> DeviceOperate.clear(event.packageName, target)
+                                is AppUiEvent.AppOperation.Uninstall ->
+                                    DeviceOperate.uninstall(event.packageName, target)?.let { throw IOException(it) }
+                            }
+                        }
+                        if (listening && DeviceManager.device.value === target) refresh()
+                    } catch (exception: CancellationException) {
+                        throw exception
+                    } catch (exception: Exception) {
+                        ensureActive()
+                        _uiState.update { it.copy(message = getString("file.operation.failed", exception.message.orEmpty())) }
+                    }
                 }
             }
         }
     }
 
-    private fun loadPrecessList() {
-        loadProcessJob?.cancel()
-        if (DeviceManager.device.value == null) return
-        loadProcessJob = viewModelScope.launch(Dispatchers.IO) {
-            val timeMillis = measureTimeMillis {
-                DeviceOperate.getProcessList(uiState.value.filter).let {
-                    _uiState.value = _uiState.value.copy(processList = it)
+    fun clearMessage(message: String) {
+        _uiState.update { if (it.message == message) it.copy(message = "") else it }
+    }
+
+    private fun updateSettings(event: AppUiEvent.Settings) {
+        when (event) {
+            is AppUiEvent.Settings.ChangeFilter -> {
+                if (event.filter == null) {
+                    _uiState.update { it.copy(appMetadata = it.appMetadata.filterValues { archive -> archive != null }) }
+                    refresh()
+                }
+                else {
+                    _uiState.update { it.copy(filter = event.filter) }
+                    PreferencesUtil.set(PreferencesUtil.PREFERENCES_APP_FILTER, event.filter)
                 }
             }
-            Log.d(TAG, "Process list loaded in $timeMillis ms")
+            is AppUiEvent.Settings.ChangeAppMode -> {
+                if (uiState.value.mode == event.mode) return
+                stopLoadingLabels()
+                _uiState.update { it.copy(mode = event.mode) }
+                PreferencesUtil.set(
+                    PreferencesUtil.PREFERENCES_APP_MODE,
+                    if (event.mode == AppShowMode.AppMode) "AppMode" else "ProcessMode"
+                )
+                refresh()
+                updateAutoRefresh()
+            }
+            AppUiEvent.Settings.ChangeAuto -> {
+                _uiState.update { it.copy(auto = !it.auto) }
+                PreferencesUtil.set(PreferencesUtil.PREFERENCES_APP_AUTO, uiState.value.auto)
+                updateAutoRefresh()
+            }
+            AppUiEvent.Settings.ChangeThird -> {
+                _uiState.update { it.copy(third = !it.third) }
+                PreferencesUtil.set(PreferencesUtil.PREFERENCES_APP_THIRD, uiState.value.third)
+                refresh()
+            }
         }
     }
 
-    private fun loadAppList() {
-        loadAppsJob?.cancel()
-        loadAppsJob = viewModelScope.launch(Dispatchers.IO) {
-            val timeMillis = measureTimeMillis {
-                DeviceOperate.getAppList(uiState.value.filter, uiState.value.third).let {
-                    _uiState.value = _uiState.value.copy(appList = it)
+    private fun updateAutoRefresh() {
+        refreshJob?.cancel()
+        if (!listening || !uiState.value.auto || uiState.value.mode != AppShowMode.ProcessMode) return
+        refreshJob = viewModelScope.launch {
+            while (isActive) {
+                delay(1500)
+                refresh(replacePending = false)
+            }
+        }
+    }
+
+    private fun refresh(replacePending: Boolean = true) {
+        if (!replacePending && loadJob?.isActive == true) return
+        loadJob?.cancel()
+        val snapshot = uiState.value
+        val target = snapshot.device ?: return
+        if (snapshot.mode == AppShowMode.AppMode) stopLoadingLabels()
+        _uiState.update { it.copy(isLoading = true) }
+        loadJob = viewModelScope.launch {
+            try {
+                val apps = if (snapshot.mode == AppShowMode.AppMode) {
+                    DeviceOperate.getAppList("", snapshot.third, target)
+                } else null
+                val processes = if (snapshot.mode == AppShowMode.ProcessMode) {
+                    DeviceOperate.getProcessList("", target)
+                } else null
+                ensureActive()
+                if (DeviceManager.device.value === target) {
+                    _uiState.update {
+                        it.copy(
+                            appList = apps ?: it.appList, processList = processes ?: it.processList,
+                            appMetadata = if (apps == null || snapshot.third) it.appMetadata
+                            else it.appMetadata.filterKeys { key -> key in apps },
+                            appRevision = if (apps == null) it.appRevision else it.appRevision + 1, isLoading = false
+                        )
+                    }
+                    if (apps != null && listening) loadAppLabels(apps, target)
+                }
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                ensureActive()
+                if (DeviceManager.device.value === target) {
+                    _uiState.update { it.copy(isLoading = false, message = exception.message.orEmpty()) }
                 }
             }
-            Log.d(TAG, "App list loaded in $timeMillis ms")
+        }
+    }
+
+    private fun stopLoadingLabels() {
+        labelJob?.cancel()
+        _uiState.update { it.copy(isLoadingLabels = false) }
+    }
+
+    private fun loadAppLabels(apps: List<AppInfo>, target: IDevice) {
+        val snapshot = uiState.value
+        val query = snapshot.filter.trim()
+        val pending = apps.filterNot(snapshot.appMetadata::containsKey).sortedBy {
+            query.isNotEmpty() && !it.packageName.contains(query, ignoreCase = true)
+        }
+        if (pending.isEmpty()) return
+        _uiState.update { it.copy(isLoadingLabels = true) }
+        labelJob = viewModelScope.launch {
+            for (app in pending) {
+                val archive = app.loadApkMetadata(target)
+                ensureActive()
+                if (DeviceManager.device.value !== target) return@launch
+                _uiState.update { it.copy(appMetadata = it.appMetadata + (app to archive)) }
+            }
+            _uiState.update { it.copy(isLoadingLabels = false) }
         }
     }
 }

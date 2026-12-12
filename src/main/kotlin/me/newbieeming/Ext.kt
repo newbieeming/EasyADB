@@ -1,12 +1,10 @@
 package me.newbieeming
 
-import androidx.compose.material.SnackbarHostState
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.staticCompositionLocalOf
 import me.newbieeming.model.DialogState
 import me.newbieeming.util.PreferencesUtil
-import me.newbieeming.util.PreferencesUtil.PREFERENCES_CMD_AUTO_CLOSE_ENABLED
-import me.newbieeming.util.PreferencesUtil.PREFERENCES_CMD_AUTO_CLOSE_TIMEOUT
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_CUSTOMER_ADB_PATH
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_SCREENSHOT_SAVE_ENABLED
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_SCREENSHOT_SAVE_PATH
@@ -18,8 +16,6 @@ import java.io.File
  * second 写入的文件名称
  */
 val adb = Pair("adb" + (if (hostOs.isMacOS) "${File.separator}mac" else if (hostOs.isLinux) "${File.separator}linux" else ""), if (hostOs.isWindows) "adb.exe" else "adb")
-val cfg = Pair("config", "config.json")
-
 const val nodeName = ".easyAdb"
 
 /**
@@ -62,15 +58,6 @@ val screenshotSaveAbsolutePath: String
  */
 val screenshotSaveEnabled: Boolean
     get() = PreferencesUtil.get(PREFERENCES_SCREENSHOT_SAVE_ENABLED, false)
-
-/**
- * Windows 文件传输窗口自动关闭
- */
-val cmdAutoCloseEnabled: Boolean
-    get() = PreferencesUtil.get(PREFERENCES_CMD_AUTO_CLOSE_ENABLED, true)
-
-val cmdAutoCloseTimeoutSeconds: Int
-    get() = PreferencesUtil.get(PREFERENCES_CMD_AUTO_CLOSE_TIMEOUT, 3)
 
 // 创建LocalSnackbarHostState，类似于LocalContext.current的使用方式
 val LocalSnackbarHostState = staticCompositionLocalOf<SnackbarHostState> {

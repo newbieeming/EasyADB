@@ -3,6 +3,8 @@ package me.newbieeming.ddmlib
 import com.android.ddmlib.FileListingService
 import java.io.IOException
 
+enum class DevicePathType { Directory, File, Missing }
+
 data class DeviceFileEntry(
     val name: String,
     val absolutePath: String,
@@ -14,6 +16,35 @@ data class DeviceFileEntry(
 ) {
     val isDirectory: Boolean
         get() = type == FileListingService.TYPE_DIRECTORY || type == FileListingService.TYPE_DIRECTORY_LINK
+}
+
+data class DeviceFileMetadata(
+    val mode: String,
+    val size: Long,
+    val owner: String,
+    val group: String,
+    val accessedAt: String,
+    val modifiedAt: String,
+    val changedAt: String,
+    val inode: String,
+    val links: String
+)
+
+internal fun parseFileMetadata(output: String): DeviceFileMetadata? {
+    val fields = output.trimEnd().split('|')
+    if (fields.size != 11) return null
+    fun identity(name: String, id: String) = if (name.isBlank() || name == "UNKNOWN") id else "$name ($id)"
+    return DeviceFileMetadata(
+        mode = fields[0],
+        size = fields[1].toLongOrNull() ?: return null,
+        owner = identity(fields[4], fields[2]),
+        group = identity(fields[5], fields[3]),
+        accessedAt = fields[6].substringBefore('.'),
+        modifiedAt = fields[7].substringBefore('.'),
+        changedAt = fields[8].substringBefore('.'),
+        inode = fields[9],
+        links = fields[10]
+    )
 }
 
 internal object DirectoryListing {
