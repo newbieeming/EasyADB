@@ -1,10 +1,12 @@
 package me.newbieeming.screen.file
 
-import com.android.ddmlib.FileListingService
+import me.newbieeming.ddmlib.DeviceFileEntry
+import com.android.ddmlib.IDevice
 
 data class FileUiState(
+    val device: IDevice? = null,
     val parentPath: String = "/sdcard",
-    val children: List<FileListingService.FileEntry> = emptyList(),
+    val children: List<DeviceFileEntry> = emptyList(),
     val isDragging: Boolean = false,  // 是否处于拖拽状态
     val uploadTipText: String = "", // 上传提示文本
     val toast: String = "",

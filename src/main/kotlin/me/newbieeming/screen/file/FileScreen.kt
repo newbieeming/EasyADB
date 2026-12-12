@@ -44,8 +44,10 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
@@ -79,17 +81,24 @@ import java.awt.datatransfer.DataFlavor
 @Composable
 fun FileScreen(viewModel: FileViewModel = viewModel()) {
     val device = DeviceManager.device.collectAsState().value
-    if (device == null) {
+    val uiState = viewModel.uiState.collectAsState().value
+
+    LaunchedEffect(viewModel) {
+        viewModel.onPageOpened()
+    }
+
+    if (device == null || uiState.device !== device) {
         EmptyScreen()
     } else {
-        FileScreenContent(viewModel)
+        key(device) {
+            FileScreenContent(viewModel, uiState)
+        }
     }
 }
 
 @Composable
-private fun FileScreenContent(viewModel: FileViewModel) {
+private fun FileScreenContent(viewModel: FileViewModel, uiState: FileUiState) {
     val lazyListState = rememberLazyListState()
-    val uiState = viewModel.uiState.collectAsState().value
 
     val requester = FocusRequester()
 
@@ -126,7 +135,7 @@ private fun FileScreenContent(viewModel: FileViewModel) {
         modifier = Modifier.fillMaxSize()
             .dragAndDropTarget(
                 shouldStartDragAndDrop = ::shouldStartDragAndDrop,
-                target = rememberDragAndDropTarget(viewModel)
+                target = rememberDragAndDropTarget(viewModel, uiState)
             )
             .onKeyEvent { setKeyEvent(viewModel, uiState, it) }
             .focusRequester(requester).focusable()
@@ -188,10 +197,6 @@ private fun FileScreenContent(viewModel: FileViewModel) {
 private fun FileScreenSideEffects(viewModel: FileViewModel, uiState: FileUiState) {
     val snackbarHostState = LocalSnackbarHostState.current
 
-    LaunchedEffect(Unit) {
-        viewModel.onEvent(FileUiEvent.Navigation.Refresh)
-    }
-
     LaunchedEffect(uiState.toast) {
         if (uiState.toast.isNotEmpty()) {
             snackbarHostState.showSnackbar(uiState.toast, viewModel.getString("button.confirm"))
@@ -201,21 +206,27 @@ private fun FileScreenSideEffects(viewModel: FileViewModel, uiState: FileUiState
 }
 
 @Composable
-private fun rememberDragAndDropTarget(viewModel: FileViewModel): DragAndDropTarget {
+private fun rememberDragAndDropTarget(viewModel: FileViewModel, uiState: FileUiState): DragAndDropTarget {
+    val currentDirectory by rememberUpdatedState(uiState)
     return remember(viewModel) {
         object : DragAndDropTarget {
+            private var sourceDirectory: FileUiState? = null
+
             override fun onStarted(event: DragAndDropEvent) {
+                sourceDirectory = currentDirectory
                 viewModel.onEvent(FileUiEvent.Drag.StartDrag)
             }
 
             override fun onEnded(event: DragAndDropEvent) {
+                sourceDirectory = null
                 viewModel.onEvent(FileUiEvent.Drag.DragEnd)
             }
 
             override fun onDrop(event: DragAndDropEvent): Boolean {
+                val directory = sourceDirectory ?: return false
                 val files = extractFilesFromEvent(event)
                 if (files.isNotEmpty()) {
-                    viewModel.onEvent(FileUiEvent.FileOperation.UploadFiles(files))
+                    viewModel.onFileOperation(FileUiEvent.FileOperation.UploadFiles(files), directory)
                     return true
                 }
                 return false
@@ -357,7 +368,7 @@ private fun FileList(
         modifier = Modifier.fillMaxSize().padding(bottom = 6.dp)
     ) {
         stickyHeader {
-            FileHeader(viewModel)
+            key(uiState.parentPath) { FileHeader(viewModel, uiState) }
             Spacer(modifier = Modifier.height(6.dp))
         }
 
@@ -376,7 +387,8 @@ private fun FileList(
                     viewModel = viewModel,
                     isSelectionMode = uiState.isSelectionMode,
                     isSelected = file.absolutePath in uiState.selectedFilePaths,
-                    isFavorite = file.absolutePath in favoritePaths
+                    isFavorite = file.absolutePath in favoritePaths,
+                    onFileOperation = { event -> viewModel.onFileOperation(event, uiState) }
                 )
             }
         }

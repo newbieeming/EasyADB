@@ -1,18 +1,18 @@
 package me.newbieeming.ddmlib
 
-import com.android.ddmlib.FileListingService
-import com.android.ddmlib.MultiLineReceiver
-import kotlinx.coroutines.CoroutineName
-import kotlinx.coroutines.CoroutineScope
+import com.android.ddmlib.IDevice
+import com.android.ddmlib.IShellOutputReceiver
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.runInterruptible
 import org.jetbrains.skiko.hostOs
 import java.awt.Image
+import java.io.ByteArrayOutputStream
 import java.io.File
-import kotlin.coroutines.resume
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 object DeviceOperate {
     private const val TAG = "DeviceOperate"
@@ -20,12 +20,9 @@ object DeviceOperate {
     private val device
         get() = DeviceManager.device.value
 
-    private val fileListingService
-        get() = FileManager.fileListingService.value
-
-    private val coroutineScope = CoroutineScope(Dispatchers.IO + CoroutineName(TAG))
-
     private const val CMD_CLOSE_TIMEOUT = 3
+    private const val SHELL_TIMEOUT_MS = 10_000L
+    private val windowsDeviceNames = Regex("(?i)(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]|CONIN\\$|CONOUT\\$)")
 
     /**
      * top命令查询的字段
@@ -59,10 +56,16 @@ object DeviceOperate {
         shell("kill $pidStr")
     }
 
-    fun rm(path: List<String>) {
-        val pathStr = path.joinToString(" ")
-        Log.i(TAG, "adb shell rm -rf $pathStr")
-        shell("rm -rf $pathStr")
+    suspend fun rm(device: IDevice, paths: List<String>) {
+        if (paths.isEmpty()) return
+        val arguments = paths.joinToString(" ") {
+            val segments = it.split('/').filter(String::isNotEmpty)
+            require(segments.isNotEmpty() && segments.none { segment -> segment == "." || segment == ".." }) {
+                "Cannot remove a path that points to the root or a relative directory"
+            }
+            remotePathArgument(it)
+        }
+        checkedShell(device, "rm -rf -- $arguments")
     }
 
     /**
@@ -70,10 +73,8 @@ object DeviceOperate {
      * @param start 开始路径
      * @param end 目标路径
      */
-    fun mv(start: String, end: String) {
-        device?.let { _ ->
-            shell("mv $start $end")
-        }
+    suspend fun mv(device: IDevice, start: String, end: String) {
+        checkedShell(device, "mv -- ${remotePathArgument(start)} ${remotePathArgument(end)}")
     }
 
     fun inputKey(key: Int) {
@@ -87,17 +88,15 @@ object DeviceOperate {
     }
 
     suspend fun path(packageName: String): String {
-        return shell("pm path $packageName", 300L)
+        return queryShell("pm path $packageName")
     }
 
-    fun mkdir(path: String, auth: Int) {
-        Log.i(TAG, "adb shell mkdir -m $auth $path")
-        shell("mkdir -m $auth $path")
+    suspend fun mkdir(device: IDevice, path: String, auth: Int) {
+        checkedShell(device, "mkdir -m $auth -- ${remotePathArgument(path)}")
     }
 
-    fun touch(path: String) {
-        Log.i(TAG, "adb shell touch $path")
-        shell("touch $path")
+    suspend fun touch(device: IDevice, path: String) {
+        checkedShell(device, "touch -- ${remotePathArgument(path)}")
     }
 
 
@@ -106,7 +105,7 @@ object DeviceOperate {
      * @param packageName 包名
      */
     private suspend fun getLaunchActivity(packageName: String): String {
-        val launchActivity = shell("dumpsys package $packageName -A 1 MAIN", 500)
+        val launchActivity = queryShell("dumpsys package $packageName -A 1 MAIN")
         if (launchActivity.isBlank()) return ""
         val outLines = launchActivity.lines()
         if (outLines.isEmpty()) {
@@ -115,264 +114,67 @@ object DeviceOperate {
             for (value in outLines) {
                 if (value.contains("$packageName/")) {
                     return value.substring(
-                        value.indexOf("$packageName/"), value.indexOf(" filter")
-                    )
+                        value.indexOf("$packageName/")
+                    ).substringBefore(' ')
                 }
             }
             return ""
         }
     }
 
-    /**
-     * 执行文件传输操作的通用方法
-     * @param operation 操作类型（push或pull）
-     * @param files 文件列表
-     * @param targetPath 目标路径
-     */
-    private fun buildAdbCommand(
-        operation: String,
-        files: List<String>,
-        targetPath: String,
-        serialNumber: String
-    ): String {
-        return files
-            .map { localPath -> localPath to File(localPath).name }
-            .joinToString("\n") {
-                "\"${DeviceManager.adbExecutablePath.value}\" -s $serialNumber $operation \"${it.first}\" \"$targetPath/${it.second}\""
-            }
-    }
-
-    private fun buildWindowsCommand(
-        adbCommand: String,
-        autoCloseEnabled: Boolean,
-        safeTimeout: Int,
-        file: File
-    ): String {
-        val commands = mutableListOf(
-            "@echo off",
-            "chcp 65001"
-        )
-        // 将多行命令分别显示
-        adbCommand.lines().forEach { line ->
-            if (line.isNotBlank()) {
-                commands.add("echo $line")
-            }
-        }
-        commands.add("echo.")
-        commands.add(adbCommand)
-        commands.add("echo.")
-        if (autoCloseEnabled) {
-            commands.add("echo Window will close in $safeTimeout seconds...")
-            commands.add("timeout /t $safeTimeout /nobreak > nul")
-        }
-        file.writeText(commands.joinToString("\r\n"))
-        return if (autoCloseEnabled) {
-            "cmd.exe /c start cmd.exe /C \"${file.absolutePath}\""
-        } else {
-            "cmd.exe /c start cmd.exe /K \"${file.absolutePath}\""
-        }
-    }
-
-    private fun buildMacCommand(
-        adbCommand: String,
-        autoCloseEnabled: Boolean,
-        safeTimeout: Int,
-        file: File
-    ): String {
-        val scriptContent = buildList {
-            adbCommand.lines().forEach { line ->
-                if (line.isNotBlank()) {
-                    add("echo '${line.replace("'", "'\\''")}' ")
-                }
-            }
-            add("echo")
-            add(adbCommand)
-            add("echo")
-        }.joinToString("\n")
-
-        file.writeText(scriptContent)
-        val scriptPath = file.absolutePath
-            .replace("\\", "\\\\")
-            .replace("\"", "\\\"")
-        val countdownSnippet = if (autoCloseEnabled) {
-            if (safeTimeout > 0) {
-                "for ((i=$safeTimeout;i>0;i--)); do echo \\\"Window will close in \${i}s...\\\"; sleep 1; done"
-            } else {
-                "echo \\\"Window will close now...\\\""
-            }
-        } else {
-            ""
-        }
-        val runLine = if (autoCloseEnabled) {
-            "do script \"bash \\\"$scriptPath\\\"; echo; $countdownSnippet\""
-        } else {
-            "do script \"bash \\\"$scriptPath\\\"\""
-        }
-        val appleScriptLines = buildList {
-            add("tell application \"Terminal\"")
-            add("activate")
-            add(runLine)
-            if (autoCloseEnabled) {
-                add("repeat while (busy of front window)")
-                add("delay 0.5")
-                add("end repeat")
-                add("try")
-                add("close front window")
-                add("end try")
-            }
-            add("end tell")
-        }
-        return "osascript ${toAppleScriptArgs(appleScriptLines)}"
-    }
-
-    private fun buildLinuxCommand(
-        adbCommand: String,
-        autoCloseEnabled: Boolean,
-        safeTimeout: Int,
-        file: File
-    ): String {
-        file.writeText(buildLinuxScript(adbCommand, autoCloseEnabled, safeTimeout))
-        file.setExecutable(true)
-        val scriptPath = shellSingleQuote(file.absolutePath)
-        val candidates = listOf(
-            "(command -v x-terminal-emulator >/dev/null 2>&1 && x-terminal-emulator -e bash '$scriptPath')",
-            "(command -v gnome-terminal >/dev/null 2>&1 && gnome-terminal -- bash '$scriptPath')",
-            "(command -v konsole >/dev/null 2>&1 && konsole -e bash '$scriptPath')",
-            "(command -v alacritty >/dev/null 2>&1 && alacritty -e bash '$scriptPath')",
-            "(command -v xterm >/dev/null 2>&1 && xterm -e bash '$scriptPath')"
-        )
-        return "${candidates.joinToString(" || ")} || bash '$scriptPath'"
-    }
-
-    private fun buildLinuxScript(
-        adbCommand: String,
-        autoCloseEnabled: Boolean,
-        safeTimeout: Int
-    ): String {
-        val lines = mutableListOf(
-            "#!/usr/bin/env bash",
-        )
-        adbCommand.lines().forEach { line ->
-            if (line.isNotBlank()) {
-                lines.add("echo '${line.replace("'", "'\\''")}' ")
-            }
-        }
-        lines.add("echo")
-        lines.add(adbCommand)
-        lines.add("echo")
-        if (autoCloseEnabled) {
-            if (safeTimeout > 0) {
-                lines.add("for ((i=$safeTimeout;i>0;i--)); do echo \"Window will close in \${i}s...\"; sleep 1; done")
-            } else {
-                lines.add("echo \"Window will close now...\"")
-            }
-        } else {
-            lines.add("echo \"File transfer finished. Shell stays open.\"")
-            lines.add("exec bash")
-        }
-        return lines.joinToString("\n") + "\n"
-    }
-
-    private fun shellSingleQuote(value: String): String {
-        return value.replace("'", "'\"'\"'")
-    }
-
-    private fun toAppleScriptArgs(lines: List<String>): String {
-        return lines.joinToString(" ") { "-e '${it.replace("'", "'\\''")}'" }
-    }
-
-    private fun executeFileTransfer(
-        operation: String,
-        files: List<String>,
-        targetPath: String,
-        autoCloseEnabled: Boolean = true,
-        autoCloseTimeoutSeconds: Int = CMD_CLOSE_TIMEOUT,
-        file: File
-    ) {
-        device?.let { device ->
-            val adbCommand = buildAdbCommand(operation, files, targetPath, device.serialNumber)
-            Log.d(TAG, "ADB $operation command:\n$adbCommand")
-            val safeTimeout = autoCloseTimeoutSeconds.coerceAtLeast(0)
-            val command = when {
-                hostOs.isWindows -> buildWindowsCommand(adbCommand, autoCloseEnabled, safeTimeout, file)
-                hostOs.isMacOS -> buildMacCommand(adbCommand, autoCloseEnabled, safeTimeout, file)
-                hostOs.isLinux -> buildLinuxCommand(adbCommand, autoCloseEnabled, safeTimeout, file)
-                else -> adbCommand
-            }
-            if (hostOs.isWindows) CmdUtil.run(command) else CmdUtil.runShell(command)
-        }
-    }
-
-    /**
-     * push多个文件到系统
-     * @param files 文件列表
-     * @param remotePath 需要上传到位置
-     * @param file 这里非windows需要传，即软件执行文件
-     */
     fun push(
+        device: IDevice,
         files: List<String>,
         remotePath: String,
         autoCloseEnabled: Boolean = true,
         autoCloseTimeoutSeconds: Int = CMD_CLOSE_TIMEOUT,
-        file: File
+        scriptDirectory: File
     ) {
-        executeFileTransfer(
-            "push",
-            files,
-            remotePath,
-            autoCloseEnabled,
-            autoCloseTimeoutSeconds,
-            file
-        )
+        val adb = adbCommand(device, "push")
+        val commands = files.map { path ->
+            adb + listOf(path, "${remotePath.trimEnd('/')}/${File(path).name}")
+        }
+        AdbTerminal.launch(commands, scriptDirectory, autoCloseEnabled, autoCloseTimeoutSeconds)
     }
 
-    /**
-     * pull多个文件到本地
-     * @param files 文件列表
-     * @param localPath 本地路径
-     * @param file 这里非windows需要传，即软件执行文件
-     */
     fun pull(
+        device: IDevice,
         files: List<String>,
         localPath: String,
         autoCloseEnabled: Boolean = true,
         autoCloseTimeoutSeconds: Int = CMD_CLOSE_TIMEOUT,
-        file: File
+        scriptDirectory: File
     ) {
-        executeFileTransfer(
-            "pull",
-            files,
-            localPath,
-            autoCloseEnabled,
-            autoCloseTimeoutSeconds,
-            file
-        )
+        val adb = adbCommand(device, "pull")
+        val commands = files.map { path ->
+            adb + listOf(path, downloadFile(localPath, path.substringAfterLast('/')).path)
+        }
+        AdbTerminal.launch(commands, scriptDirectory, autoCloseEnabled, autoCloseTimeoutSeconds)
     }
 
-    /**
-     * 安装应用
-     * @param remoteFilePath 安装路径
-     * @return 是否安装成功
-     */
     fun install(
-        remoteFilePath: String,
+        device: IDevice,
+        localApkPath: String,
         autoCloseTimeoutSeconds: Int = CMD_CLOSE_TIMEOUT,
         autoCloseEnabled: Boolean = true,
-        file: File
+        scriptDirectory: File
     ) {
-        device?.let {
-            val adbCommand =
-                "\"${DeviceManager.adbExecutablePath.value}\" -s ${it.serialNumber} install \"${remoteFilePath}\""
-            Log.d(TAG, "ADB install command: $adbCommand")
-            val safeTimeout = autoCloseTimeoutSeconds.coerceAtLeast(0)
-            val command = when {
-                hostOs.isWindows -> buildWindowsCommand(adbCommand, autoCloseEnabled, safeTimeout, file)
-                hostOs.isMacOS -> buildMacCommand(adbCommand, autoCloseEnabled, safeTimeout, file)
-                hostOs.isLinux -> buildLinuxCommand(adbCommand, autoCloseEnabled, safeTimeout, file)
-                else -> adbCommand
-            }
-            if (hostOs.isWindows) CmdUtil.run(command) else CmdUtil.runShell(command)
+        val command = adbCommand(device, "install") + localApkPath
+        AdbTerminal.launch(listOf(command), scriptDirectory, autoCloseEnabled, autoCloseTimeoutSeconds)
+    }
+
+    private fun adbCommand(device: IDevice, operation: String) =
+        listOf(DeviceManager.adbExecutablePath.value, "-s", device.serialNumber, operation)
+
+    private fun downloadFile(directory: String, name: String): File {
+        require(name.isNotEmpty() && name != "." && name != "..") { "Invalid download filename" }
+        if (hostOs.isWindows) {
+            require(
+                name.last() !in " ." && name.none { it < ' ' || it in "<>:\"/\\|?*" } &&
+                    !windowsDeviceNames.matches(name.substringBefore('.').trimEnd())
+            ) { "Windows does not support this filename: $name" }
         }
+        return File(directory, name)
     }
 
     /**
@@ -392,32 +194,17 @@ object DeviceOperate {
     }
 
     suspend fun findCurrentActivity(): String {
-        val shell = shell("dumpsys window | grep mCurrentFocus", 200)
+        val shell = queryShell("dumpsys window | grep mCurrentFocus")
         val regex = Regex(pattern = """\s\S+/\S+}""")
         return regex.find(shell)?.value?.replace("}", "")?.trim() ?: ""
     }
 
-    /**
-     * 查找当前文件列表
-     */
-    suspend fun ls(parentPath: String) = suspendCancellableCoroutine {
-        fileListingService?.apply {
-            getChildren(
-                FileListingService.FileEntry(
-                    root, parentPath, FileListingService.TYPE_DIRECTORY, false
-                ), false, object : FileListingService.IListingReceiver {
-                    override fun setChildren(
-                        entry: FileListingService.FileEntry?,
-                        children: Array<out FileListingService.FileEntry>?
-                    ) {
-                        it.resume(children?.asList() ?: emptyList())
-                    }
-
-                    override fun refreshEntry(entry: FileListingService.FileEntry?) {
-                    }
-                })
+    suspend fun ls(device: IDevice, parentPath: String): List<DeviceFileEntry> =
+        runInterruptible(Dispatchers.IO) {
+            val command = DirectoryListing.command(remotePathArgument(parentPath))
+            val listing = checkedShellOutput(device, command, SHELL_TIMEOUT_MS)
+            DirectoryListing.parse(parentPath, listing)
         }
-    }
 
     /**
      * 控制状态栏
@@ -450,7 +237,7 @@ object DeviceOperate {
         val postfix = if (filter.isEmpty()) "" else " | grep -E '$filter'"
         val command = "pm list packages -f $thirdPostfix$postfix"
         Log.d(TAG, command)
-        val result = shell(command, 500)
+        val result = queryShell(command)
         return result.split("\n")
             .filter { it.isNotBlank() }
             .mapNotNull { line ->
@@ -470,7 +257,7 @@ object DeviceOperate {
 
     suspend fun getAppVersion(packageName: String): Map<String, String> {
         val command = "dumpsys package $packageName | grep version"
-        val result = shell(command, 300)
+        val result = queryShell(command)
 
         val versionMap = mutableMapOf<String, String>()
 
@@ -508,7 +295,7 @@ object DeviceOperate {
     suspend fun getFileSize(packageName: String): String {
         return try {
             val command = "pm path $packageName | cut -d: -f2 | xargs stat -c %s"
-            val result = shell(command, 300)
+            val result = queryShell(command)
             val sizeInBytes = result.trim().toLongOrNull() ?: 0L
 
             when {
@@ -544,13 +331,13 @@ object DeviceOperate {
         val postfix = if (filter.isEmpty()) "" else " | grep -E '$filter'"
         val command = topColumns.joinToString(" -o ", "top -b -n 1 -o ", postfix)
         Log.d(TAG, "command = $command")
-        val result = shell(command, 1000)
+        val result = queryShell(command)
         var processes = parseTopOutput(result, topColumns)
 
         // 如果第一次解析失败（可能是旧版 top），尝试通用 `top -n 1` 格式
         if (processes.isEmpty()) {
             val cmd = "top -n 1$postfix"
-            val fallbackResult = shell(cmd, 500)
+            val fallbackResult = queryShell(cmd)
             val fallbackColumns = fallbackResult.split("\n")
                 .firstOrNull { it.trim().startsWith("PID") }
                 ?.trim()
@@ -616,26 +403,60 @@ object DeviceOperate {
 
     fun shell(command: String) = device?.executeShellCommand(command, EmptyReceiver())
 
-    suspend fun shell(command: String, timeMillis: Long) = suspendCancellableCoroutine {
-        coroutineScope.launch {
-            var resume = false
-            device?.executeShellCommand(command, object : MultiLineReceiver() {
-                override fun processNewLines(lines: Array<out String>?) {
-                    if (lines?.isNotEmpty() == true && isActive && !resume) {
-                        val str = lines.filter { line -> line.isNotEmpty() }.joinToString("\n")
-                        resume = true
-                        it.resume(str)
-                    }
-                }
-
-                override fun isCancelled() = false
-            })
-            delay(timeMillis)
-            if (isActive && !resume) {
-                resume = true
-                it.resume("")
-            }
+    suspend fun queryShell(command: String): String {
+        val target = device ?: return ""
+        return try {
+            readShellOutput(target, command)
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: Exception) {
+            Log.e(TAG, "ADB shell query failed: $command", exception)
+            ""
         }
     }
+
+    private fun remotePathArgument(path: String): String {
+        require(path.startsWith('/') && '\u0000' !in path) { "An absolute Android path is required" }
+        return quoteShellArgument(path)
+    }
+
+    private suspend fun checkedShell(device: IDevice, command: String) {
+        runInterruptible(Dispatchers.IO) {
+            checkedShellOutput(device, command, SHELL_TIMEOUT_MS)
+        }
+    }
+
+    private fun checkedShellOutput(device: IDevice, command: String, timeoutMillis: Long): String {
+        val marker = "easyadb-exit-${UUID.randomUUID()}:"
+        val output = collectShellOutput(device, "$command; printf '\\n%s%d\\n' '$marker' \"\$?\"", timeoutMillis)
+            .trimEnd('\r', '\n')
+        val status = output.lineSequence().lastOrNull()?.takeIf { it.startsWith(marker) }
+            ?.removePrefix(marker)?.toIntOrNull()
+        val commandOutput = output.substringBeforeLast("\n$marker").removeSuffix("\r")
+        if (status != 0) {
+            throw IOException(commandOutput.trimEnd().ifBlank { "ADB did not report successful completion" })
+        }
+        return commandOutput
+    }
+
+    internal suspend fun readShellOutput(
+        device: IDevice,
+        command: String,
+        timeoutMillis: Long = SHELL_TIMEOUT_MS
+    ): String = runInterruptible(Dispatchers.IO) {
+        collectShellOutput(device, command, timeoutMillis).replace("\r\n", "\n").trimEnd('\r', '\n')
+    }
+
+    private fun collectShellOutput(device: IDevice, command: String, timeoutMillis: Long): String {
+        val output = ByteArrayOutputStream()
+        val receiver = object : IShellOutputReceiver {
+            override fun isCancelled() = Thread.currentThread().isInterrupted
+            override fun addOutput(data: ByteArray, offset: Int, length: Int) {
+                output.write(data, offset, length)
+            }
+            override fun flush() = Unit
+        }
+        device.executeShellCommand(command, receiver, timeoutMillis, timeoutMillis, TimeUnit.MILLISECONDS)
+        return Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(output.toByteArray())).toString()
+    }
 }
-    

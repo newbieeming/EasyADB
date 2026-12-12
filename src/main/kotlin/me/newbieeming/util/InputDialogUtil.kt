@@ -46,7 +46,7 @@ object InputDialogUtil {
             icon = icon,
             onConfirm = {
                 if (inputText.isNotBlank()) {
-                    onConfirm(inputText.trim())
+                    onConfirm(inputText)
                 }
             },
             onCancel = {
@@ -75,7 +75,7 @@ object InputDialogUtil {
                     keyboardActions = KeyboardActions(
                         onDone = {
                             if (inputText.isNotBlank()) {
-                                onConfirm(inputText.trim())
+                                onConfirm(inputText)
                                 inputText = ""
                                 DialogUtil.dismiss(dialogState)
                             }

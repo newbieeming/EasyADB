@@ -50,7 +50,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.android.ddmlib.FileListingService
+import me.newbieeming.ddmlib.DeviceFileEntry
 import me.newbieeming.LocalDialogState
 import me.newbieeming.ddmlib.ClipboardUtil
 import me.newbieeming.theme.CardShape
@@ -66,11 +66,12 @@ private const val FILE_NAME_ELLIPSIS = "..."
 
 @Composable
 fun FileContent(
-    file: FileListingService.FileEntry,
+    file: DeviceFileEntry,
     viewModel: FileViewModel,
     isSelectionMode: Boolean,
     isSelected: Boolean,
-    isFavorite: Boolean
+    isFavorite: Boolean,
+    onFileOperation: (FileUiEvent.FileOperation) -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val isHovered by interactionSource.collectIsHoveredAsState()
@@ -106,18 +107,18 @@ fun FileContent(
 
         Box(modifier = Modifier.width(176.dp)) {
             if (isHovered && !isSelectionMode) {
-                FileActions(file, viewModel, isFavorite) { showRenameDialog = true }
+                FileActions(file, viewModel, isFavorite, onFileOperation) { showRenameDialog = true }
             }
         }
     }
 
     if (showRenameDialog) {
-        RenameFileDialog(file, viewModel) { showRenameDialog = false }
+        RenameFileDialog(file, viewModel, onFileOperation) { showRenameDialog = false }
     }
 }
 
 private fun Modifier.fileInteractions(
-    file: FileListingService.FileEntry,
+    file: DeviceFileEntry,
     isSelectionMode: Boolean,
     viewModel: FileViewModel
 ): Modifier {
@@ -165,7 +166,7 @@ private fun SelectionIndicator(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun FileDetails(
-    file: FileListingService.FileEntry,
+    file: DeviceFileEntry,
     fileTypeInfo: FileTypeInfo,
     sizeText: String,
     modifier: Modifier = Modifier
@@ -302,9 +303,10 @@ private fun FileMetadataLabel(text: String, textColor: Color, backgroundColor: C
 
 @Composable
 private fun FileActions(
-    file: FileListingService.FileEntry,
+    file: DeviceFileEntry,
     viewModel: FileViewModel,
     isFavorite: Boolean,
+    onFileOperation: (FileUiEvent.FileOperation) -> Unit,
     onRename: () -> Unit
 ) {
     val dialogState = LocalDialogState.current
@@ -325,7 +327,7 @@ private fun FileActions(
         }
         FileActionButton(Icons.Default.Edit, viewModel.getString("file.rename"), onClick = onRename)
         FileActionButton(Icons.Default.FileDownload, viewModel.getString("file.export")) {
-            viewModel.onEvent(FileUiEvent.FileOperation.DownloadFiles(listOf(file)))
+            onFileOperation(FileUiEvent.FileOperation.DownloadFiles(listOf(file)))
         }
         FileActionButton(
             icon = Icons.Default.Delete,
@@ -336,7 +338,7 @@ private fun FileActions(
                 dialogState = dialogState,
                 message = viewModel.getString("file.delete.confirm").format(file.absolutePath),
                 onConfirm = {
-                    viewModel.onEvent(FileUiEvent.FileOperation.DeleteFiles(listOf(file)))
+                    onFileOperation(FileUiEvent.FileOperation.DeleteFiles(listOf(file)))
                 },
                 onCancel = {}
             )
@@ -370,8 +372,9 @@ private fun FileActionButton(
 
 @Composable
 private fun RenameFileDialog(
-    file: FileListingService.FileEntry,
+    file: DeviceFileEntry,
     viewModel: FileViewModel,
+    onFileOperation: (FileUiEvent.FileOperation) -> Unit,
     onDismiss: () -> Unit
 ) {
     InputDialogUtil.showRenameDialog(
@@ -379,7 +382,7 @@ private fun RenameFileDialog(
         title = viewModel.getString("file.rename"),
         currentName = file.name,
         onConfirm = { newName ->
-            viewModel.onEvent(FileUiEvent.FileOperation.RenameFile(file.absolutePath, newName))
+            onFileOperation(FileUiEvent.FileOperation.RenameFile(file.absolutePath, newName))
             onDismiss()
         },
         onCancel = onDismiss

@@ -1,6 +1,6 @@
 package me.newbieeming.screen.file
 
-import com.android.ddmlib.FileListingService
+import me.newbieeming.ddmlib.DeviceFileEntry
 
 sealed class FileUiEvent {
     // 导航相关事件
@@ -12,11 +12,11 @@ sealed class FileUiEvent {
     }
 
     // 文件操作相关事件
-    sealed class FileOperation : FileUiEvent() {
+    sealed class FileOperation {
         data object Imported : FileOperation()
         data class UploadFiles(val files: List<String>) : FileOperation()
-        data class DownloadFiles(val files: List<FileListingService.FileEntry>) : FileOperation()
-        data class DeleteFiles(val files: List<FileListingService.FileEntry>) : FileOperation()
+        data class DownloadFiles(val files: List<DeviceFileEntry>) : FileOperation()
+        data class DeleteFiles(val files: List<DeviceFileEntry>) : FileOperation()
         data object DeleteAllFiles : FileOperation()
         data class CreateFolder(val folderName: String) : FileOperation()
         data class CreateFile(val fileName: String) : FileOperation()

@@ -13,13 +13,13 @@ import com.android.ddmlib.IDevice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import me.newbieeming.appStorageAbsolutePath
 import me.newbieeming.base.BaseViewModel
 import me.newbieeming.cmdAutoCloseEnabled
 import me.newbieeming.cmdAutoCloseTimeoutSeconds
 import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.ddmlib.DeviceOperate
-import me.newbieeming.exec
 import me.newbieeming.screen.app.AppScreen
 import me.newbieeming.screen.customer.CustomerScreen
 import me.newbieeming.screen.file.FileScreen
@@ -98,16 +98,17 @@ class NaviViewModule : BaseViewModel<NaviUiState>() {
             is NaviUiEvent.DeviceManagement.SelectDevice -> selectDevice(event.device)
             is NaviUiEvent.DeviceManagement.ShowDeviceList -> showDeviceList(event.show)
             is NaviUiEvent.DeviceManagement.RefreshDevice -> refreshDevice()
-            is NaviUiEvent.DeviceManagement.Install -> install(event.path)
         }
     }
 
-    private fun install(path: String) {
+    suspend fun install(path: String, device: IDevice) = withContext(Dispatchers.IO) {
+        check(DeviceManager.device.value === device) { getString("file.operation.contextChanged") }
         DeviceOperate.install(
-            remoteFilePath = path,
+            device = device,
+            localApkPath = path,
             autoCloseEnabled = cmdAutoCloseEnabled,
             autoCloseTimeoutSeconds = cmdAutoCloseTimeoutSeconds,
-            file = File(appStorageAbsolutePath, exec.second)
+            scriptDirectory = File(appStorageAbsolutePath)
         )
     }
 

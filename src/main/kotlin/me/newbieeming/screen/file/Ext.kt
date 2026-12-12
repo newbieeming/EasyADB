@@ -3,7 +3,6 @@ package me.newbieeming.screen.file
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.awtTransferable
-import com.android.ddmlib.FileListingService
 import java.awt.datatransfer.DataFlavor
 import java.io.File
 
@@ -30,9 +29,3 @@ internal fun extractFilesFromEvent(event: DragAndDropEvent): List<String> {
         }
     }.getOrNull() ?: emptyList()
 }
-
-/**
- * full是已多个/// 开头的最终的目的只需要一个/开头
- */
-internal val FileListingService.FileEntry.absolutePath
-    get() = fullPath.replace(Regex("^/+"), "/")

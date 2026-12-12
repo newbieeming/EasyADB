@@ -1,0 +1,131 @@
+package me.newbieeming.ddmlib
+
+import com.android.ddmlib.IDevice
+import com.android.ddmlib.IShellOutputReceiver
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import java.io.IOException
+import java.lang.reflect.Proxy
+import java.util.concurrent.TimeUnit
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertTrue
+
+class DeviceOperateTest {
+    @Test
+    fun queryCollectsAllChunksAndDecodesSplitCharacters() = runBlocking {
+        val device = shellDevice { _, receiver, timeout ->
+            assertEquals(2_000L, timeout)
+            val output = "package:com.example.first\r\npackage:com.example.中文\r\n".toByteArray()
+            for (index in output.indices) {
+                receiver.addOutput(output, index, 1)
+            }
+        }
+        assertEquals(
+            "package:com.example.first\npackage:com.example.中文",
+            DeviceOperate.readShellOutput(device, "pm list packages", 2_000)
+        )
+    }
+
+    @Test
+    fun cancellingAQueryInterruptsItsBlockingCall() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val interrupted = CompletableDeferred<Unit>()
+        val device = shellDevice { _, _, _ ->
+            started.complete(Unit)
+            try {
+                Thread.sleep(30_000)
+            } catch (_: InterruptedException) {
+                interrupted.complete(Unit)
+            }
+        }
+        val query = launch { DeviceOperate.readShellOutput(device, "pm list packages") }
+        withTimeout(5_000) {
+            started.await()
+            query.cancelAndJoin()
+            interrupted.await()
+        }
+    }
+
+    @Test
+    fun removalQuotesEachPathAndUsesTheSuppliedDevice() = runBlocking {
+        val listenedCommands = mutableListOf<String>()
+        val device = shellDevice { command, receiver, _ ->
+            listenedCommands.add(command.substringBefore("; printf"))
+            respond(command, receiver, "", 0)
+        }
+
+        DeviceOperate.rm(device, listOf("/sdcard/team photos.jpg", "/sdcard/team's report.txt"))
+        assertEquals(
+            listOf("rm -rf -- '/sdcard/team photos.jpg' '/sdcard/team'\\''s report.txt'"),
+            listenedCommands
+        )
+    }
+
+    @Test
+    fun unsuccessfulFileCommandReportsDeviceError() = runBlocking {
+        val device = shellDevice { command, receiver, _ ->
+            respond(command, receiver, "mkdir: Permission denied", 1)
+        }
+        val failure = assertFailsWith<IOException> {
+            DeviceOperate.mkdir(device, "/sdcard/private folder", 755)
+        }
+        assertEquals("mkdir: Permission denied", failure.message)
+    }
+
+    @Test
+    fun listingKeepsLeadingAndTrailingSpacesInNames() = runBlocking {
+        val device = shellDevice { command, receiver, timeout ->
+            assertTrue(timeout in 1..10_000L)
+            assertTrue(command.startsWith("cd '/sdcard/team photos' && find . "))
+            val listing = listOf(
+                "2",
+                "./ first file.txt", "other",
+                "./second file.txt ", "other",
+                "-rw-r--r-- 1 2026-12-13 00:00:00 +0000\n-rw-r--r-- 1 2026-12-13 00:00:00 +0000\n",
+                ""
+            ).joinToString("\u0000")
+            respond(
+                command,
+                receiver,
+                listing,
+                0
+            )
+        }
+        assertEquals(
+            listOf("/sdcard/team photos/ first file.txt", "/sdcard/team photos/second file.txt "),
+            DeviceOperate.ls(device, "/sdcard/team photos").map { it.absolutePath }
+        )
+    }
+
+    @Test
+    fun incompleteDirectoryListingIsRejected() {
+        assertFailsWith<IOException> {
+            DirectoryListing.parse("/sdcard", "2\u0000./first.txt\u0000other\u0000")
+        }
+    }
+
+    private fun shellDevice(
+        execute: (String, IShellOutputReceiver, Long) -> Unit
+    ): IDevice = Proxy.newProxyInstance(
+        IDevice::class.java.classLoader,
+        arrayOf(IDevice::class.java)
+    ) { _, method, args ->
+        check(method.name == "executeShellCommand" && args.size == 5) { "Unexpected device call: ${method.name}" }
+        assertEquals(args[2], args[3])
+        assertEquals(TimeUnit.MILLISECONDS, args[4])
+        execute(args[0] as String, args[1] as IShellOutputReceiver, args[2] as Long)
+        null
+    } as IDevice
+
+    private fun respond(command: String, receiver: IShellOutputReceiver, output: String, status: Int) {
+        val marker = Regex("easyadb-exit-[a-f0-9-]+:").find(command)?.value ?: error("Missing exit marker")
+        val bytes = "$output\n$marker$status\n".toByteArray()
+        receiver.addOutput(bytes, 0, bytes.size)
+        receiver.flush()
+    }
+}

@@ -12,16 +12,19 @@ import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Timeline
 import androidx.lifecycle.viewModelScope
 import com.android.ddmlib.FileListingService
+import com.android.ddmlib.IDevice
 import io.github.vinceglb.filekit.FileKit
 import io.github.vinceglb.filekit.dialogs.FileKitMode
 import io.github.vinceglb.filekit.dialogs.openDirectoryPicker
 import io.github.vinceglb.filekit.dialogs.openFilePicker
 import io.github.vinceglb.filekit.path
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -31,15 +34,20 @@ import me.newbieeming.appStorageAbsolutePath
 import me.newbieeming.base.BaseViewModel
 import me.newbieeming.cmdAutoCloseEnabled
 import me.newbieeming.cmdAutoCloseTimeoutSeconds
+import me.newbieeming.ddmlib.DeviceFileEntry
 import me.newbieeming.ddmlib.DeviceOperate
-import me.newbieeming.ddmlib.FileManager
+import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.ddmlib.Log
-import me.newbieeming.exec
 import me.newbieeming.util.PreferencesUtil
 import java.io.File
 import java.text.DecimalFormat
 
-class FileViewModel : BaseViewModel<FileUiState>() {
+class FileViewModel internal constructor(
+    private val selectedDevice: StateFlow<IDevice?>,
+    private val listDirectory: suspend (IDevice, String) -> List<DeviceFileEntry>
+) : BaseViewModel<FileUiState>() {
+
+    constructor() : this(DeviceManager.device, DeviceOperate::ls)
 
     companion object {
         private const val TAG = "FileViewModel"
@@ -57,35 +65,43 @@ class FileViewModel : BaseViewModel<FileUiState>() {
             )
         )
 
-    // 缓存原始文件列表，避免重复请求
-    private var cachedFileList: List<FileListingService.FileEntry> = emptyList()
-    private var cachedPath: String = ""
-
-    // 防抖动Job
+    // Holds the unfiltered entries for the device and path in the current UI state.
+    private var directoryEntries: List<DeviceFileEntry> = emptyList()
+    private var listingJob: Job? = null
     private var filterJob: Job? = null
+    private var hasOpened = false
 
     init {
-        viewModelScope.launch(Dispatchers.Default) {
-            FileManager.fileListingService.filter { it != null }.collect {
-                _uiState.value =
-                    _uiState.value.copy(
-                        children = DeviceOperate.ls(uiState.value.parentPath)
-                    )
+        viewModelScope.launch {
+            selectedDevice.collect { device ->
+                if (uiState.value.device !== device) {
+                    filterJob?.cancel()
+                    resetDirectory(uiState.value.parentPath, device)
+                }
             }
         }
     }
 
+    fun onPageOpened() {
+        // The device observer loads the initial directory, including an empty one.
+        if (hasOpened && listingJob?.isActive != true && isCurrentDirectory(uiState.value)) {
+            refreshCurrentDirectory()
+        }
+        hasOpened = true
+    }
+
     fun onEvent(event: FileUiEvent) {
-        // 选中等轻量 UI 状态需要立即反馈，不进入后台协程调度队列。
         if (event is FileUiEvent.UI) {
             handleUIEvent(event)
             return
         }
 
-        viewModelScope.launch(Dispatchers.Default) {
+        val directory = uiState.value
+        viewModelScope.launch {
             when (event) {
-                is FileUiEvent.Navigation -> handleNavigationEvent(event)
-                is FileUiEvent.FileOperation -> handleFileOperationEvent(event)
+                is FileUiEvent.Navigation -> if (isCurrentDirectory(directory)) {
+                    handleNavigationEvent(event, directory)
+                }
                 is FileUiEvent.Drag -> handleDragEvent(event)
                 is FileUiEvent.Favorites -> handleFavoritesEvent(event)
                 is FileUiEvent.UI -> Unit
@@ -93,25 +109,50 @@ class FileViewModel : BaseViewModel<FileUiState>() {
         }
     }
 
-    private suspend fun handleNavigationEvent(event: FileUiEvent.Navigation) {
-        when (event) {
-            is FileUiEvent.Navigation.Refresh -> refreshCurrentDirectory()
-            is FileUiEvent.Navigation.NavigateToPath -> navigateToPath(event.path)
-            is FileUiEvent.Navigation.JumpToClipboardPath -> handleJumpToClipboardPath()
-            is FileUiEvent.Navigation.NavigateToFavorite -> handleNavigateToFavorite(event.favoritePath)
+    fun onFileOperation(event: FileUiEvent.FileOperation, directory: FileUiState) {
+        val device = directory.device ?: return
+        viewModelScope.launch {
+            if (!isCurrentDirectory(directory)) {
+                handleToast(getString("file.operation.contextChanged"))
+                return@launch
+            }
+
+            try {
+                handleFileOperationEvent(event, directory, device)
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                Log.e(TAG, "File operation failed", exception)
+                if (isCurrentDirectory(directory)) {
+                    handleToast(getString("file.operation.failed").format(exception.message.orEmpty()))
+                }
+            }
         }
     }
 
-    private suspend fun handleFileOperationEvent(event: FileUiEvent.FileOperation) {
+    private suspend fun handleNavigationEvent(event: FileUiEvent.Navigation, directory: FileUiState) {
         when (event) {
-            is FileUiEvent.FileOperation.Imported -> handleImported()
-            is FileUiEvent.FileOperation.UploadFiles -> handleUploadFiles(event.files, uiState.value.parentPath)
-            is FileUiEvent.FileOperation.DownloadFiles -> handleDownloadFiles(event.files)
-            is FileUiEvent.FileOperation.DeleteFiles -> handleDeleteFiles(event.files)
-            is FileUiEvent.FileOperation.DeleteAllFiles -> handleDeleteAllFiles()
-            is FileUiEvent.FileOperation.CreateFolder -> handleCreateFolder(event.folderName)
-            is FileUiEvent.FileOperation.CreateFile -> handleCreateFile(event.fileName)
-            is FileUiEvent.FileOperation.RenameFile -> handleRenameFile(event.oldPath, event.newName)
+            is FileUiEvent.Navigation.Refresh -> refreshCurrentDirectory()
+            is FileUiEvent.Navigation.NavigateToPath -> navigateToPath(event.path)
+            is FileUiEvent.Navigation.JumpToClipboardPath -> handleJumpToClipboardPath(directory)
+            is FileUiEvent.Navigation.NavigateToFavorite -> handleNavigateToFavorite(event.favoritePath, directory)
+        }
+    }
+
+    private suspend fun handleFileOperationEvent(
+        event: FileUiEvent.FileOperation,
+        directory: FileUiState,
+        device: IDevice
+    ) {
+        when (event) {
+            is FileUiEvent.FileOperation.Imported -> handleImported(directory, device)
+            is FileUiEvent.FileOperation.UploadFiles -> handleUploadFiles(event.files, directory, device)
+            is FileUiEvent.FileOperation.DownloadFiles -> handleDownloadFiles(event.files, directory, device)
+            is FileUiEvent.FileOperation.DeleteFiles -> handleDeleteFiles(event.files, directory, device)
+            is FileUiEvent.FileOperation.DeleteAllFiles -> handleDeleteFiles(directory.children, directory, device)
+            is FileUiEvent.FileOperation.CreateFolder -> handleCreateFolder(event.folderName, directory, device)
+            is FileUiEvent.FileOperation.CreateFile -> handleCreateFile(event.fileName, directory, device)
+            is FileUiEvent.FileOperation.RenameFile -> handleRenameFile(event.oldPath, event.newName, directory, device)
         }
     }
 
@@ -149,108 +190,79 @@ class FileViewModel : BaseViewModel<FileUiState>() {
         }
     }
 
-    private suspend fun refreshCurrentDirectory() {
-        Log.d(
-            TAG,
-            "refreshCurrentDirectory path = ${uiState.value.parentPath}, filter = ${uiState.value.filterStr}"
-        )
+    private fun isCurrentDirectory(directory: FileUiState): Boolean =
+        directory.device != null && directory.device === selectedDevice.value &&
+            directory.device === uiState.value.device && directory.parentPath == uiState.value.parentPath
 
-        // 从设备获取最新文件列表并缓存
-        val fileList = DeviceOperate.ls(uiState.value.parentPath)
-        cachedFileList = fileList
-        cachedPath = uiState.value.parentPath
-
-        // 应用过滤
-        val filteredList = if (uiState.value.filterStr.isBlank()) {
-            fileList
-        } else {
-            fileList.filter { it.name.contains(uiState.value.filterStr, true) }
+    private fun refreshCurrentDirectory() {
+        listingJob?.cancel()
+        val directory = uiState.value
+        val device = directory.device ?: return
+        listingJob = viewModelScope.launch {
+            try {
+                val entries = listDirectory(device, directory.parentPath)
+                ensureActive()
+                if (isCurrentDirectory(directory)) {
+                    directoryEntries = entries
+                    publishEntries(uiState.value.filterStr)
+                }
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (exception: Exception) {
+                // DDMLib can report a cancelled shell read as a TimeoutException.
+                ensureActive()
+                if (isCurrentDirectory(directory)) {
+                    Log.e(TAG, "Could not list ${directory.parentPath}", exception)
+                    handleToast(getString("file.list.failed").format(exception.message.orEmpty()))
+                }
+            }
         }
-
-        _uiState.value = _uiState.value.copy(
-            children = filteredList,
-            selectedFilePaths = uiState.value.selectedFilePaths.intersect(
-                filteredList.map { it.absolutePath }.toSet()
-            )
-        )
     }
 
-    private suspend fun navigateToPath(path: String) {
-        Log.d(TAG, "navigateToPath path = $path")
-        _uiState.value = _uiState.value.copy(
-            parentPath = path,
-            filterStr = "",
-            isSelectionMode = false,
-            selectedFilePaths = emptySet()
-        )
-        // 清除缓存，因为路径改变了
-        cachedFileList = emptyList()
-        cachedPath = ""
+    private fun resetDirectory(path: String, device: IDevice?) {
+        directoryEntries = emptyList()
+        _uiState.update {
+            it.copy(
+                device = device,
+                parentPath = path,
+                children = emptyList(),
+                filterStr = "",
+                isDragging = false,
+                isSelectionMode = false,
+                selectedFilePaths = emptySet()
+            )
+        }
         refreshCurrentDirectory()
     }
 
-    /**
-     * 带防抖动的过滤处理
-     */
-    private fun handleUpdateFilterWithDebounce(filter: String) {
-        // 立即更新UI状态中的过滤字符串，提供即时反馈
-        _uiState.value = _uiState.value.copy(filterStr = filter)
-
-        // 取消之前的防抖动任务
+    private fun navigateToPath(path: String) {
         filterJob?.cancel()
+        resetDirectory(path, uiState.value.device)
+    }
 
-        // 启动新的防抖动任务
-        filterJob = viewModelScope.launch(Dispatchers.Default) {
+    private fun handleUpdateFilterWithDebounce(filter: String) {
+        _uiState.update { it.copy(filterStr = filter) }
+        val directory = uiState.value
+        filterJob?.cancel()
+        filterJob = viewModelScope.launch {
             delay(FILTER_DEBOUNCE_DELAY)
-            applyFilter(filter)
+            if (isCurrentDirectory(directory)) publishEntries(filter)
         }
     }
 
-    /**
-     * 应用过滤逻辑，优先使用缓存
-     */
-    private suspend fun applyFilter(filter: String) {
-        Log.d(
-            TAG,
-            "applyFilter filter = $filter, cachedPath = $cachedPath, currentPath = ${uiState.value.parentPath}"
-        )
-
-        // 检查是否可以使用缓存
-        val fileList = if (cachedPath == uiState.value.parentPath && cachedFileList.isNotEmpty()) {
-            // 使用缓存的文件列表
-            Log.d(TAG, "Using cached file list for filtering")
-            cachedFileList
-        } else {
-            // 缓存不可用，重新获取文件列表
-            Log.d(TAG, "Cache miss, fetching fresh file list")
-            val freshList = DeviceOperate.ls(uiState.value.parentPath)
-            cachedFileList = freshList
-            cachedPath = uiState.value.parentPath
-            freshList
+    private fun publishEntries(filter: String) {
+        val filteredEntries = if (filter.isBlank()) directoryEntries else {
+            directoryEntries.filter { it.name.contains(filter, ignoreCase = true) }
         }
-
-        // 应用过滤
-        val filteredList = if (filter.isBlank()) {
-            fileList
-        } else {
-            fileList.filter { it.name.contains(filter, true) }
-        }
-
-        // 更新UI状态
-        _uiState.value = _uiState.value.copy(
-            children = filteredList,
-            selectedFilePaths = uiState.value.selectedFilePaths.intersect(
-                filteredList.map { it.absolutePath }.toSet()
+        _uiState.update { state ->
+            state.copy(
+                children = filteredEntries,
+                selectedFilePaths = state.selectedFilePaths.intersect(
+                    filteredEntries.map { it.absolutePath }.toSet()
+                )
             )
-        )
+        }
     }
-
-    /**
-     * 原有的handleUpdateFilter方法保持兼容性，但现在使用防抖动版本
-     */
-//    private suspend fun handleUpdateFilter(filter: String) {
-//        handleUpdateFilterWithDebounce(filter)
-//    }
 
     fun getFileTypeInfo(type: Int): FileTypeInfo {
         return when (type) {
@@ -334,14 +346,6 @@ class FileViewModel : BaseViewModel<FileUiState>() {
         return resultSize
     }
 
-    /**
-     * 清除文件列表缓存
-     */
-    private fun clearCache() {
-        cachedFileList = emptyList()
-        cachedPath = ""
-    }
-
     // 拖拽事件处理方法
     private fun handleStartDrag() {
         _uiState.value = _uiState.value.copy(
@@ -401,197 +405,150 @@ class FileViewModel : BaseViewModel<FileUiState>() {
         }
     }
 
-    private suspend fun handleUploadFiles(files: List<String>, remotePath: String) {
+    private suspend fun handleUploadFiles(files: List<String>, directory: FileUiState, device: IDevice) {
         withContext(Dispatchers.IO) {
             DeviceOperate.push(
+                device = device,
                 files = files,
-                remotePath = remotePath,
+                remotePath = directory.parentPath,
                 autoCloseEnabled = cmdAutoCloseEnabled,
                 autoCloseTimeoutSeconds = cmdAutoCloseTimeoutSeconds,
-                file = File(appStorageAbsolutePath, exec.second)
+                scriptDirectory = File(appStorageAbsolutePath)
             )
         }
-        // 清除缓存，因为文件列表已改变
-        clearCache()
-        refreshCurrentDirectory()
+        if (isCurrentDirectory(directory)) refreshCurrentDirectory()
     }
 
-    private suspend fun handleDownloadFiles(files: List<FileListingService.FileEntry>) {
+    private suspend fun handleDownloadFiles(
+        files: List<DeviceFileEntry>,
+        directory: FileUiState,
+        device: IDevice
+    ) {
+        val localPath = FileKit.openDirectoryPicker(getString("file.saveTo"))?.path ?: return
+        if (!isCurrentDirectory(directory)) {
+            handleToast(getString("file.operation.contextChanged"))
+            return
+        }
         withContext(Dispatchers.IO) {
-            val localPath =
-                FileKit.openDirectoryPicker(getString("file.saveTo"))?.path ?: return@withContext
             DeviceOperate.pull(
+                device = device,
                 files = files.map { it.absolutePath },
                 localPath = localPath,
                 autoCloseEnabled = cmdAutoCloseEnabled,
                 autoCloseTimeoutSeconds = cmdAutoCloseTimeoutSeconds,
-                file = File(appStorageAbsolutePath, exec.second)
+                scriptDirectory = File(appStorageAbsolutePath)
             )
         }
     }
 
-    private suspend fun handleDeleteFiles(files: List<FileListingService.FileEntry>) {
-        withContext(Dispatchers.IO) {
-            DeviceOperate.rm(files.map { it.absolutePath })
-        }
-        _uiState.value = _uiState.value.copy(
-            isSelectionMode = false,
-            selectedFilePaths = emptySet()
-        )
-        // 清除缓存，因为文件列表已改变
-        clearCache()
-        refreshCurrentDirectory()
-    }
-
-    private suspend fun handleDeleteAllFiles() {
-        val currentFiles = uiState.value.children
-        if (currentFiles.isNotEmpty()) {
-            withContext(Dispatchers.IO) {
-                DeviceOperate.rm(currentFiles.map { it.absolutePath })
-            }
-            // 清除缓存，因为文件列表已改变
-            clearCache()
+    private suspend fun handleDeleteFiles(
+        files: List<DeviceFileEntry>,
+        directory: FileUiState,
+        device: IDevice
+    ) {
+        if (files.isEmpty()) return
+        DeviceOperate.rm(device, files.map { it.absolutePath })
+        if (isCurrentDirectory(directory)) {
+            _uiState.update { it.copy(isSelectionMode = false, selectedFilePaths = emptySet()) }
             refreshCurrentDirectory()
         }
     }
 
-    private suspend fun handleImported() {
-        val files = FileKit.openFilePicker(mode = FileKitMode.Multiple())
-        files?.map { it.path }?.let {
-            handleUploadFiles(it, uiState.value.parentPath)
+    private suspend fun handleImported(directory: FileUiState, device: IDevice) {
+        val files = FileKit.openFilePicker(mode = FileKitMode.Multiple()) ?: return
+        if (!isCurrentDirectory(directory)) {
+            handleToast(getString("file.operation.contextChanged"))
+            return
         }
+        handleUploadFiles(files.map { it.path }, directory, device)
     }
 
-    private suspend fun handleCreateFolder(folderName: String) {
-        if (folderName.isBlank()) {
-            handleToast(getString("file.create.folder.nameEmpty"))
+    private fun isValidName(name: String): Boolean =
+        name.isNotBlank() && name != "." && name != ".." && '/' !in name && '\u0000' !in name
+
+    private suspend fun handleCreateFolder(folderName: String, directory: FileUiState, device: IDevice) {
+        if (!isValidName(folderName)) {
+            handleToast(getString("file.operation.invalidName"))
             return
         }
 
-        val folderPath = calculatePath(uiState.value.parentPath, folderName)
-        withContext(Dispatchers.IO) {
-            try {
-                DeviceOperate.mkdir(folderPath, 755)
-                handleToast(getString("file.create.folder.success").format(folderName))
-            } catch (e: Exception) {
-                handleToast(
-                    getString("file.create.folder.error").format(
-                        e.message ?: "Unknown error"
-                    )
-                )
-            }
+        val path = calculatePath(directory.parentPath, folderName)
+        DeviceOperate.mkdir(device, path, 755)
+        if (isCurrentDirectory(directory)) {
+            handleToast(getString("file.create.folder.success").format(folderName))
+            refreshCurrentDirectory()
         }
-        // 清除缓存，因为文件列表已改变
-        clearCache()
-        refreshCurrentDirectory()
     }
 
-    private suspend fun handleCreateFile(fileName: String) {
-        if (fileName.isBlank()) {
-            handleToast(getString("file.create.file.nameEmpty"))
+    private suspend fun handleCreateFile(fileName: String, directory: FileUiState, device: IDevice) {
+        if (!isValidName(fileName)) {
+            handleToast(getString("file.operation.invalidName"))
             return
         }
 
-        val filePath = calculatePath(uiState.value.parentPath, fileName)
-        withContext(Dispatchers.IO) {
-            try {
-                DeviceOperate.touch(filePath)
-                handleToast(getString("file.create.file.success").format(fileName))
-            } catch (e: Exception) {
-                handleToast(
-                    getString("file.create.file.error").format(
-                        e.message ?: "Unknown error"
-                    )
-                )
-            }
+        val path = calculatePath(directory.parentPath, fileName)
+        DeviceOperate.touch(device, path)
+        if (isCurrentDirectory(directory)) {
+            handleToast(getString("file.create.file.success").format(fileName))
+            refreshCurrentDirectory()
         }
-        // 清除缓存，因为文件列表已改变
-        clearCache()
-        refreshCurrentDirectory()
     }
 
-    private suspend fun handleRenameFile(oldPath: String, newName: String) {
-        if (newName.isBlank()) {
-            handleToast(getString("file.rename.name.empty"))
+    private suspend fun handleRenameFile(oldPath: String, newName: String, directory: FileUiState, device: IDevice) {
+        if (!isValidName(newName)) {
+            handleToast(getString("file.operation.invalidName"))
             return
         }
 
-        val parentPath = oldPath.substringBeforeLast("/")
-        val newPath = calculatePath(parentPath, newName)
-        withContext(Dispatchers.IO) {
-            try {
-                DeviceOperate.mv(oldPath, newPath)
-                handleToast(getString("file.rename.success"))
-            } catch (e: Exception) {
-                handleToast(getString("file.rename.failed").format(e.message ?: "Unknown error"))
-            }
+        val parentPath = oldPath.substringBeforeLast(FILE_SPLIT).ifEmpty { FILE_SPLIT }
+        DeviceOperate.mv(device, oldPath, calculatePath(parentPath, newName))
+        if (isCurrentDirectory(directory)) {
+            handleToast(getString("file.rename.success"))
+            refreshCurrentDirectory()
         }
-        // 清除缓存，因为文件列表已改变
-        clearCache()
-        refreshCurrentDirectory()
     }
 
     private fun handleToast(message: String) {
-        _uiState.value = _uiState.value.copy(toast = message)
+        _uiState.update { it.copy(toast = message) }
     }
 
-    private suspend fun handleUpdateFilter(filter: String) {
-        _uiState.value = _uiState.value.copy(filterStr = filter)
-        refreshCurrentDirectory()
-    }
-
-    private suspend fun handleJumpToClipboardPath() {
-        withContext(Dispatchers.IO) {
-            try {
-                // 读取剪切板内容
-                val clipboardText = ClipboardUtil.getSysClipboardText()
-
-                if (clipboardText.isNullOrBlank()) {
-                    handleToast(getString("file.jumpToClipboard.emptyClipboard"))
-                    return@withContext
-                }
-
-                // 验证路径格式（简单验证是否以/开头）
-                val path = clipboardText.trim()
-                if (!path.startsWith(FILE_SPLIT)) {
-                    handleToast(getString("file.jumpToClipboard.invalidPath"))
-                    return@withContext
-                }
-
-                // 检查路径是否存在并获取文件信息
-                val fileEntry = getFileEntry(path)
-                if (fileEntry == null) {
-                    handleToast(getString("file.jumpToClipboard.pathNotExist"))
-                    return@withContext
-                }
-
-                // 判断是文件还是目录，并执行相应的跳转逻辑
-                if (fileEntry.isDirectory) {
-                    // 如果是目录，直接跳转到该目录
-                    navigateToPath(path)
-                } else {
-                    // 如果是文件，跳转到文件的上级目录
-                    val parentPath = path.substringBeforeLast(FILE_SPLIT).ifEmpty { FILE_SPLIT }
-                    navigateToPath(parentPath)
-                }
-            } catch (e: Exception) {
-                Log.e(TAG, "Error jumping to clipboard path", e)
-                handleToast(getString("file.jumpToClipboard.invalidPath"))
+    private suspend fun handleJumpToClipboardPath(directory: FileUiState) {
+        val device = directory.device ?: return
+        try {
+            val clipboardText = withContext(Dispatchers.IO) { ClipboardUtil.getSysClipboardText() }
+            if (!isCurrentDirectory(directory)) return
+            if (clipboardText.isNullOrBlank()) {
+                handleToast(getString("file.jumpToClipboard.emptyClipboard"))
+                return
             }
+
+            val path = clipboardText
+            if (!path.startsWith(FILE_SPLIT)) {
+                handleToast(getString("file.jumpToClipboard.invalidPath"))
+                return
+            }
+
+            val fileEntry = getFileEntry(device, path)
+            if (!isCurrentDirectory(directory)) return
+            if (fileEntry == null) {
+                handleToast(getString("file.jumpToClipboard.pathNotExist"))
+                return
+            }
+            navigateToPath(if (fileEntry.isDirectory) path else parentPathOf(path))
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: Exception) {
+            Log.e(TAG, "Error jumping to clipboard path", exception)
+            if (isCurrentDirectory(directory)) handleToast(getString("file.jumpToClipboard.invalidPath"))
         }
     }
 
-    private suspend fun getFileEntry(path: String): FileListingService.FileEntry? {
-        return try {
-            val parentPath = path.substringBeforeLast(FILE_SPLIT).ifEmpty { FILE_SPLIT }
-            val fileName = path.substringAfterLast(FILE_SPLIT)
-            val children = DeviceOperate.ls(parentPath)
-            children.find { it.name == fileName }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error getting file entry: $path", e)
-            null
-        }
+    private suspend fun getFileEntry(device: IDevice, path: String): DeviceFileEntry? {
+        val fileName = path.substringAfterLast(FILE_SPLIT)
+        return DeviceOperate.ls(device, parentPathOf(path)).find { it.name == fileName }
     }
+
+    private fun parentPathOf(path: String) = path.substringBeforeLast(FILE_SPLIT).ifEmpty { FILE_SPLIT }
 
     // 收藏夹相关处理方法
     private fun handleToggleFavorite(filePath: String) {
@@ -622,29 +579,25 @@ class FileViewModel : BaseViewModel<FileUiState>() {
         _uiState.value = _uiState.value.copy(favorites = favorites)
     }
 
-    private suspend fun handleNavigateToFavorite(favoritePath: String) {
+    private suspend fun handleNavigateToFavorite(favoritePath: String, directory: FileUiState) {
+        val device = directory.device ?: return
         try {
-            // 检查路径是否存在
-            val fileEntry = getFileEntry(favoritePath)
+            val fileEntry = getFileEntry(device, favoritePath)
+            if (!isCurrentDirectory(directory)) return
             if (fileEntry == null) {
                 handleToast(getString("favorites.pathNotExist").format(favoritePath))
-                // 从收藏夹中移除不存在的路径
                 PreferencesUtil.removeFavorite(favoritePath)
                 handleRefreshFavorites()
                 return
             }
-
-            // 如果是目录，直接跳转
-            if (fileEntry.isDirectory) {
-                navigateToPath(favoritePath)
-            } else {
-                // 如果是文件，跳转到文件的上级目录
-                val parentPath = favoritePath.substringBeforeLast(FILE_SPLIT).ifEmpty { FILE_SPLIT }
-                navigateToPath(parentPath)
+            navigateToPath(if (fileEntry.isDirectory) favoritePath else parentPathOf(favoritePath))
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: Exception) {
+            Log.e(TAG, "Error navigating to favorite: $favoritePath", exception)
+            if (isCurrentDirectory(directory)) {
+                handleToast(getString("favorites.navigationError").format(exception.message.orEmpty()))
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "Error navigating to favorite: $favoritePath", e)
-            handleToast(getString("favorites.navigationError").format(e.message ?: "Unknown error"))
         }
     }
 }

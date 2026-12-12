@@ -6,7 +6,6 @@ import me.newbieeming.appStorageAbsolutePath
 import me.newbieeming.cfg
 import me.newbieeming.ddmlib.AdbPathResolver
 import me.newbieeming.ddmlib.DeviceManager
-import me.newbieeming.exec
 import me.newbieeming.model.Environment
 import me.newbieeming.util.PreferencesUtil
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_ADB_PATH
@@ -15,7 +14,7 @@ import java.io.File
 
 object InitModule {
     private val fileList = buildList {
-        addAll(listOf(adb, cfg, exec))
+        addAll(listOf(adb, cfg))
     }
     private val path = appStorageAbsolutePath
 

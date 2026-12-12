@@ -35,6 +35,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draganddrop.DragAndDropEvent
@@ -50,6 +51,9 @@ import me.newbieeming.LocalSnackbarHostState
 import me.newbieeming.component.GlobalDialog
 import me.newbieeming.model.DialogState
 import me.newbieeming.util.GlobalDragHandler
+import me.newbieeming.ddmlib.DeviceManager
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 
 
 @Composable
@@ -57,19 +61,27 @@ fun NaviScreen(viewModel: NaviViewModule = viewModel()) {
     val uiState = viewModel.uiState.collectAsState().value
     val snackbarHostState = remember { SnackbarHostState() }
     val dialogState = remember { mutableStateOf(DialogState()) }
+    val scope = rememberCoroutineScope()
 
-    val dragTarget = remember(dialogState, uiState.currentRoute) {
+    val dragTarget = remember(viewModel, dialogState, snackbarHostState, scope) {
         object : DragAndDropTarget {
             override fun onDrop(event: DragAndDropEvent): Boolean {
+                val device = DeviceManager.device.value ?: return false
                 return GlobalDragHandler.handleDrop(
                     event = event,
                     dialogState = dialogState,
                     onInstall = { apkPath ->
-                        viewModel.onEvent(
-                            NaviUiEvent.DeviceManagement.Install(
-                                apkPath
-                            )
-                        )
+                        scope.launch {
+                            try {
+                                viewModel.install(apkPath, device)
+                            } catch (exception: CancellationException) {
+                                throw exception
+                            } catch (exception: Exception) {
+                                snackbarHostState.showSnackbar(
+                                    viewModel.getString("file.operation.failed").format(exception.message.orEmpty())
+                                )
+                            }
+                        }
                     }
                 )
             }

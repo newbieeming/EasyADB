@@ -24,6 +24,8 @@ repositories {
 
 dependencies {
     implementation(compose.desktop.currentOs)
+    // Swing 提供 Dispatchers.Main，版本与运行时的协程 BOM 保持一致。
+    runtimeOnly("org.jetbrains.kotlinx:kotlinx-coroutines-swing")
     implementation("org.jetbrains.compose.material3:material3:${properties["material3.version"]}") // Material 3 组件
     implementation("org.jetbrains.compose.material:material-icons-extended:${properties["material.icons.extended.version"]}") // 扩展图标
     implementation("org.jetbrains.androidx.lifecycle:lifecycle-viewmodel-compose:${properties["lifecycle.viewmodel.compose.version"]}") // viewModule

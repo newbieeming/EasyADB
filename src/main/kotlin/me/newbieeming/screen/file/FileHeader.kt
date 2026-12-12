@@ -97,8 +97,7 @@ private fun getParentPath(currentPath: String): String {
 }
 
 @Composable
-fun FileHeader(viewModel: FileViewModel) {
-    val uiState = viewModel.uiState.collectAsState().value
+fun FileHeader(viewModel: FileViewModel, uiState: FileUiState) {
     val pathParts = buildPathParts(uiState.parentPath, viewModel.getString("file.root"))
     val dialogState = LocalDialogState.current
 
@@ -129,7 +128,7 @@ fun FileHeader(viewModel: FileViewModel) {
                 selectedCount = uiState.selectedFilePaths.size,
                 onCancelClick = { viewModel.onEvent(FileUiEvent.UI.ToggleSelectionMode) },
                 onExportClick = {
-                    viewModel.onEvent(FileUiEvent.FileOperation.DownloadFiles(selectedFiles))
+                    viewModel.onFileOperation(FileUiEvent.FileOperation.DownloadFiles(selectedFiles), uiState)
                 },
                 onFavoriteClick = {
                     viewModel.onEvent(
@@ -159,7 +158,7 @@ fun FileHeader(viewModel: FileViewModel) {
                 onRefreshClick = { viewModel.onEvent(FileUiEvent.Navigation.Refresh) },
                 onNewFolderClick = { showCreateFolderDialog = true },
                 onNewFileClick = { showCreateFileDialog = true },
-                onImportClick = { viewModel.onEvent(FileUiEvent.FileOperation.Imported) },
+                onImportClick = { viewModel.onFileOperation(FileUiEvent.FileOperation.Imported, uiState) },
                 onSelectionClick = { viewModel.onEvent(FileUiEvent.UI.ToggleSelectionMode) },
                 onDeleteAllClick = { showDeleteAllDialog = true },
                 backLabel = viewModel.getString("file.back"),
@@ -179,7 +178,7 @@ fun FileHeader(viewModel: FileViewModel) {
             dialogState = dialogState,
             title = viewModel.getString("file.newFolder"),
             onConfirm = { folderName ->
-                viewModel.onEvent(FileUiEvent.FileOperation.CreateFolder(folderName))
+                viewModel.onFileOperation(FileUiEvent.FileOperation.CreateFolder(folderName), uiState)
                 showCreateFolderDialog = false
             },
             onCancel = {
@@ -194,7 +193,7 @@ fun FileHeader(viewModel: FileViewModel) {
             dialogState = dialogState,
             title = viewModel.getString("file.newFile"),
             onConfirm = { fileName ->
-                viewModel.onEvent(FileUiEvent.FileOperation.CreateFile(fileName))
+                viewModel.onFileOperation(FileUiEvent.FileOperation.CreateFile(fileName), uiState)
                 showCreateFileDialog = false
             },
             onCancel = {
@@ -210,7 +209,7 @@ fun FileHeader(viewModel: FileViewModel) {
             title = viewModel.getString("file.deleteAll"),
             message = viewModel.getString("file.deleteAll.confirm"),
             onConfirm = {
-                viewModel.onEvent(FileUiEvent.FileOperation.DeleteAllFiles)
+                viewModel.onFileOperation(FileUiEvent.FileOperation.DeleteAllFiles, uiState)
                 showDeleteAllDialog = false
             },
             onCancel = { showDeleteAllDialog = false }
@@ -224,7 +223,7 @@ fun FileHeader(viewModel: FileViewModel) {
             message = viewModel.getString("file.selection.delete.confirm")
                 .format(uiState.selectedFilePaths.size),
             onConfirm = {
-                viewModel.onEvent(FileUiEvent.FileOperation.DeleteFiles(selectedFiles))
+                viewModel.onFileOperation(FileUiEvent.FileOperation.DeleteFiles(selectedFiles), uiState)
                 showDeleteSelectedDialog = false
             },
             onCancel = { showDeleteSelectedDialog = false }
