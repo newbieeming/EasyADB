@@ -103,3 +103,56 @@ compose.desktop {
         }
     }
 }
+
+val hostOsName = System.getProperty("os.name").lowercase()
+val hostArch = when (System.getProperty("os.arch").lowercase()) {
+    "amd64", "x86_64" -> "x64"
+    "aarch64", "arm64" -> "arm64"
+    else -> System.getProperty("os.arch").lowercase()
+}
+val portableDir = layout.buildDirectory.dir("compose/binaries/main-release/portable")
+val releaseAppDir = layout.buildDirectory.dir("compose/binaries/main-release/app")
+
+when {
+    hostOsName.contains("win") -> {
+        tasks.register<Zip>("packageReleasePortable") {
+            group = "compose desktop"
+            description = "Packages a portable Windows ZIP archive from the release app image."
+            dependsOn("createReleaseDistributable")
+            from(releaseAppDir)
+            destinationDirectory.set(portableDir)
+            archiveFileName.set("${appName}-${appVersion}-windows-${hostArch}-portable.zip")
+        }
+    }
+    hostOsName.contains("mac") -> {
+        tasks.register<Exec>("packageReleasePortable") {
+            group = "compose desktop"
+            description = "Packages a portable macOS ZIP archive preserving .app symlinks and permissions."
+            dependsOn("createReleaseDistributable")
+            val appBundle = releaseAppDir.map { it.dir("${appName}.app") }
+            val archiveFile = portableDir.map { it.file("${appName}-${appVersion}-macos-${hostArch}-portable.zip") }
+            inputs.dir(appBundle)
+            outputs.file(archiveFile)
+            doFirst {
+                portableDir.get().asFile.mkdirs()
+                archiveFile.get().asFile.delete()
+            }
+            commandLine(
+                "ditto", "-c", "-k", "--keepParent",
+                appBundle.get().asFile.absolutePath,
+                archiveFile.get().asFile.absolutePath
+            )
+        }
+    }
+    else -> {
+        tasks.register<Tar>("packageReleasePortable") {
+            group = "compose desktop"
+            description = "Packages a portable Linux tar.gz archive from the release app image."
+            dependsOn("createReleaseDistributable")
+            compression = Compression.GZIP
+            from(releaseAppDir)
+            destinationDirectory.set(portableDir)
+            archiveFileName.set("${appName}-${appVersion}-linux-${hostArch}-portable.tar.gz")
+        }
+    }
+}

@@ -1,4 +1,11 @@
+-dontoptimize
 -dontwarn java.lang.invoke.**
+-dontwarn org.objectweb.asm.**
+-dontwarn org.apache.commons.compress.harmony.pack200.**
+-dontwarn org.tukaani.xz.**
+-dontwarn org.brotli.dec.**
+-dontwarn com.github.luben.zstd.**
+-dontwarn org.bouncycastle.**
 -keep class com.sun.jna.** { *; }
 -keep class * implements com.sun.jna.** { *; }
 -keep class androidx.navigation3.** { *; }

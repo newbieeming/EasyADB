@@ -16,19 +16,22 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            build-command: './gradlew.bat packageReleaseMsi'
+            build-command: './gradlew.bat packageReleaseMsi packageReleasePortable'
             artifact-path: 'build/compose/binaries/main-release/msi/**'
             artifact-name: 'windows-msi'
+            portable-artifact-name: 'windows-portable'
 
           - os: macos-latest
-            build-command: './gradlew packageReleaseDmg'
+            build-command: './gradlew packageReleaseDmg packageReleasePortable'
             artifact-path: 'build/compose/binaries/main-release/dmg/**'
             artifact-name: 'macos-dmg'
+            portable-artifact-name: 'macos-portable'
 
           - os: ubuntu-latest
-            build-command: './gradlew packageReleaseDeb'
+            build-command: './gradlew packageReleaseDeb packageReleasePortable'
             artifact-path: 'build/compose/binaries/main-release/deb/**'
             artifact-name: 'linux-deb'
+            portable-artifact-name: 'linux-portable'
 
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
@@ -71,4 +74,11 @@ jobs:
         with:
           name: ${{ matrix.artifact-name }}
           path: ${{ matrix.artifact-path }}
+          if-no-files-found: error
+
+      - name: Upload portable artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.portable-artifact-name }}
+          path: 'build/compose/binaries/main-release/portable/**'
           if-no-files-found: error
