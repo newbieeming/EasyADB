@@ -546,6 +546,12 @@ private fun WindowSettings(state: SettingsUiState, onEvent: (SettingsUiEvent) ->
         }
     }
     HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+    ToggleSetting(
+        uiString("settings.window.trayBadge"),
+        checked = state.trayBadgeEnabled,
+        onChange = { onEvent(SettingsUiEvent.WindowSettings.UpdateTrayBadge(it)) }
+    )
+    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)

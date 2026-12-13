@@ -26,6 +26,7 @@ import me.newbieeming.util.PreferencesUtil.PREFERENCES_CLOSE_BEHAVIOR
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_DEBUG_DEFAULT_TAB
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_THEME
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_TITLE_BAR_ALPHA
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_TRAY_BADGE_ENABLED
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_WINDOW_HEIGHT_DP
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_WINDOW_REMEMBER_HEIGHT_DP
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_WINDOW_REMEMBER_WIDTH_DP
@@ -155,6 +156,14 @@ object Config {
     fun setAutoCheckUpdates(enabled: Boolean) {
         PreferencesUtil.set(PREFERENCES_AUTO_CHECK_UPDATES, enabled)
         _autoCheckUpdates.update { enabled }
+    }
+
+    private val _trayBadgeEnabled = MutableStateFlow(PreferencesUtil.get(PREFERENCES_TRAY_BADGE_ENABLED, true))
+    val trayBadgeEnabled = _trayBadgeEnabled.asStateFlow()
+
+    fun setTrayBadgeEnabled(enabled: Boolean) {
+        PreferencesUtil.set(PREFERENCES_TRAY_BADGE_ENABLED, enabled)
+        _trayBadgeEnabled.update { enabled }
     }
 
     fun getWindowSizeMode(): WindowSizeMode {

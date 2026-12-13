@@ -2,6 +2,22 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.0.2] - 2026-12-13
+
+### Added
+- **系统托盘设备数量角标**：支持在托盘图标右上角实时显示当前已连接的 ADB 设备数量（可在“设置 → 窗口与托盘”中开启或关闭）。
+- **Material Design 3 托盘右键快捷卡片**：
+  - 采用透明圆角 `DialogWindow` 实现横向双栏卡片，自动跟随系统深浅色模式并紧贴任务栏/状态栏安全区展示。
+  - 顶栏支持 ADB 服务状态展示、多设备下拉切换、刷新设备、打开主界面与退出（纯图标按钮均配备 Tooltip 悬浮提示）。
+  - 左栏展示当前设备型号、序列号、Android/API、电量、屏幕分辨率/DPI、IP 与内部存储，支持一键拉起系统终端进入设备 `adb shell`、启动/停止 Scrcpy 投屏及快速截图。
+  - 右栏支持直达主页概览、应用管理、文件管理、调试工作区与系统设置。
+
+### Fixed
+- 修复 Release 模式启用 ProGuard 后 `com.google.zxing.qrcode.decoder.ErrorCorrectionLevel` 等枚举被裁剪导致无线扫码配对崩溃的问题。
+- 修复 `settings.gradle.kts` / `build.gradle.kts` 残留失效 `maven.pkg.jetbrains.space` 仓库的问题，并在 CI 构建步骤新增重试机制以防止 Maven Central 429 限流。
+
+---
+
 ## [2.0.1] - 2026-12-13
 
 ### Added

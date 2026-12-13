@@ -41,6 +41,7 @@ internal sealed class SettingsUiEvent {
     // 窗口设置相关事件
     sealed class WindowSettings : SettingsUiEvent() {
         data class UpdateCloseBehavior(val behavior: Config.CloseBehavior) : WindowSettings()
+        data class UpdateTrayBadge(val enabled: Boolean) : WindowSettings()
     }
 
     // 调试默认 Tab 设置

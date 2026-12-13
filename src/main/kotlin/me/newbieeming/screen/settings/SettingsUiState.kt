@@ -17,6 +17,7 @@ internal data class SettingsUiState(
     val titleBarAlpha: Float,
     val loadingMinDurationMs: Int,
     val closeBehavior: Config.CloseBehavior,
+    val trayBadgeEnabled: Boolean = true,
     val debugDefaultTab: Config.DebugDefaultTab = Config.DebugDefaultTab.Shortcuts,
     val autoCheckUpdates: Boolean = true,
     val checkingUpdate: Boolean = false,

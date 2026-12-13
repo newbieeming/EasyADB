@@ -65,8 +65,18 @@ import me.newbieeming.screen.tasks.TaskPanel
 import me.newbieeming.screen.tasks.TaskStatus
 
 @Composable
-fun NaviScreen(viewModel: NaviViewModule = viewModel()) {
+fun NaviScreen(
+    requestedRoute: NaviRoute? = null,
+    onRouteHandled: () -> Unit = {},
+    viewModel: NaviViewModule = viewModel()
+) {
     val state by viewModel.uiState.collectAsState()
+    LaunchedEffect(requestedRoute) {
+        if (requestedRoute != null) {
+            viewModel.onEvent(NaviUiEvent.Navigation.SelectDestination(requestedRoute))
+            onRouteHandled()
+        }
+    }
     val tasks by AdbTasks.tasks.collectAsState()
     val snackbar = remember { SnackbarHostState() }
     val dialog = remember { mutableStateOf(DialogState()) }

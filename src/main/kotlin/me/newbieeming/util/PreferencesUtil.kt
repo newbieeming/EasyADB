@@ -51,6 +51,11 @@ object PreferencesUtil {
     const val PREFERENCES_CLOSE_BEHAVIOR = "settings.window.close_behavior"
 
     /**
+     * 系统托盘图标显示已连接设备数量角标
+     */
+    const val PREFERENCES_TRAY_BADGE_ENABLED = "settings.tray.badge_enabled"
+
+    /**
      * 调试页默认打开的 Tab（Shortcuts / Logcat / Scrcpy）
      */
     const val PREFERENCES_DEBUG_DEFAULT_TAB = "settings.debug.default_tab"

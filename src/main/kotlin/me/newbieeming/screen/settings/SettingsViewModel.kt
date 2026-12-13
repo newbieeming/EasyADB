@@ -55,6 +55,7 @@ internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
             titleBarAlpha = PreferencesUtil.get(PREFERENCES_TITLE_BAR_ALPHA, 0.8f),
             loadingMinDurationMs = PreferencesUtil.get(PREFERENCES_LOADING_MIN_DURATION_MS, 500),
             closeBehavior = Config.closeBehavior.value,
+            trayBadgeEnabled = Config.trayBadgeEnabled.value,
             debugDefaultTab = Config.debugDefaultTab.value,
             autoCheckUpdates = Config.autoCheckUpdates.value
         )
@@ -63,6 +64,7 @@ internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
     init {
         viewModelScope.launch { Config.theme.collect { theme -> _uiState.update { it.copy(theme = theme) } } }
         viewModelScope.launch { Config.closeBehavior.collect { behavior -> _uiState.update { it.copy(closeBehavior = behavior) } } }
+        viewModelScope.launch { Config.trayBadgeEnabled.collect { enabled -> _uiState.update { it.copy(trayBadgeEnabled = enabled) } } }
         viewModelScope.launch { Config.debugDefaultTab.collect { tab -> _uiState.update { it.copy(debugDefaultTab = tab) } } }
         viewModelScope.launch { Config.autoCheckUpdates.collect { enabled -> _uiState.update { it.copy(autoCheckUpdates = enabled) } } }
         viewModelScope.launch {
@@ -103,6 +105,10 @@ internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
                 is SettingsUiEvent.WindowSettings.UpdateCloseBehavior -> {
                     Config.setCloseBehavior(event.behavior)
                     _uiState.update { it.copy(closeBehavior = event.behavior) }
+                }
+                is SettingsUiEvent.WindowSettings.UpdateTrayBadge -> {
+                    Config.setTrayBadgeEnabled(event.enabled)
+                    _uiState.update { it.copy(trayBadgeEnabled = event.enabled) }
                 }
                 is SettingsUiEvent.DebugSettings.UpdateDefaultTab -> {
                     Config.setDebugDefaultTab(event.tab)
