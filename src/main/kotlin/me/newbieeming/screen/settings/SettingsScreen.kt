@@ -442,11 +442,26 @@ private fun WindowSettings(state: SettingsUiState, onEvent: (SettingsUiEvent) ->
         }
     }
     HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-    ToggleSetting(
-        uiString("settings.window.keepRunningOnClose"),
-        checked = state.keepRunningOnClose,
-        onChange = { onEvent(SettingsUiEvent.WindowSettings.UpdateKeepRunningOnClose(it)) }
-    )
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(uiString("settings.window.closeBehavior"), style = MaterialTheme.typography.labelLarge)
+        val closeOptions = listOf(
+            Config.CloseBehavior.Ask to "settings.window.closeBehavior.ask",
+            Config.CloseBehavior.MinimizeToTray to "settings.window.closeBehavior.tray",
+            Config.CloseBehavior.Exit to "settings.window.closeBehavior.exit"
+        )
+        SingleChoiceSegmentedButtonRow {
+            closeOptions.forEachIndexed { index, (option, key) ->
+                SegmentedButton(
+                    selected = state.closeBehavior == option,
+                    onClick = { onEvent(SettingsUiEvent.WindowSettings.UpdateCloseBehavior(option)) },
+                    shape = SegmentedButtonDefaults.itemShape(index, closeOptions.size)
+                ) { Text(uiString(key)) }
+            }
+        }
+    }
     HorizontalDivider(Modifier.padding(horizontal = 16.dp))
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),

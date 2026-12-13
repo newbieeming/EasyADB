@@ -1,5 +1,6 @@
 package me.newbieeming.screen.settings
 
+import me.newbieeming.Config
 import me.newbieeming.model.Environment
 import me.newbieeming.model.Theme
 import me.newbieeming.module.ManagedTool
@@ -14,7 +15,7 @@ internal data class SettingsUiState(
     val screenshotSavePath: String,
     val titleBarAlpha: Float,
     val loadingMinDurationMs: Int,
-    val keepRunningOnClose: Boolean,
+    val closeBehavior: Config.CloseBehavior,
     val switchingAdb: Boolean = false,
     val adbError: String? = null,
     val adbVersion: String? = null,

@@ -21,6 +21,7 @@ import me.newbieeming.theme.purple
 import me.newbieeming.theme.red
 import me.newbieeming.theme.yellow
 import me.newbieeming.util.PreferencesUtil
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_CLOSE_BEHAVIOR
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_THEME
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_TITLE_BAR_ALPHA
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_WINDOW_HEIGHT_DP
@@ -40,6 +41,12 @@ object Config {
         Follow,
         Remember,
         Custom
+    }
+
+    enum class CloseBehavior {
+        Ask,
+        MinimizeToTray,
+        Exit
     }
 
     val locale: Locale = Locale.getDefault(Locale.Category.DISPLAY)
@@ -104,6 +111,20 @@ object Config {
         val clamped = alpha.coerceIn(0f, 1f)
         PreferencesUtil.set(PREFERENCES_TITLE_BAR_ALPHA, clamped)
         _titleBarAlpha.update { clamped }
+    }
+
+    private val _closeBehavior = MutableStateFlow(loadCloseBehavior())
+
+    val closeBehavior = _closeBehavior.asStateFlow()
+
+    private fun loadCloseBehavior(): CloseBehavior {
+        val name = PreferencesUtil.get(PREFERENCES_CLOSE_BEHAVIOR, CloseBehavior.Ask.name)
+        return CloseBehavior.entries.firstOrNull { it.name == name } ?: CloseBehavior.Ask
+    }
+
+    fun setCloseBehavior(behavior: CloseBehavior) {
+        PreferencesUtil.set(PREFERENCES_CLOSE_BEHAVIOR, behavior.name)
+        _closeBehavior.update { behavior }
     }
 
     fun getWindowSizeMode(): WindowSizeMode {

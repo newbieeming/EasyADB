@@ -42,6 +42,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import me.newbieeming.Config
 import me.newbieeming.model.Theme
 import me.newbieeming.module.InitModule
+import me.newbieeming.component.CloseConfirmDialog
+import me.newbieeming.component.SystemTrayEffect
+import me.newbieeming.component.uiString
 import me.newbieeming.theme.desktopColorScheme
 import me.newbieeming.theme.withDesktopSurfaces
 import me.newbieeming.screen.loading.LoadingScreen
@@ -49,17 +52,22 @@ import me.newbieeming.screen.navigation.NaviScreen
 import me.newbieeming.util.ErrorLogger
 import me.newbieeming.util.PreferencesUtil
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_LOADING_MIN_DURATION_MS
-import me.newbieeming.util.PreferencesUtil.PREFERENCES_KEEP_RUNNING_ON_CLOSE
 import me.newbieeming.util.WindowsTitleBarUtil
 import org.jetbrains.skiko.hostOs
 import java.awt.Desktop
+import java.awt.SystemTray
+import java.awt.Window
 import java.awt.desktop.AppReopenedListener
 import kotlin.time.Duration.Companion.milliseconds
 
 private val macTitleBarHeight = 28.dp
 
 @Composable
-fun FrameWindowScope.App() {
+fun FrameWindowScope.App(
+    showCloseDialog: Boolean,
+    onDismissCloseDialog: () -> Unit,
+    onConfirmCloseDialog: (Config.CloseBehavior, Boolean) -> Unit
+) {
     val selectedColors = when (val theme = Config.theme.collectAsState().value) {
         Theme.System -> {
             if (isSystemInDarkTheme()) Theme.Night.color else Theme.Light.color
@@ -109,6 +117,12 @@ fun FrameWindowScope.App() {
                 Crossfade(targetState = isReady) { ready ->
                     if (ready) NaviScreen() else LoadingScreen()
                 }
+                if (showCloseDialog) {
+                    CloseConfirmDialog(
+                        onDismiss = onDismissCloseDialog,
+                        onConfirm = onConfirmCloseDialog
+                    )
+                }
             }
         }
     }
@@ -128,15 +142,44 @@ fun main() {
             }
         }
         var isWindowVisible by remember { mutableStateOf(true) }
+        var showCloseDialog by remember { mutableStateOf(false) }
+        var awtWindow by remember { mutableStateOf<Window?>(null) }
+        val closeBehavior by Config.closeBehavior.collectAsState()
+
+        val restoreWindow: () -> Unit = {
+            isWindowVisible = true
+            windowState.isMinimized = false
+            awtWindow?.let { w ->
+                w.isVisible = true
+                w.toFront()
+                w.requestFocus()
+            }
+        }
+
+        val minimizeToTray = {
+            if (SystemTray.isSupported()) {
+                isWindowVisible = false
+            } else {
+                windowState.isMinimized = true
+            }
+        }
+
+        SystemTrayEffect(
+            enabled = true,
+            openLabel = uiString("tray.open"),
+            exitLabel = uiString("tray.exit"),
+            onRestore = restoreWindow,
+            onExit = ::exitApplication
+        )
 
         SwingWindow(
             title = "EasyADB",
             visible = isWindowVisible,
             onCloseRequest = {
-                if (PreferencesUtil.get(PREFERENCES_KEEP_RUNNING_ON_CLOSE, true)) {
-                    isWindowVisible = false
-                } else {
-                    exitApplication()
+                when (closeBehavior) {
+                    Config.CloseBehavior.MinimizeToTray -> minimizeToTray()
+                    Config.CloseBehavior.Exit -> exitApplication()
+                    Config.CloseBehavior.Ask -> showCloseDialog = true
                 }
             },
             onPreviewKeyEvent = { keyEvent ->
@@ -162,6 +205,7 @@ fun main() {
             state = windowState,
             icon = painterResource("icon/logo.ico"),
             init = { window ->
+                awtWindow = window
                 if (hostOs.isMacOS) {
                     window.rootPane.putClientProperty("apple.awt.fullWindowContent", true)
                     window.rootPane.putClientProperty("apple.awt.transparentTitleBar", true)
@@ -199,7 +243,21 @@ fun main() {
             CompositionLocalProvider(
                 LocalViewModelStoreOwner provides viewModelStoreOwner
             ) {
-                App()
+                App(
+                    showCloseDialog = showCloseDialog,
+                    onDismissCloseDialog = { showCloseDialog = false },
+                    onConfirmCloseDialog = { chosenBehavior, rememberChoice ->
+                        showCloseDialog = false
+                        if (rememberChoice) {
+                            Config.setCloseBehavior(chosenBehavior)
+                        }
+                        when (chosenBehavior) {
+                            Config.CloseBehavior.MinimizeToTray -> minimizeToTray()
+                            Config.CloseBehavior.Exit -> exitApplication()
+                            Config.CloseBehavior.Ask -> Unit
+                        }
+                    }
+                )
             }
         }
     }

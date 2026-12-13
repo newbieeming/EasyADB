@@ -46,9 +46,9 @@ object PreferencesUtil {
     const val PREFERENCES_LOADING_MIN_DURATION_MS = "settings.loading_min_duration_ms"
 
     /**
-     * 关闭窗口后继续运行
+     * 关闭主窗口时的操作方式（Ask / MinimizeToTray / Exit）
      */
-    const val PREFERENCES_KEEP_RUNNING_ON_CLOSE = "settings.window.keep_running_on_close"
+    const val PREFERENCES_CLOSE_BEHAVIOR = "settings.window.close_behavior"
 
     /**
      * 窗口大小模式

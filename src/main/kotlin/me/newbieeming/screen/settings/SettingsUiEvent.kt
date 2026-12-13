@@ -1,5 +1,6 @@
 package me.newbieeming.screen.settings
 
+import me.newbieeming.Config
 import me.newbieeming.model.Environment
 import me.newbieeming.model.Theme
 import me.newbieeming.module.ManagedTool
@@ -38,7 +39,7 @@ internal sealed class SettingsUiEvent {
 
     // 窗口设置相关事件
     sealed class WindowSettings : SettingsUiEvent() {
-        data class UpdateKeepRunningOnClose(val enabled: Boolean) : WindowSettings()
+        data class UpdateCloseBehavior(val behavior: Config.CloseBehavior) : WindowSettings()
     }
 
     // 数据管理相关事件

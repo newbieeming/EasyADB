@@ -29,7 +29,6 @@ import me.newbieeming.module.ManagedTools
 import me.newbieeming.module.ToolInstallProgress
 import me.newbieeming.screenshotSaveAbsolutePath
 import me.newbieeming.util.PreferencesUtil
-import me.newbieeming.util.PreferencesUtil.PREFERENCES_KEEP_RUNNING_ON_CLOSE
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_LOADING_MIN_DURATION_MS
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_PLATFORM_TOOLS_LICENSE
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_SCREENSHOT_SAVE_ENABLED
@@ -51,12 +50,13 @@ internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
             screenshotSavePath = screenshotSaveAbsolutePath,
             titleBarAlpha = PreferencesUtil.get(PREFERENCES_TITLE_BAR_ALPHA, 0.8f),
             loadingMinDurationMs = PreferencesUtil.get(PREFERENCES_LOADING_MIN_DURATION_MS, 500),
-            keepRunningOnClose = PreferencesUtil.get(PREFERENCES_KEEP_RUNNING_ON_CLOSE, true)
+            closeBehavior = Config.closeBehavior.value
         )
     )
 
     init {
         viewModelScope.launch { Config.theme.collect { theme -> _uiState.update { it.copy(theme = theme) } } }
+        viewModelScope.launch { Config.closeBehavior.collect { behavior -> _uiState.update { it.copy(closeBehavior = behavior) } } }
         viewModelScope.launch {
             DeviceManager.adbExecutablePath.collect { path -> _uiState.update { it.copy(adbExecutable = path) } }
         }
@@ -91,9 +91,9 @@ internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
                     PreferencesUtil.set(PREFERENCES_LOADING_MIN_DURATION_MS, value)
                     _uiState.update { it.copy(loadingMinDurationMs = value) }
                 }
-                is SettingsUiEvent.WindowSettings.UpdateKeepRunningOnClose -> {
-                    PreferencesUtil.set(PREFERENCES_KEEP_RUNNING_ON_CLOSE, event.enabled)
-                    _uiState.update { it.copy(keepRunningOnClose = event.enabled) }
+                is SettingsUiEvent.WindowSettings.UpdateCloseBehavior -> {
+                    Config.setCloseBehavior(event.behavior)
+                    _uiState.update { it.copy(closeBehavior = event.behavior) }
                 }
                 SettingsUiEvent.DataManagement.ClearData -> {
                     PreferencesUtil.clear()
