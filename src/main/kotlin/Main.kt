@@ -49,6 +49,7 @@ import me.newbieeming.ddmlib.DeviceOperate
 import me.newbieeming.ddmlib.androidVersion
 import me.newbieeming.ddmlib.batteryLevel
 import me.newbieeming.ddmlib.ipAddress
+import me.newbieeming.ddmlib.memorySize
 import me.newbieeming.ddmlib.wmSize
 import me.newbieeming.model.Theme
 import me.newbieeming.module.AppUpdater
@@ -230,6 +231,8 @@ fun main() {
                         ?.let { "$it%" }
                     val screen = listOf(wmSize(device), "${device.density} dpi")
                         .filter(String::isNotBlank).joinToString(" · ").ifBlank { null }
+                    val memory = memorySize(device).trim().toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
+                        ?.let { uiString("home.memory.capacity", kotlin.math.ceil(it / 1024.0).toInt()) }
                     val ip = ipAddress(device).takeIf { it.isNotBlank() }
                     val storage = parseHomeStorage(DeviceOperate.queryShell("df -k /data", device))?.let {
                         "${fileSize(it.used)} / ${fileSize(it.capacity)}"
@@ -242,6 +245,7 @@ fun main() {
                         apiLevel = apiLevel,
                         battery = battery,
                         screen = screen,
+                        memory = memory,
                         ip = ip,
                         storageSummary = storage,
                         wireless = conn?.wireless == true

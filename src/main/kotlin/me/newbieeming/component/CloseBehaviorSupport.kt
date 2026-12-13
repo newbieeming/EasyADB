@@ -273,6 +273,7 @@ internal data class TrayDeviceDetails(
     val apiLevel: String?,
     val battery: String?,
     val screen: String?,
+    val memory: String?,
     val ip: String?,
     val storageSummary: String?,
     val wireless: Boolean
@@ -720,17 +721,18 @@ private fun TrayPopupCard(
 
                                     // Compact Metadata Grid
                                     val androidText = listOfNotNull(
-                                        details?.androidVersion?.let { "Android $it" },
+                                        details?.androidVersion,
                                         details?.apiLevel?.let { "API $it" }
                                     ).joinToString(" · ").ifBlank { "—" }
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        TrayInfoField("Android", androidText, Modifier.weight(1.0f))
+                                        TrayInfoField("Android", androidText, Modifier.weight(0.95f))
                                         TrayInfoField(uiString("device.battery"), details?.battery ?: "—", Modifier.weight(0.45f))
-                                        TrayInfoField(uiString("device.screenInfo"), details?.screen ?: "—", Modifier.weight(1.45f))
+                                        TrayInfoField(uiString("device.screenInfo"), details?.screen ?: "—", Modifier.weight(1.5f))
                                     }
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        TrayInfoField(uiString("device.ipAddress"), details?.ip ?: "—", Modifier.weight(1f))
-                                        TrayInfoField(uiString("home.storage"), details?.storageSummary ?: "—", Modifier.weight(1.2f))
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        TrayInfoField(uiString("device.ipAddress"), details?.ip ?: "—", Modifier.weight(0.95f))
+                                        TrayInfoField(uiString("home.storage"), details?.storageSummary ?: "—", Modifier.weight(1.3f))
+                                        TrayInfoField(uiString("device.memoryInfo"), details?.memory ?: "—", Modifier.weight(0.65f))
                                     }
                                 }
 
@@ -749,7 +751,7 @@ private fun TrayPopupCard(
                                     ) {
                                         Icon(Icons.Outlined.Terminal, null, modifier = Modifier.size(13.dp))
                                         Spacer(Modifier.width(3.dp))
-                                        Text("Shell", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                        Text(uiString("tray.action.shell"), style = MaterialTheme.typography.labelSmall, maxLines = 1)
                                     }
                                     FilledTonalButton(
                                         onClick = {
@@ -774,7 +776,7 @@ private fun TrayPopupCard(
                                         )
                                         Spacer(Modifier.width(3.dp))
                                         Text(
-                                            if (isMirroring) "停止" else "投屏",
+                                            uiString(if (isMirroring) "tray.action.scrcpy.stop" else "tray.action.scrcpy.start"),
                                             style = MaterialTheme.typography.labelSmall,
                                             maxLines = 1
                                         )
@@ -789,7 +791,7 @@ private fun TrayPopupCard(
                                     ) {
                                         Icon(Icons.Outlined.Screenshot, null, modifier = Modifier.size(13.dp))
                                         Spacer(Modifier.width(3.dp))
-                                        Text("截图", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                                        Text(uiString("tray.action.screenshot"), style = MaterialTheme.typography.labelSmall, maxLines = 1)
                                     }
                                 }
                             }
