@@ -19,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -37,6 +38,7 @@ import me.newbieeming.LocalDialogState
 import me.newbieeming.LocalSnackbarHostState
 import me.newbieeming.component.GlobalDialog
 import me.newbieeming.component.uiString
+import me.newbieeming.ddmlib.AdbServerConnection
 import me.newbieeming.ddmlib.DeviceConnection
 import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.model.DialogState
@@ -207,7 +209,12 @@ fun NaviScreen(viewModel: NaviViewModule = viewModel()) {
 private fun AdbStatusSummary(modifier: Modifier = Modifier) {
     val status by DeviceManager.adbServerStatus.collectAsState()
     val colors = MaterialTheme.colorScheme
-    val connection = uiString(if (status.connected) "adb.status.connected" else "adb.status.disconnected")
+    val (connectionKey, dotColor) = when (status.connection) {
+        AdbServerConnection.CONNECTING -> "adb.status.connecting" to colors.outline
+        AdbServerConnection.READY -> "adb.status.connected" to Color(0xFF358C4B)
+        AdbServerConnection.DISCONNECTED -> "adb.status.disconnected" to colors.error
+    }
+    val connection = uiString(connectionKey)
     val port = uiString("adb.status.port", status.port)
     val devices = uiString("adb.status.devices", status.onlineDeviceCount)
     Row(
@@ -216,8 +223,7 @@ private fun AdbStatusSummary(modifier: Modifier = Modifier) {
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Surface(
-            Modifier.size(6.dp), shape = CircleShape,
-            color = if (status.connected) colors.onSurfaceVariant else colors.outline
+            Modifier.size(8.dp), shape = CircleShape, color = dotColor
         ) {}
         Text(
             "$connection · $port · $devices",

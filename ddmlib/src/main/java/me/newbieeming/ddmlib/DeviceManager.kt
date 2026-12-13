@@ -18,8 +18,12 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
 
+enum class AdbServerConnection {
+    CONNECTING, READY, DISCONNECTED
+}
+
 data class AdbServerStatus(
-    val connected: Boolean,
+    val connection: AdbServerConnection,
     val port: Int,
     val onlineDeviceCount: Int
 )
@@ -34,24 +38,35 @@ object DeviceManager {
     private val coroutineScope =
         CoroutineScope(Dispatchers.IO + SupervisorJob() + CoroutineName(TAG))
 
+    @Volatile
+    private var initializingAdb = false
+    private val connectingStatus
+        get() = AdbServerStatus(AdbServerConnection.CONNECTING, configuredAdbPort(), onlineDeviceCount = 0)
+
     val adbServerStatus = flow {
         // DDMLib's device listeners may stay quiet when the service connects with no devices.
         while (true) {
+            if (initializingAdb) {
+                emit(connectingStatus)
+                delay(SERVER_STATUS_INTERVAL_MS)
+                continue
+            }
             val bridge = AndroidDebugBridge.getBridge()
             val connected = bridge?.isConnected == true
             val onlineCount = if (connected) {
                 bridge?.devices?.count { it.state == IDevice.DeviceState.ONLINE } ?: 0
             } else 0
             val port = if (connected) AndroidDebugBridge.getSocketAddress().port else configuredAdbPort()
-            if (AndroidDebugBridge.getBridge() === bridge) {
-                emit(AdbServerStatus(connected, port, onlineCount))
+            if (!initializingAdb && AndroidDebugBridge.getBridge() === bridge) {
+                val connection = if (connected) AdbServerConnection.READY else AdbServerConnection.DISCONNECTED
+                emit(AdbServerStatus(connection, port, onlineCount))
             }
             delay(SERVER_STATUS_INTERVAL_MS)
         }
     }.stateIn(
         coroutineScope,
         SharingStarted.WhileSubscribed(replayExpirationMillis = 0),
-        AdbServerStatus(connected = false, port = configuredAdbPort(), onlineDeviceCount = 0)
+        connectingStatus
     )
 
     private var refreshDevicesJob: Job? = null
@@ -100,10 +115,11 @@ object DeviceManager {
         val executablePath = resolveResult.path
         _adbPath.update { safePath }
         _adbExecutablePath.update { executablePath }
-        AndroidDebugBridge.terminate()
-        AndroidDebugBridge.addDeviceChangeListener(listener)
-        AndroidDebugBridge.init(false)
+        initializingAdb = true
         try {
+            AndroidDebugBridge.terminate()
+            AndroidDebugBridge.addDeviceChangeListener(listener)
+            AndroidDebugBridge.init(false)
             AndroidDebugBridge.createBridge(
                 executablePath,
                 true,
@@ -121,6 +137,8 @@ object DeviceManager {
                 selection.update(emptyList())
                 publishSelection()
             }
+        } finally {
+            initializingAdb = false
         }
     }
 
