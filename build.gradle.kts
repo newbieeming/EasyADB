@@ -9,9 +9,9 @@ plugins {
 }
 
 group = "me.newbieeming"
-version = "2.0.0"
+version = "2.0.1"
 val appName by extra("EasyADB")
-val appVersion by extra("2.0.0")
+val appVersion by extra("2.0.1")
 
 repositories {
     mavenLocal()
@@ -54,7 +54,10 @@ dependencies {
 compose.desktop {
     application {
         mainClass = "MainKt"
-        jvmArgs += "-Djava.net.useSystemProxies=true"
+        jvmArgs += listOf(
+            "-Djava.net.useSystemProxies=true",
+            "-Dbuild_version=${version}"
+        )
 
         buildTypes.release{
             jvmArgs += listOf(

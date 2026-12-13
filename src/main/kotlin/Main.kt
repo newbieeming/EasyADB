@@ -41,7 +41,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import me.newbieeming.Config
 import me.newbieeming.model.Theme
+import me.newbieeming.module.AppUpdater
 import me.newbieeming.module.InitModule
+import me.newbieeming.module.UpdateCheckResult
+import me.newbieeming.module.UpdateInfo
+import me.newbieeming.component.AppUpdateDialog
 import me.newbieeming.component.CloseConfirmDialog
 import me.newbieeming.component.SystemTrayEffect
 import me.newbieeming.component.uiString
@@ -51,7 +55,9 @@ import me.newbieeming.screen.loading.LoadingScreen
 import me.newbieeming.screen.navigation.NaviScreen
 import me.newbieeming.util.ErrorLogger
 import me.newbieeming.util.PreferencesUtil
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_LAST_UPDATE_CHECK_MS
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_LOADING_MIN_DURATION_MS
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_SKIPPED_UPDATE_VERSION
 import me.newbieeming.util.WindowsTitleBarUtil
 import org.jetbrains.skiko.hostOs
 import java.awt.Desktop
@@ -92,18 +98,42 @@ fun FrameWindowScope.App(
     }
 
     var isReady by remember { mutableStateOf(false) }
+    var startupUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
 
     // init() 与最短等待时长并发，两者都完成才切换到主界面
     // 最短时长 = 应用本身启动耗时 + 用户在设置中配置的额外时长
     LaunchedEffect(Unit) {
         val minDurationMs = PreferencesUtil.get(PREFERENCES_LOADING_MIN_DURATION_MS, 500)
         coroutineScope {
-            val initJob = async(Dispatchers.IO) { InitModule.init() }
+            val initJob = async(Dispatchers.IO) {
+                AppUpdater.cleanupStaleFiles()
+                InitModule.init()
+            }
             val delayJob = async { delay(minDurationMs.toLong().milliseconds) }
             initJob.await()
             delayJob.await()
         }
         isReady = true
+    }
+
+    LaunchedEffect(isReady) {
+        if (!isReady || !Config.autoCheckUpdates.value) return@LaunchedEffect
+        val now = System.currentTimeMillis()
+        val lastCheck = PreferencesUtil.get(PREFERENCES_LAST_UPDATE_CHECK_MS, 0L)
+        if (now - lastCheck < 12L * 3600L * 1000L) return@LaunchedEffect
+        when (val result = AppUpdater.checkForUpdates(Config.buildVersion)) {
+            is UpdateCheckResult.UpToDate, UpdateCheckResult.NoReleasesYet -> {
+                PreferencesUtil.set(PREFERENCES_LAST_UPDATE_CHECK_MS, now)
+            }
+            is UpdateCheckResult.UpdateAvailable -> {
+                PreferencesUtil.set(PREFERENCES_LAST_UPDATE_CHECK_MS, now)
+                val skipped = PreferencesUtil.get(PREFERENCES_SKIPPED_UPDATE_VERSION, "")
+                if (result.info.version != skipped) {
+                    startupUpdate = result.info
+                }
+            }
+            is UpdateCheckResult.Error -> Unit
+        }
     }
 
     MaterialTheme(colors = colors) {
@@ -121,6 +151,13 @@ fun FrameWindowScope.App(
                     CloseConfirmDialog(
                         onDismiss = onDismissCloseDialog,
                         onConfirm = onConfirmCloseDialog
+                    )
+                }
+                startupUpdate?.let { update ->
+                    AppUpdateDialog(
+                        info = update,
+                        showSkipButton = true,
+                        onDismiss = { startupUpdate = null }
                     )
                 }
             }

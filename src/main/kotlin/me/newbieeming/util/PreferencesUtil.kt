@@ -56,6 +56,21 @@ object PreferencesUtil {
     const val PREFERENCES_DEBUG_DEFAULT_TAB = "settings.debug.default_tab"
 
     /**
+     * 启动时自动检查更新
+     */
+    const val PREFERENCES_AUTO_CHECK_UPDATES = "settings.update.auto_check"
+
+    /**
+     * 已跳过的更新版本号
+     */
+    const val PREFERENCES_SKIPPED_UPDATE_VERSION = "settings.update.skipped_version"
+
+    /**
+     * 上次自动检查更新时间戳（ms）
+     */
+    const val PREFERENCES_LAST_UPDATE_CHECK_MS = "settings.update.last_check_ms"
+
+    /**
      * 窗口大小模式
      */
     const val PREFERENCES_WINDOW_SIZE_MODE = "settings.window_size.mode"

@@ -7,6 +7,9 @@ on:
   push:
     branches:
       - "main"
+    tags:
+      - "[0-9]*.[0-9]*.[0-9]*"
+      - "v[0-9]*.[0-9]*.[0-9]*"
   workflow_dispatch: {}
 
 jobs:
@@ -82,3 +85,66 @@ jobs:
           name: ${{ matrix.portable-artifact-name }}
           path: 'build/compose/binaries/main-release/portable/**'
           if-no-files-found: error
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout CHANGELOG
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: CHANGELOG.md
+
+      - name: Extract release notes from CHANGELOG.md
+        run: |
+          python3 - <<'EOF'
+          import os, re
+
+          tag = os.environ["GITHUB_REF_NAME"].lstrip("vV")
+          out_path = "release-notes.md"
+          notes = []
+          if os.path.exists("CHANGELOG.md"):
+              with open("CHANGELOG.md", "r", encoding="utf-8") as f:
+                  lines = f.readlines()
+              pattern = re.compile(rf"^##\s+\[?v?{re.escape(tag)}\]?(?:\s|$)")
+              capture = False
+              for line in lines:
+                  if re.match(r"^##\s+", line):
+                      if capture:
+                          break
+                      if pattern.match(line):
+                          capture = True
+                          continue
+                  elif capture:
+                      notes.append(line)
+              while notes and notes[-1].strip() in ("", "---"):
+                  notes.pop()
+              while notes and notes[0].strip() == "":
+                  notes.pop(0)
+
+          with open(out_path, "w", encoding="utf-8") as f:
+              f.writelines(notes)
+          EOF
+
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        working-directory: release-artifacts
+        run: |
+          sha256sum * > checksums.txt
+          cat checksums.txt
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-artifacts/*
+          body_path: release-notes.md
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}

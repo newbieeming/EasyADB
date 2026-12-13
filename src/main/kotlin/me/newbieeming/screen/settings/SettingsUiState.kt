@@ -5,6 +5,7 @@ import me.newbieeming.model.Environment
 import me.newbieeming.model.Theme
 import me.newbieeming.module.ManagedTool
 import me.newbieeming.module.ToolInstallProgress
+import me.newbieeming.module.UpdateInfo
 
 internal data class SettingsUiState(
     val adbEnvironment: Environment,
@@ -17,6 +18,11 @@ internal data class SettingsUiState(
     val loadingMinDurationMs: Int,
     val closeBehavior: Config.CloseBehavior,
     val debugDefaultTab: Config.DebugDefaultTab = Config.DebugDefaultTab.Shortcuts,
+    val autoCheckUpdates: Boolean = true,
+    val checkingUpdate: Boolean = false,
+    val updateStatusMessage: String? = null,
+    val updateError: String? = null,
+    val availableUpdate: UpdateInfo? = null,
     val switchingAdb: Boolean = false,
     val adbError: String? = null,
     val adbVersion: String? = null,

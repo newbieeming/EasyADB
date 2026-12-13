@@ -2,6 +2,20 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.0.1] - 2026-12-13
+
+### Added
+- **应用自动更新（基于 GitHub Releases）**：
+  - 新增 `AppUpdater` 更新引擎，支持 SemVer 版本比对、GitHub API 限流/瞬时故障容错、自动识别运行形态（Windows 便携版 / MSI、macOS DMG / 便携版、Linux DEB / 便携版）并匹配对应架构安装包。
+  - 支持流式断点清理下载、字节长度与 SHA-256 校验（自动读取 `asset.digest` 或 Release `checksums.txt`）、Windows 便携版原子替换自更新重启及安装包拉起。
+  - 新增 Material Design 3 更新弹窗（支持版本对比、Release Notes 滚动查看、下载进度条、跳过此版本与直达 GitHub），并在设置页“关于”与启动后台静默检查中集成。
+- **CI 自动发版流水线**：`.github/workflows/ci.yml` 新增 Tag 触发的 `release` Job，自动汇总全平台产物、生成 `checksums.txt`、从 `CHANGELOG.md` 提取对应版本说明并发布 GitHub Release。
+
+### Fixed
+- 修复 ProGuard 混淆可能裁剪 `GitHubRelease` / `GitHubAsset` 反序列化字段的问题，并在开发环境运行参数中同步注入 `-Dbuild_version`。
+
+---
+
 ## [2.0.0] - 2026-12-13
 
 ### Added

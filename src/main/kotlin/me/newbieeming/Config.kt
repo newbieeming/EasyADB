@@ -21,6 +21,7 @@ import me.newbieeming.theme.purple
 import me.newbieeming.theme.red
 import me.newbieeming.theme.yellow
 import me.newbieeming.util.PreferencesUtil
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_AUTO_CHECK_UPDATES
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_CLOSE_BEHAVIOR
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_DEBUG_DEFAULT_TAB
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_THEME
@@ -146,6 +147,14 @@ object Config {
     fun setDebugDefaultTab(tab: DebugDefaultTab) {
         PreferencesUtil.set(PREFERENCES_DEBUG_DEFAULT_TAB, tab.name)
         _debugDefaultTab.update { tab }
+    }
+
+    private val _autoCheckUpdates = MutableStateFlow(PreferencesUtil.get(PREFERENCES_AUTO_CHECK_UPDATES, true))
+    val autoCheckUpdates = _autoCheckUpdates.asStateFlow()
+
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        PreferencesUtil.set(PREFERENCES_AUTO_CHECK_UPDATES, enabled)
+        _autoCheckUpdates.update { enabled }
     }
 
     fun getWindowSizeMode(): WindowSizeMode {

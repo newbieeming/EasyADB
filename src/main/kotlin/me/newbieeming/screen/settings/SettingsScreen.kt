@@ -29,6 +29,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
 import me.newbieeming.Config
 import me.newbieeming.LocalSnackbarHostState
+import me.newbieeming.component.AppUpdateDialog
 import me.newbieeming.component.DesktopFilterChip
 import me.newbieeming.component.uiString
 import me.newbieeming.model.Environment
@@ -91,8 +92,42 @@ internal fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
 
             SettingsSection(uiString("settings.about")) {
                 Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                    SettingRow(uiString("settings.appVersion"), subtitle = Config.buildVersion)
+                    val subtitle = buildString {
+                        append(Config.buildVersion)
+                        state.updateStatusMessage?.let { append(" · ").append(it) }
+                    }
+                    SettingRow(uiString("settings.appVersion"), subtitle = subtitle) {
+                        if (state.checkingUpdate) {
+                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                        }
+                        FilledTonalButton(
+                            onClick = { viewModel.onEvent(SettingsUiEvent.UpdateSettings.CheckNow) },
+                            enabled = !state.checkingUpdate
+                        ) {
+                            Text(
+                                uiString(
+                                    if (state.checkingUpdate) "settings.update.checking"
+                                    else "settings.update.check"
+                                )
+                            )
+                        }
+                    }
                 }
+                state.updateError?.let { error ->
+                    Text(
+                        error,
+                        Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                        color = MaterialTheme.colorScheme.error,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                ToggleSetting(
+                    uiString("settings.update.autoCheck"),
+                    checked = state.autoCheckUpdates,
+                    onChange = { viewModel.onEvent(SettingsUiEvent.UpdateSettings.SetAutoCheck(it)) }
+                )
                 HorizontalDivider(Modifier.padding(horizontal = 16.dp))
                 Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                     SettingRow(uiString("settings.resetPreferences"), subtitle = uiString("settings.resetDescription")) {
@@ -125,6 +160,14 @@ internal fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
                 }
             },
             dismissButton = { TextButton(onClick = { confirmReset = false }) { Text(uiString("button.cancel")) } }
+        )
+    }
+
+    state.availableUpdate?.let { update ->
+        AppUpdateDialog(
+            info = update,
+            showSkipButton = false,
+            onDismiss = { viewModel.onEvent(SettingsUiEvent.UpdateSettings.DismissDialog) }
         )
     }
 }

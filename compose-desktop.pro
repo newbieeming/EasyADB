@@ -10,3 +10,5 @@
 -keep class * implements com.sun.jna.** { *; }
 -keep class androidx.navigation3.** { *; }
 -keep class androidx.navigationevent.** { *; }
+-keep class me.newbieeming.module.GitHubRelease { *; }
+-keep class me.newbieeming.module.GitHubAsset { *; }

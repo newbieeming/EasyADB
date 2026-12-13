@@ -48,6 +48,13 @@ internal sealed class SettingsUiEvent {
         data class UpdateDefaultTab(val tab: Config.DebugDefaultTab) : DebugSettings()
     }
 
+    // 应用更新相关事件
+    sealed class UpdateSettings : SettingsUiEvent() {
+        data class SetAutoCheck(val enabled: Boolean) : UpdateSettings()
+        data object CheckNow : UpdateSettings()
+        data object DismissDialog : UpdateSettings()
+    }
+
     // 数据管理相关事件
     sealed class DataManagement : SettingsUiEvent() {
         data object ClearData : DataManagement()
