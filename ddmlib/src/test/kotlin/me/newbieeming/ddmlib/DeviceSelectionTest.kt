@@ -10,7 +10,7 @@ import kotlin.test.assertTrue
 
 class DeviceSelectionTest {
     @Test
-    fun explicitDisconnectKeepsWorkspaceUnselectedUntilUserChooses() {
+    fun explicitDisconnectSwitchesToNextAvailableOrKeepsUnselectedWhenNoneLeft() {
         val usb = connection("ABC123")
         val emulator = connection("emulator-5554")
         val selection = DeviceSelection()
@@ -20,10 +20,14 @@ class DeviceSelectionTest {
         assertSame(usb, selection.detach(usb.device))
         selection.update(listOf(usb, emulator))
 
-        assertNull(selection.current)
+        assertSame(emulator.device, selection.current)
         assertTrue(selection.connections.first().detached)
         assertFalse(usb.device in selection.available)
         assertTrue(emulator.device in selection.available)
+
+        assertSame(emulator, selection.detach(emulator.device))
+        selection.update(listOf(usb, emulator))
+        assertNull(selection.current)
 
         selection.select(usb.device)
         assertSame(usb.device, selection.current)

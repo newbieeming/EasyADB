@@ -2,11 +2,15 @@ package me.newbieeming.ddmlib
 
 import com.android.ddmlib.AndroidDebugBridge
 import com.android.ddmlib.IDevice
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,7 +20,18 @@ import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import java.io.DataInputStream
+import java.net.Inet4Address
+import java.net.InetSocketAddress
+import java.net.NetworkInterface
+import java.net.Socket
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.TimeUnit
+import kotlin.time.Duration.Companion.milliseconds
 
 enum class AdbServerConnection {
     CONNECTING, READY, DISCONNECTED
@@ -48,7 +63,7 @@ object DeviceManager {
         while (true) {
             if (initializingAdb) {
                 emit(connectingStatus)
-                delay(SERVER_STATUS_INTERVAL_MS)
+                delay(SERVER_STATUS_INTERVAL_MS.milliseconds)
                 continue
             }
             val bridge = AndroidDebugBridge.getBridge()
@@ -61,7 +76,7 @@ object DeviceManager {
                 val connection = if (connected) AdbServerConnection.READY else AdbServerConnection.DISCONNECTED
                 emit(AdbServerStatus(connection, port, onlineCount))
             }
-            delay(SERVER_STATUS_INTERVAL_MS)
+            delay(SERVER_STATUS_INTERVAL_MS.milliseconds)
         }
     }.stateIn(
         coroutineScope,
@@ -208,10 +223,145 @@ object DeviceManager {
         }
     }
 
+    suspend fun connectWireless(address: String): String {
+        val executable = adbExecutablePath.value ?: throw java.io.IOException("ADB is not initialized")
+        val response = AdbTransfer.connect(executable, address)
+        refreshDevices()
+        return response
+    }
+
+    suspend fun pairWireless(address: String, code: String): Pair<String, String?> {
+        val executable = adbExecutablePath.value ?: throw java.io.IOException("ADB is not initialized")
+        val pairResponse = AdbTransfer.pair(executable, address, code)
+        val host = address.trim().substringBeforeLast(':')
+        val connectService = AdbTransfer.mdnsServices(executable)
+            .firstOrNull { it.serviceType.contains("_adb-tls-connect") && it.address.substringBeforeLast(':') == host }
+        val connected = if (connectService != null) {
+            runCatching {
+                AdbTransfer.connect(executable, connectService.address)
+                refreshDevices()
+                connectService.address
+            }.getOrNull()
+        } else {
+            null
+        }
+        return pairResponse to connected
+    }
+
+    suspend fun mdnsServices(): List<AdbMdnsService> {
+        val executable = adbExecutablePath.value ?: return emptyList()
+        return AdbTransfer.mdnsServices(executable)
+    }
+
+    suspend fun scanWirelessCandidates(): List<WirelessCandidate> = coroutineScope {
+        val executable = adbExecutablePath.value
+        val mdnsDeferred = async(Dispatchers.IO) {
+            if (executable == null) emptyList()
+            else AdbTransfer.mdnsServices(executable)
+                .filter { it.serviceType.contains("_adb-tls-connect") || it.serviceType.contains("_adb._tcp") }
+                .map { WirelessCandidate(it.address, it.instance, viaMdns = true) }
+        }
+        val tcpDeferred = async(Dispatchers.IO) { scanLanPort5555() }
+        (mdnsDeferred.await() + tcpDeferred.await()).distinctBy { it.address }
+    }
+
+    private suspend fun scanLanPort5555(): List<WirelessCandidate> = coroutineScope {
+        val localIps = runCatching {
+            NetworkInterface.getNetworkInterfaces().asSequence()
+                .filter { it.isUp && !it.isLoopback && !it.isPointToPoint }
+                .flatMap { it.inetAddresses.asSequence() }
+                .filterIsInstance<Inet4Address>()
+                .filter { it.isSiteLocalAddress && !it.isLoopbackAddress }
+                .map { it.hostAddress }
+                .distinct()
+                .take(3)
+                .toList()
+        }.getOrDefault(emptyList())
+
+        val targets = localIps.flatMap { localIp ->
+            val prefix = localIp.substringBeforeLast('.')
+            val selfLast = localIp.substringAfterLast('.').toIntOrNull()
+            (1..254).filter { it != selfLast }.map { "$prefix.$it" }
+        }.distinct()
+
+        val semaphore = Semaphore(48)
+        targets.map { ip ->
+            async(Dispatchers.IO) {
+                semaphore.withPermit {
+                    runCatching {
+                        runInterruptible(Dispatchers.IO) {
+                            probeAdbPort(ip, 5555)
+                        }
+                    }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+                }
+            }
+        }.awaitAll().filterNotNull()
+    }
+
     private fun publishSelection() {
         _device.value = selection.current
         _connections.value = selection.connections
         _devices.value = selection.available
+    }
+}
+
+data class WirelessCandidate(
+    val address: String,
+    val label: String,
+    val viaMdns: Boolean
+)
+
+private const val ADB_CMD_CNXN = 0x4e584e43
+private const val ADB_CMD_AUTH = 0x48545541
+private const val ADB_VERSION = 0x01000000
+private const val ADB_MAX_DATA = 4096
+
+internal fun buildAdbCnxnPacket(): ByteArray {
+    val payload = "host::\u0000".toByteArray(Charsets.UTF_8)
+    val crc = payload.sumOf { it.toInt() and 0xFF }
+    return ByteBuffer.allocate(24 + payload.size).order(ByteOrder.LITTLE_ENDIAN).apply {
+        putInt(ADB_CMD_CNXN)
+        putInt(ADB_VERSION)
+        putInt(ADB_MAX_DATA)
+        putInt(payload.size)
+        putInt(crc)
+        putInt(ADB_CMD_CNXN xor -1)
+        put(payload)
+    }.array()
+}
+
+internal fun parseAdbModelFromCnxnPayload(payload: String): String? =
+    payload.substringAfter("ro.product.model=", "")
+        .substringBefore(';')
+        .trim()
+        .takeIf { it.isNotEmpty() }
+
+private fun probeAdbPort(ip: String, port: Int): WirelessCandidate? {
+    Socket().use { socket ->
+        socket.connect(InetSocketAddress(ip, port), 250)
+        socket.soTimeout = 350
+        socket.getOutputStream().write(buildAdbCnxnPacket())
+        socket.getOutputStream().flush()
+        val header = ByteArray(24)
+        DataInputStream(socket.getInputStream()).readFully(header)
+        val buf = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+        val cmd = buf.getInt()
+        buf.getInt() // arg0
+        buf.getInt() // arg1
+        val dataLen = buf.getInt()
+        buf.getInt() // crc
+        val magic = buf.getInt()
+        if ((cmd != ADB_CMD_CNXN && cmd != ADB_CMD_AUTH) || magic != (cmd xor -1)) {
+            return null
+        }
+        val model = if (cmd == ADB_CMD_CNXN && dataLen in 1..4096) {
+            val data = ByteArray(dataLen)
+            DataInputStream(socket.getInputStream()).readFully(data)
+            parseAdbModelFromCnxnPayload(String(data, Charsets.UTF_8))
+        } else {
+            null
+        }
+        return WirelessCandidate("$ip:$port", model ?: ip, viaMdns = false)
     }
 }
 

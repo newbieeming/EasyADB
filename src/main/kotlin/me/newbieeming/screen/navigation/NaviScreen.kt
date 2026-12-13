@@ -13,6 +13,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Phonelink
+import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -39,6 +40,7 @@ import kotlinx.coroutines.launch
 import me.newbieeming.LocalDialogState
 import me.newbieeming.LocalSnackbarHostState
 import me.newbieeming.component.GlobalDialog
+import me.newbieeming.component.WirelessAdbDialog
 import me.newbieeming.component.uiString
 import me.newbieeming.ddmlib.AdbServerConnection
 import me.newbieeming.ddmlib.ApkInstallOptions
@@ -366,6 +368,7 @@ private fun DeviceSelector(
         state.devices.isNotEmpty() -> uiString("device.offline")
         else -> uiString("device.notConnected")
     }
+    var showWirelessDialog by remember { mutableStateOf(false) }
     val open = { onEvent(NaviUiEvent.DeviceManagement.ShowDeviceList(true)) }
     Box {
         if (compact) {
@@ -413,6 +416,11 @@ private fun DeviceSelector(
             }
             HorizontalDivider()
             DropdownMenuItem(
+                text = { Text(uiString("device.wireless")) },
+                leadingIcon = { Icon(Icons.Outlined.Wifi, null) },
+                onClick = { dismiss(); showWirelessDialog = true }
+            )
+            DropdownMenuItem(
                 text = { Text(uiString("device.refresh")) },
                 leadingIcon = { Icon(Icons.Default.Refresh, null) },
                 onClick = { onEvent(NaviUiEvent.DeviceManagement.RefreshDevice) }
@@ -425,6 +433,9 @@ private fun DeviceSelector(
                 )
             }
         }
+    }
+    if (showWirelessDialog) {
+        WirelessAdbDialog(onDismiss = { showWirelessDialog = false })
     }
 }
 

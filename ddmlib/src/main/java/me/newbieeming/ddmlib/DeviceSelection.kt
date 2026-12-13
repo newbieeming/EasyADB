@@ -65,8 +65,9 @@ internal class DeviceSelection {
         val connection = detected.firstOrNull { it.device === device && current === device } ?: return null
         detachedSerials.add(connection.serial)
         if (connection.wireless) disconnectingSerials.add(connection.serial)
-        current = null
-        canSelectAutomatically = false
+        val next = available.firstOrNull()
+        current = next
+        canSelectAutomatically = next != null
         return connection
     }
 

@@ -119,6 +119,45 @@ object AdbTransfer {
         }
     }
 
+    internal suspend fun connect(executable: String, address: String): String = runInterruptible(Dispatchers.IO) {
+        val target = normalizeWirelessAddress(address)
+        val response = executeAdb(listOf(executable, "connect", target))
+        if (!response.contains("connected to", ignoreCase = true)) {
+            throw IOException(response.ifBlank { "ADB connect failed" })
+        }
+        response
+    }
+
+    internal suspend fun pair(executable: String, address: String, code: String): String = runInterruptible(Dispatchers.IO) {
+        val target = address.trim()
+        val pairingCode = code.trim()
+        require(target.isNotEmpty()) { "Pairing address is required" }
+        require(pairingCode.isNotEmpty()) { "Pairing code is required" }
+        val response = executeAdb(listOf(executable, "pair", target, pairingCode))
+        if (!response.contains("Successfully paired", ignoreCase = true)) {
+            throw IOException(response.ifBlank { "ADB pair failed" })
+        }
+        response
+    }
+
+    internal suspend fun mdnsServices(executable: String): List<AdbMdnsService> = runInterruptible(Dispatchers.IO) {
+        val output = runCatching { executeAdb(listOf(executable, "mdns", "services")) }.getOrNull() ?: return@runInterruptible emptyList()
+        output.lineSequence()
+            .map(String::trim)
+            .filter { it.isNotEmpty() && !it.startsWith("List of", ignoreCase = true) }
+            .mapNotNull { line ->
+                val parts = line.split(Regex("\\s+"))
+                if (parts.size >= 3) AdbMdnsService(parts[0], parts[1], parts[2]) else null
+            }
+            .toList()
+    }
+
+    private fun normalizeWirelessAddress(address: String): String {
+        val trimmed = address.trim()
+        require(trimmed.isNotEmpty()) { "Device address is required" }
+        return if (':' in trimmed) trimmed else "$trimmed:5555"
+    }
+
     private suspend fun <T> transferItems(
         items: List<T>,
         filename: (T) -> String,
@@ -222,3 +261,9 @@ object AdbTransfer {
         override fun startSubTask(name: String) = Unit
     }
 }
+
+data class AdbMdnsService(
+    val instance: String,
+    val serviceType: String,
+    val address: String
+)
