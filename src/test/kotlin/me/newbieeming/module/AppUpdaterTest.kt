@@ -87,4 +87,42 @@ class AppUpdaterTest {
         val devExe = Path.of("C:/Users/Test/.jdks/jdk-17/bin/java.exe")
         assertEquals(InstallKind.DevOrUnknown, AppUpdater.detectInstallKind(OS.Windows, devExe))
     }
+
+    @Test
+    fun `parseExpandedAssetsHtml extracts release assets for tag`() {
+        val html = """
+            <ul>
+              <li><a href="/newbieeming/EasyADB/releases/download/2.0.2/EasyADB-2.0.2.msi">MSI</a></li>
+              <li><a href="/newbieeming/EasyADB/releases/download/2.0.2/EasyADB-2.0.2-windows-x64-portable.zip">ZIP</a></li>
+              <li><a href="/newbieeming/EasyADB/releases/download/2.0.2/checksums.txt">checksums</a></li>
+            </ul>
+        """.trimIndent()
+        val assets = AppUpdater.parseExpandedAssetsHtml(html, "2.0.2")
+        assertEquals(3, assets.size)
+        assertEquals("EasyADB-2.0.2.msi", assets[0].name)
+        assertEquals(
+            "https://github.com/newbieeming/EasyADB/releases/download/2.0.2/EasyADB-2.0.2-windows-x64-portable.zip",
+            assets[1].browserDownloadUrl
+        )
+    }
+
+    @Test
+    fun `extractChangelogNotes extracts matching version section`() {
+        val md = """
+            # Changelog
+
+            ## [2.0.2] - 2026-12-13
+
+            ### Added
+            - Tray badge & quick card
+
+            ---
+
+            ## [2.0.1] - 2026-12-13
+            - Updater
+        """.trimIndent()
+        val notes = AppUpdater.extractChangelogNotes(md, "2.0.2")
+        assertTrue(notes.contains("Tray badge & quick card"))
+        assertTrue(!notes.contains("Updater"))
+    }
 }

@@ -512,15 +512,105 @@ internal object AppUpdater {
     }
 
     private fun fetchLatestRelease(currentVersion: String, includePrerelease: Boolean): GitHubRelease? {
-        if (!includePrerelease) {
-            val latest = fetchJsonOrNull("$API_BASE/releases/latest", currentVersion)
-            if (latest != null) {
-                return gson.fromJson(latest, GitHubRelease::class.java)
+        return try {
+            if (!includePrerelease) {
+                val latest = fetchJsonOrNull("$API_BASE/releases/latest", currentVersion)
+                if (latest != null) {
+                    return gson.fromJson(latest, GitHubRelease::class.java)
+                }
+            }
+            val listJson = fetchJsonOrNull("$API_BASE/releases?per_page=10", currentVersion) ?: return null
+            val releases = gson.fromJson(listJson, Array<GitHubRelease>::class.java)?.toList().orEmpty()
+            releases.firstOrNull { !it.draft && (includePrerelease || !it.prerelease) }
+        } catch (apiError: IOException) {
+            fetchLatestReleaseFromWeb(currentVersion) ?: throw apiError
+        }
+    }
+
+    private fun fetchLatestReleaseFromWeb(currentVersion: String): GitHubRelease? {
+        val latestUrl = "$RELEASES_PAGE/latest"
+        val conn = openConnection(latestUrl, currentVersion, "text/html")
+        val tagName = try {
+            val code = conn.responseCode
+            when {
+                code in 300..399 -> {
+                    val location = conn.getHeaderField("Location").orEmpty()
+                    val marker = "/releases/tag/"
+                    if (marker !in location) return null
+                    location.substringAfter(marker).substringBefore('?').substringBefore('#').trim()
+                }
+                code == 404 -> return null
+                else -> return null
+            }
+        } finally {
+            conn.disconnect()
+        }
+        if (tagName.isBlank()) return null
+
+        val expandedUrl = "$RELEASES_PAGE/expanded_assets/$tagName"
+        val assetsHtml = runCatching {
+            openWithRedirects(expandedUrl, currentVersion, "text/html").use { stream, _ ->
+                stream.readAllBytes().toString(Charsets.UTF_8)
+            }
+        }.getOrNull().orEmpty()
+        val assets = parseExpandedAssetsHtml(assetsHtml, tagName)
+
+        val changelogUrl = "https://raw.githubusercontent.com/$OWNER/$REPO/$tagName/CHANGELOG.md"
+        val notes = runCatching {
+            openWithRedirects(changelogUrl, currentVersion, "text/plain").use { stream, _ ->
+                extractChangelogNotes(stream.readAllBytes().toString(Charsets.UTF_8), tagName)
+            }
+        }.getOrDefault("")
+
+        return GitHubRelease(
+            tagName = tagName,
+            name = tagName,
+            body = notes,
+            htmlUrl = "$RELEASES_PAGE/tag/$tagName",
+            publishedAt = "",
+            draft = false,
+            prerelease = tagName.contains('-'),
+            assets = assets
+        )
+    }
+
+    internal fun parseExpandedAssetsHtml(html: String, tagName: String): List<GitHubAsset> {
+        if (html.isBlank()) return emptyList()
+        val prefix = "/$OWNER/$REPO/releases/download/$tagName/"
+        val regex = Regex("""href="${Regex.escape(prefix)}([^"?#]+)"""")
+        return regex.findAll(html)
+            .map { it.groupValues[1] }
+            .distinct()
+            .map { encodedName ->
+                val decoded = java.net.URLDecoder.decode(encodedName, Charsets.UTF_8)
+                GitHubAsset(
+                    name = decoded,
+                    browserDownloadUrl = "https://github.com$prefix$encodedName"
+                )
+            }
+            .toList()
+    }
+
+    internal fun extractChangelogNotes(markdown: String, tagName: String): String {
+        if (markdown.isBlank()) return ""
+        val ver = tagName.trim().removePrefix("v").removePrefix("V")
+        val pattern = Regex("""^##\s+\[?v?${Regex.escape(ver)}\]?(?:\s|$)""")
+        val notes = mutableListOf<String>()
+        var capture = false
+        for (line in markdown.lineSequence()) {
+            if (line.startsWith("## ")) {
+                if (capture) break
+                if (pattern.containsMatchIn(line)) {
+                    capture = true
+                    continue
+                }
+            } else if (capture) {
+                notes.add(line)
             }
         }
-        val listJson = fetchJsonOrNull("$API_BASE/releases?per_page=10", currentVersion) ?: return null
-        val releases = gson.fromJson(listJson, Array<GitHubRelease>::class.java)?.toList().orEmpty()
-        return releases.firstOrNull { !it.draft && (includePrerelease || !it.prerelease) }
+        while (notes.isNotEmpty() && notes.last().trim() in setOf("", "---")) notes.removeAt(notes.lastIndex)
+        while (notes.isNotEmpty() && notes.first().isBlank()) notes.removeAt(0)
+        return notes.joinToString("\n")
     }
 
     private fun resolveSha256(

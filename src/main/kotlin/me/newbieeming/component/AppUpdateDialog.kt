@@ -148,8 +148,9 @@ internal fun AppUpdateDialog(
 
                 val asset = info.asset
                 if (asset != null) {
+                    val sizeText = if (asset.size > 0L) formatBytes(asset.size) else "GitHub Release"
                     Text(
-                        uiString("settings.update.dialog.asset", asset.name, formatBytes(asset.size)),
+                        uiString("settings.update.dialog.asset", asset.name, sizeText),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
