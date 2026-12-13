@@ -264,36 +264,7 @@ class CustomerViewModel : BaseViewModel<CustomerUiState>() {
                     ButtonData(
                         btnText = text("customer.default.systemSettings.bluetooth"),
                         cmd = "adb shell am start -a android.settings.BLUETOOTH_SETTINGS"
-                    ),
-                    ButtonData(
-                        btnText = text("customer.default.systemSettings.notification"),
-                        cmd = "adb shell am start -a android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"
-                    ),
-                    ButtonData(
-                        btnText = text("customer.default.systemSettings.accessibility"),
-                        cmd = "adb shell am start -a android.settings.ACCESSIBILITY_SETTINGS"
                     )
-                )
-            ),
-            ButtonGroupData(
-                title = text("customer.default.displaySettings.title"),
-                list = listOf(
-                    ButtonData(
-                        btnText = text("customer.default.displaySettings.pointerOn"),
-                        cmd = "adb shell settings put system pointer_location 1"
-                    ),
-                    ButtonData(
-                        btnText = text("customer.default.displaySettings.pointerOff"),
-                        cmd = "adb shell settings put system pointer_location 0"
-                    ),
-                    ButtonData(
-                        btnText = text("customer.default.displaySettings.touchOn"),
-                        cmd = "adb shell settings put system show_touches 1"
-                    ),
-                    ButtonData(
-                        btnText = text("customer.default.displaySettings.touchOff"),
-                        cmd = "adb shell settings put system show_touches 0"
-                    ),
                 )
             ),
             ShellSendData(

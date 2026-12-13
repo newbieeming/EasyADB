@@ -99,6 +99,36 @@ class HomeViewModel : BaseViewModel<HomeUiState>() {
                     titleKey = "home.hideStatusbar",
                     icon = Icons.Default.KeyboardDoubleArrowUp,
                     action = HomeAction.HIDE_STATUSBAR
+                ),
+                HomeActionItem(
+                    titleKey = "home.notificationAccess",
+                    icon = Icons.Outlined.Notifications,
+                    action = HomeAction.NOTIFICATION_ACCESS
+                ),
+                HomeActionItem(
+                    titleKey = "home.accessibilitySettings",
+                    icon = Icons.Outlined.AccessibilityNew,
+                    action = HomeAction.ACCESSIBILITY_SETTINGS
+                ),
+                HomeActionItem(
+                    titleKey = "home.pointerOn",
+                    icon = Icons.Outlined.MyLocation,
+                    action = HomeAction.POINTER_LOCATION_ON
+                ),
+                HomeActionItem(
+                    titleKey = "home.pointerOff",
+                    icon = Icons.Outlined.LocationDisabled,
+                    action = HomeAction.POINTER_LOCATION_OFF
+                ),
+                HomeActionItem(
+                    titleKey = "home.touchOn",
+                    icon = Icons.Outlined.TouchApp,
+                    action = HomeAction.SHOW_TOUCHES_ON
+                ),
+                HomeActionItem(
+                    titleKey = "home.touchOff",
+                    icon = Icons.Outlined.DoNotTouch,
+                    action = HomeAction.SHOW_TOUCHES_OFF
                 )
             )
         )
@@ -197,6 +227,18 @@ class HomeViewModel : BaseViewModel<HomeUiState>() {
             HomeAction.CLEAR_LOGCAT -> DeviceOperate.logcatC(target)
             HomeAction.SHOW_STATUSBAR -> DeviceOperate.controlStatusbar(true, target)
             HomeAction.HIDE_STATUSBAR -> DeviceOperate.controlStatusbar(false, target)
+            HomeAction.NOTIFICATION_ACCESS ->
+                DeviceOperate.shell("am start -a android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS", target)
+            HomeAction.ACCESSIBILITY_SETTINGS ->
+                DeviceOperate.shell("am start -a android.settings.ACCESSIBILITY_SETTINGS", target)
+            HomeAction.POINTER_LOCATION_ON ->
+                DeviceOperate.shell("settings put system pointer_location 1", target)
+            HomeAction.POINTER_LOCATION_OFF ->
+                DeviceOperate.shell("settings put system pointer_location 0", target)
+            HomeAction.SHOW_TOUCHES_ON ->
+                DeviceOperate.shell("settings put system show_touches 1", target)
+            HomeAction.SHOW_TOUCHES_OFF ->
+                DeviceOperate.shell("settings put system show_touches 0", target)
         }
     }
 

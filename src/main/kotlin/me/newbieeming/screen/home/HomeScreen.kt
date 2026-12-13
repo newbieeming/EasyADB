@@ -1,26 +1,28 @@
 package me.newbieeming.screen.home
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.Assignment
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.android.ddmlib.IDevice
@@ -47,17 +49,17 @@ fun HomeScreen(onOpenFiles: () -> Unit, onOpenTasks: () -> Unit, viewModel: Home
         val wide = maxWidth >= 780.dp
         Column(
             Modifier.widthIn(max = 1240.dp).fillMaxWidth().verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(horizontal = 24.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (wide) {
                 Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.SpaceBetween) {
                         DeviceOverview(state)
                         StorageSummary(state.storage, onOpenFiles, onOpenTasks)
                         DeviceActions(state, viewModel::onEvent, Modifier.fillMaxWidth())
                     }
-                    DeviceControls(state, viewModel::onEvent, Modifier.width(306.dp).fillMaxHeight(), stretch = true)
+                    DeviceControls(state, viewModel::onEvent, Modifier.width(332.dp).fillMaxHeight())
                 }
             } else {
                 DeviceOverview(state)
@@ -122,8 +124,8 @@ private fun DeviceOverview(state: HomeUiState) {
     val info = state.details
     val unknown = uiString("device.unknown")
     val serial = state.device?.serialNumber.orEmpty()
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             val name = info?.name?.removeSuffix("-$serial").orEmpty()
             Text(name.ifBlank { serial }, style = MaterialTheme.typography.headlineSmall)
             if (name.isNotBlank() && name != serial) {
@@ -135,7 +137,7 @@ private fun DeviceOverview(state: HomeUiState) {
         FlowRow(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             val android = listOfNotNull(info?.androidVersion, info?.apiLevel?.let { uiString("device.apiValue", it) }).joinToString(" · ")
             DeviceMetric("Android", android.ifBlank { "—" })
@@ -189,18 +191,18 @@ private fun DeviceActions(state: HomeUiState, onEvent: (HomeUiEvent) -> Unit, mo
         }
     }
 
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(uiString("home.quickActions"), style = MaterialTheme.typography.titleLarge)
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(uiString("home.quickActions"), style = MaterialTheme.typography.titleMedium)
         FlowRow(
             Modifier.fillMaxWidth(), maxItemsInEachRow = 2,
-            horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             for (action in shortcutActions.mapNotNull { key -> state.actionList.firstOrNull { it.action == key } }) {
                 Column(Modifier.weight(1f).widthIn(min = 208.dp)) {
                     ListItem(
                         onClick = { execute(action) },
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 38.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                         leadingContent = { Icon(action.icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
                         trailingContent = { Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, modifier = Modifier.size(18.dp)) }
                     ) { Text(uiString(action.titleKey)) }
@@ -232,40 +234,50 @@ private fun DeviceActions(state: HomeUiState, onEvent: (HomeUiEvent) -> Unit, mo
 
 private val shortcutActions = listOf(
     HomeAction.SCREENSHOT, HomeAction.CURRENT_ACTIVITY, HomeAction.NATIVE_SETTINGS,
-    HomeAction.WIFI_ADB, HomeAction.REBOOT, HomeAction.CLEAR_LOGCAT
+    HomeAction.WIFI_ADB, HomeAction.REBOOT, HomeAction.CLEAR_LOGCAT,
+    HomeAction.NOTIFICATION_ACCESS, HomeAction.ACCESSIBILITY_SETTINGS
 )
 
 private val statusBarActions = setOf(HomeAction.SHOW_STATUSBAR, HomeAction.HIDE_STATUSBAR)
 
+private val displayActions = setOf(
+    HomeAction.POINTER_LOCATION_ON, HomeAction.POINTER_LOCATION_OFF,
+    HomeAction.SHOW_TOUCHES_ON, HomeAction.SHOW_TOUCHES_OFF
+)
+
 @Composable
 private fun DeviceControls(
-    state: HomeUiState, onEvent: (HomeUiEvent) -> Unit, modifier: Modifier, stretch: Boolean = false
+    state: HomeUiState, onEvent: (HomeUiEvent) -> Unit, modifier: Modifier
 ) {
     val press: (Int) -> Unit = { key ->
         if (DeviceManager.device.value === state.device) onEvent(HomeUiEvent.DeviceControl.InputKey(key))
     }
     Surface(modifier, shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerLow) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(
+            Modifier.fillMaxHeight().padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
             Text(uiString("home.deviceControls"), style = MaterialTheme.typography.titleMedium)
-            val padModifier = if (stretch) Modifier.weight(1f) else Modifier
-            Box(padModifier.fillMaxWidth(), contentAlignment = Alignment.Center) { DirectionPad(press) }
-            HorizontalDivider()
-            ControlButtons(state.keyEventList.take(4), press)
-            HorizontalDivider()
-            ControlButtons(state.keyEventList.drop(4), press)
-            HorizontalDivider()
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (item in state.actionList.filter { it.action in statusBarActions }) {
-                    TextButton(
-                        onClick = {
-                            if (DeviceManager.device.value === state.device) onEvent(HomeUiEvent.Action.ExecuteAction(item.action))
-                        },
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)
-                    ) {
-                        ActionLabel(item.icon, uiString(item.titleKey))
+            Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), contentAlignment = Alignment.Center) { DirectionPad(press) }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                HorizontalDivider()
+                ControlButtons(state.keyEventList.take(4), press)
+                HorizontalDivider()
+                ControlButtons(state.keyEventList.drop(4), press)
+                HorizontalDivider()
+                ActionButtonGrid(
+                    items = state.actionList.filter { it.action in statusBarActions },
+                    onClick = { item ->
+                        if (DeviceManager.device.value === state.device) onEvent(HomeUiEvent.Action.ExecuteAction(item.action))
                     }
-                }
+                )
+                HorizontalDivider()
+                ActionButtonGrid(
+                    items = state.actionList.filter { it.action in displayActions },
+                    onClick = { item ->
+                        if (DeviceManager.device.value === state.device) onEvent(HomeUiEvent.Action.ExecuteAction(item.action))
+                    }
+                )
             }
         }
     }
@@ -273,18 +285,53 @@ private fun DeviceControls(
 
 @Composable
 private fun DirectionPad(press: (Int) -> Unit) {
+    val colors = MaterialTheme.colorScheme
     Surface(
-        shape = RoundedCornerShape(40.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHighest
+        shape = CircleShape,
+        color = colors.surfaceContainerHighest,
+        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.5f)),
+        tonalElevation = 1.dp
     ) {
-        Box(Modifier.size(width = 164.dp, height = 148.dp).padding(horizontal = 4.dp)) {
-            DirectionButton(Icons.Default.KeyboardArrowUp, "home.direction.up", Modifier.align(Alignment.TopCenter)) { press(19) }
-            DirectionButton(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "home.direction.left", Modifier.align(Alignment.CenterStart)) { press(21) }
-            FilledTonalIconButton(onClick = { press(23) }, modifier = Modifier.align(Alignment.Center).size(50.dp)) {
-                Icon(Icons.Default.Check, uiString("button.confirm"))
+        Box(Modifier.size(172.dp).padding(6.dp)) {
+            DirectionButton(Icons.Rounded.KeyboardArrowUp, "home.direction.up", Modifier.align(Alignment.TopCenter)) { press(19) }
+            DirectionButton(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, "home.direction.left", Modifier.align(Alignment.CenterStart)) { press(21) }
+            FilledIconButton(
+                onClick = { press(23) },
+                modifier = Modifier.align(Alignment.Center).size(56.dp),
+                shape = CircleShape,
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = colors.primary,
+                    contentColor = colors.onPrimary
+                )
+            ) {
+                Text(
+                    text = "OK",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold
+                )
             }
-            DirectionButton(Icons.AutoMirrored.Filled.KeyboardArrowRight, "home.direction.right", Modifier.align(Alignment.CenterEnd)) { press(22) }
-            DirectionButton(Icons.Default.KeyboardArrowDown, "home.direction.down", Modifier.align(Alignment.BottomCenter)) { press(20) }
+            DirectionButton(Icons.AutoMirrored.Rounded.KeyboardArrowRight, "home.direction.right", Modifier.align(Alignment.CenterEnd)) { press(22) }
+            DirectionButton(Icons.Rounded.KeyboardArrowDown, "home.direction.down", Modifier.align(Alignment.BottomCenter)) { press(20) }
+        }
+    }
+}
+
+@Composable
+private fun ActionButtonGrid(items: List<HomeActionItem>, onClick: (HomeActionItem) -> Unit) {
+    FlowRow(
+        Modifier.fillMaxWidth(), maxItemsInEachRow = 2,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        for (item in items) {
+            TextButton(
+                onClick = { onClick(item) },
+                modifier = Modifier.weight(1f).widthIn(min = 126.dp).height(34.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    ActionLabel(item.icon, uiString(item.titleKey))
+                }
+            }
         }
     }
 }
@@ -296,8 +343,14 @@ private fun ControlButtons(keys: List<Triple<String, ImageVector, Int>>, press: 
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         for ((label, icon, key) in keys) {
-            TextButton(onClick = { press(key) }, modifier = Modifier.weight(1f).widthIn(min = 126.dp)) {
-                ActionLabel(icon, label)
+            TextButton(
+                onClick = { press(key) },
+                modifier = Modifier.weight(1f).widthIn(min = 126.dp).height(34.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    ActionLabel(icon, label)
+                }
             }
         }
     }
@@ -305,12 +358,14 @@ private fun ControlButtons(keys: List<Triple<String, ImageVector, Int>>, press: 
 
 @Composable
 private fun DirectionButton(icon: ImageVector, label: String, modifier: Modifier, onClick: () -> Unit) {
-    IconButton(onClick = onClick, modifier = modifier.size(48.dp)) { Icon(icon, uiString(label)) }
+    IconButton(onClick = onClick, modifier = modifier.size(46.dp)) {
+        Icon(icon, uiString(label), modifier = Modifier.size(24.dp))
+    }
 }
 
 @Composable
 private fun RowScope.ActionLabel(icon: ImageVector, label: String) {
     Icon(icon, null, modifier = Modifier.size(18.dp))
-    Spacer(Modifier.width(8.dp))
-    Text(label)
+    Spacer(Modifier.width(6.dp))
+    Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
