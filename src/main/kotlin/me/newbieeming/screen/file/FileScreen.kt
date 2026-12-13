@@ -339,36 +339,43 @@ private fun FileInspector(
             TextButton(onClick = onCopy) { Text(uiString("file.copyPath")) }
         }
         HorizontalDivider()
-        Column(
-            Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            DetailField(uiString("file.path"), entry.absolutePath)
-            DetailField(uiString("file.type"), uiString(fileKindKey(entry.type)))
-            if (!entry.isDirectory) {
-                val size = metadata?.size ?: entry.size.toLongOrNull()
-                DetailField(uiString("file.column.size"), size?.let { "${fileSize(it)} · ${uiString("file.bytes", it)}" }.orEmpty())
-            }
-            if (!entry.isDirectory && entry.name.endsWith(".apk", ignoreCase = true)) {
-                key(entry.absolutePath) { ApkDetails(entry, device) }
-            }
-            HorizontalDivider()
-            Text(uiString("file.metadata"), style = MaterialTheme.typography.titleSmall)
-            val mode = listOfNotNull(entry.permissions, metadata?.mode).joinToString(" · ")
-            DetailField(uiString("file.permissions"), mode)
-            DetailField(uiString("file.column.modified"), metadata?.modifiedAt ?: "${entry.date} ${entry.time}".trim())
-            if (metadata != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DetailField(uiString("file.owner"), metadata.owner, Modifier.weight(1f))
-                    DetailField(uiString("file.group"), metadata.group, Modifier.weight(1f))
+        val scrollState = rememberScrollState()
+        Box(Modifier.weight(1f, fill = false).fillMaxWidth()) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(scrollState).padding(top = 8.dp, bottom = 8.dp, end = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                DetailField(uiString("file.path"), entry.absolutePath)
+                DetailField(uiString("file.type"), uiString(fileKindKey(entry.type)))
+                if (!entry.isDirectory) {
+                    val size = metadata?.size ?: entry.size.toLongOrNull()
+                    DetailField(uiString("file.column.size"), size?.let { "${fileSize(it)} · ${uiString("file.bytes", it)}" }.orEmpty())
                 }
-                DetailField(uiString("file.accessedAt"), metadata.accessedAt)
-                DetailField(uiString("file.changedAt"), metadata.changedAt)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    DetailField(uiString("file.inode"), metadata.inode, Modifier.weight(1f))
-                    DetailField(uiString("file.links"), metadata.links, Modifier.weight(1f))
+                if (!entry.isDirectory && entry.name.endsWith(".apk", ignoreCase = true)) {
+                    key(entry.absolutePath) { ApkDetails(entry, device) }
+                }
+                HorizontalDivider()
+                Text(uiString("file.metadata"), style = MaterialTheme.typography.titleSmall)
+                val mode = listOfNotNull(entry.permissions, metadata?.mode).joinToString(" · ")
+                DetailField(uiString("file.permissions"), mode)
+                DetailField(uiString("file.column.modified"), metadata?.modifiedAt ?: "${entry.date} ${entry.time}".trim())
+                if (metadata != null) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DetailField(uiString("file.owner"), metadata.owner, Modifier.weight(1f))
+                        DetailField(uiString("file.group"), metadata.group, Modifier.weight(1f))
+                    }
+                    DetailField(uiString("file.accessedAt"), metadata.accessedAt)
+                    DetailField(uiString("file.changedAt"), metadata.changedAt)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        DetailField(uiString("file.inode"), metadata.inode, Modifier.weight(1f))
+                        DetailField(uiString("file.links"), metadata.links, Modifier.weight(1f))
+                    }
                 }
             }
+            VerticalScrollbar(
+                adapter = rememberScrollbarAdapter(scrollState),
+                modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 8.dp)
+            )
         }
     }
 }
