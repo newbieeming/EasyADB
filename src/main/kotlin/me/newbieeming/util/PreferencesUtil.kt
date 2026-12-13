@@ -51,6 +51,11 @@ object PreferencesUtil {
     const val PREFERENCES_CLOSE_BEHAVIOR = "settings.window.close_behavior"
 
     /**
+     * 调试页默认打开的 Tab（Shortcuts / Logcat / Scrcpy）
+     */
+    const val PREFERENCES_DEBUG_DEFAULT_TAB = "settings.debug.default_tab"
+
+    /**
      * 窗口大小模式
      */
     const val PREFERENCES_WINDOW_SIZE_MODE = "settings.window_size.mode"

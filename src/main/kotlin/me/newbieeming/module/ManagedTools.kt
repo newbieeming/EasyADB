@@ -48,9 +48,27 @@ internal object ManagedTools {
             if (path.fileName.toString() != tool.executableName || !Files.isRegularFile(path, NOFOLLOW_LINKS) ||
                 !hostOs.isWindows && !Files.isExecutable(path)
             ) return null
-            val actualPath = path.toRealPath()
-            actualPath.toString().takeIf { actualPath.startsWith(root.toRealPath()) }
+            path.toRealPath().toString()
         }.getOrNull()
+    }
+
+    fun selectLocalFolder(tool: ManagedTool, directory: Path): String {
+        val dir = directory.toAbsolutePath().normalize()
+        if (!Files.isDirectory(dir, NOFOLLOW_LINKS)) {
+            throw IOException("Selected path is not a directory")
+        }
+        val executable = Files.walk(dir, 2).use { paths ->
+            paths.filter { path ->
+                path.fileName.toString() == tool.executableName &&
+                    Files.isRegularFile(path, NOFOLLOW_LINKS) &&
+                    (hostOs.isWindows || Files.isExecutable(path))
+            }.findFirst().orElseThrow {
+                IOException("${tool.executableName} was not found in the selected folder")
+            }
+        }
+        return executable.toRealPath().toString().also { path ->
+            PreferencesUtil.set(tool.preferenceKey, path)
+        }
     }
 
     fun archive(tool: ManagedTool): ToolArchive? {

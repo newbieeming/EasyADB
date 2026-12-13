@@ -19,6 +19,7 @@ internal sealed class SettingsUiEvent {
     }
 
     data class DownloadTool(val tool: ManagedTool) : SettingsUiEvent()
+    data class SelectToolFolder(val tool: ManagedTool) : SettingsUiEvent()
     data object CancelToolDownload : SettingsUiEvent()
 
     // 截图设置相关事件
@@ -40,6 +41,11 @@ internal sealed class SettingsUiEvent {
     // 窗口设置相关事件
     sealed class WindowSettings : SettingsUiEvent() {
         data class UpdateCloseBehavior(val behavior: Config.CloseBehavior) : WindowSettings()
+    }
+
+    // 调试默认 Tab 设置
+    sealed class DebugSettings : SettingsUiEvent() {
+        data class UpdateDefaultTab(val tab: Config.DebugDefaultTab) : DebugSettings()
     }
 
     // 数据管理相关事件

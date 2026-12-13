@@ -117,4 +117,25 @@ class ToolArchiveTest {
             root.toFile().deleteRecursively()
         }
     }
+
+    @Test
+    fun selectsLocalFolderContainingScrcpyExecutable() {
+        val root = createTempDirectory("easyadb-tool-local-")
+        try {
+            val emptyDir = Files.createDirectory(root.resolve("empty"))
+            assertFailsWith<IOException> {
+                ManagedTools.selectLocalFolder(ManagedTool.Scrcpy, emptyDir)
+            }
+
+            val scrcpyDir = Files.createDirectory(root.resolve("scrcpy-local"))
+            val executable = Files.writeString(scrcpyDir.resolve(ManagedTool.Scrcpy.executableName), "scrcpy-bin")
+            executable.toFile().setExecutable(true)
+
+            val selected = ManagedTools.selectLocalFolder(ManagedTool.Scrcpy, scrcpyDir)
+            assertEquals(executable.toRealPath().toString(), selected)
+            assertEquals(selected, ManagedTools.installedPath(ManagedTool.Scrcpy))
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
 }

@@ -17,9 +17,8 @@ import kotlinx.coroutines.launch
 import me.newbieeming.ddmlib.ClipboardUtil
 import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.ddmlib.DeviceOperate
-import me.newbieeming.screenshotSaveAbsolutePath
-import me.newbieeming.screenshotSaveEnabled
 import me.newbieeming.base.BaseViewModel
+import me.newbieeming.util.ScreenshotHelper
 import me.newbieeming.ddmlib.DeviceOperate.findCurrentActivity
 import me.newbieeming.ddmlib.Log
 import me.newbieeming.ddmlib.androidVersion
@@ -31,12 +30,6 @@ import me.newbieeming.ddmlib.ipAddress
 import me.newbieeming.ddmlib.memorySize
 import me.newbieeming.ddmlib.socModel
 import me.newbieeming.ddmlib.wmSize
-import java.awt.Image
-import java.awt.image.BufferedImage
-import java.io.File
-import java.time.LocalDateTime
-import java.time.format.DateTimeFormatter
-import javax.imageio.ImageIO
 import kotlin.math.ceil
 
 class HomeViewModel : BaseViewModel<HomeUiState>() {
@@ -251,43 +244,6 @@ class HomeViewModel : BaseViewModel<HomeUiState>() {
     }
 
     private fun handleScreenShot(target: IDevice) {
-        DeviceOperate.screenshot(target)?.let { image ->
-            ClipboardUtil.setClipboardImage(image)
-            if (screenshotSaveEnabled) {
-                saveScreenshot(image)
-            }
-        }
-    }
-
-    private fun saveScreenshot(image: Image) {
-        runCatching {
-            val directory = File(screenshotSaveAbsolutePath)
-            if (!directory.exists()) {
-                directory.mkdirs()
-            }
-            if (!directory.exists()) {
-                Log.e(TAG, "Screenshot save path not available: ${directory.absolutePath}")
-                return
-            }
-            val bufferedImage = toBufferedImage(image)
-            val timestamp = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss"))
-            val file = File(directory, "screenshot_$timestamp.png")
-            ImageIO.write(bufferedImage, "png", file)
-        }.onFailure { error ->
-            Log.e(TAG, "Save screenshot failed", error)
-        }
-    }
-
-    private fun toBufferedImage(image: Image): BufferedImage {
-        if (image is BufferedImage) {
-            return image
-        }
-        val width = image.getWidth(null).coerceAtLeast(1)
-        val height = image.getHeight(null).coerceAtLeast(1)
-        val bufferedImage = BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB)
-        val graphics = bufferedImage.createGraphics()
-        graphics.drawImage(image, 0, 0, null)
-        graphics.dispose()
-        return bufferedImage
+        ScreenshotHelper.capture(target)
     }
 }

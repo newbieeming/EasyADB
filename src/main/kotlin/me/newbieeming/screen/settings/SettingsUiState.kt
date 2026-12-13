@@ -16,6 +16,7 @@ internal data class SettingsUiState(
     val titleBarAlpha: Float,
     val loadingMinDurationMs: Int,
     val closeBehavior: Config.CloseBehavior,
+    val debugDefaultTab: Config.DebugDefaultTab = Config.DebugDefaultTab.Shortcuts,
     val switchingAdb: Boolean = false,
     val adbError: String? = null,
     val adbVersion: String? = null,

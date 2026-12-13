@@ -48,11 +48,12 @@ fun CustomerScreen() {
         }
     }
 
-    Column(Modifier.fillMaxSize()) {
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.End
-        ) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(Modifier.widthIn(max = 1160.dp).fillMaxSize()) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.End
+            ) {
             Box {
                 OutlinedButton(onClick = { configurationOpen = true }) {
                     Icon(Icons.Outlined.Settings, null, modifier = Modifier.size(18.dp))
@@ -112,6 +113,7 @@ fun CustomerScreen() {
                 }
             }
         }
+    }
     }
 }
 

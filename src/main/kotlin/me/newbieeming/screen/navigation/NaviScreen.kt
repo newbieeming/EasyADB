@@ -45,10 +45,11 @@ import me.newbieeming.component.uiString
 import me.newbieeming.ddmlib.AdbServerConnection
 import me.newbieeming.ddmlib.ApkInstallOptions
 import me.newbieeming.ddmlib.DeviceConnection
+import me.newbieeming.module.ScrcpySessionManager
 import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.model.DialogState
 import me.newbieeming.screen.app.AppScreen
-import me.newbieeming.screen.customer.CustomerScreen
+import me.newbieeming.screen.debug.DebugScreen
 import me.newbieeming.screen.file.FilePathRequest
 import me.newbieeming.screen.file.FileKeyboard
 import me.newbieeming.screen.file.FileScreen
@@ -183,7 +184,8 @@ fun NaviScreen(viewModel: NaviViewModule = viewModel()) {
                                     }
                                 },
                                 onOpenFiles = { viewModel.onEvent(NaviUiEvent.Navigation.SelectDestination(FileRoute)) },
-                                onOpenTasks = { tasksOpen = true }
+                                onOpenTasks = { tasksOpen = true },
+                                onOpenSettings = { viewModel.onEvent(NaviUiEvent.Navigation.SelectDestination(SettingsRoute)) }
                             )
                             if (showTaskPane && tasksOpen) {
                                 VerticalDivider()
@@ -360,8 +362,11 @@ private fun DeviceSelector(
 ) {
     val device = state.device
     val active = state.devices.firstOrNull { it.device === device }
+    val mirroringSerials by ScrcpySessionManager.mirroringSerials.collectAsState()
     val description = active?.name?.ifBlank { active.serial } ?: device?.serialNumber ?: uiString("device.select")
+    val isMirroring = device != null && device.serialNumber in mirroringSerials
     val status = when {
+        device != null && isMirroring -> "${uiString("device.connected")} · ${uiString("device.mirroring")}"
         device != null -> uiString("device.connected")
         state.devices.any { it.detached } -> uiString("device.detached")
         state.devices.any { it.state == IDevice.DeviceState.UNAUTHORIZED } -> uiString("device.unauthorized")
@@ -394,12 +399,17 @@ private fun DeviceSelector(
             }
             for (entry in state.devices) {
                 val online = entry.state == IDevice.DeviceState.ONLINE
-                val secondary = when {
+                val baseSecondary = when {
                     entry.disconnecting -> uiString("device.disconnecting")
                     entry.detached && online -> uiString("device.detachedSelect")
                     online -> uiString("device.connected")
                     entry.state == IDevice.DeviceState.UNAUTHORIZED -> uiString("device.unauthorized")
                     else -> uiString("device.offline")
+                }
+                val secondary = if (entry.serial in mirroringSerials && online) {
+                    "$baseSecondary · ${uiString("device.mirroring")}"
+                } else {
+                    baseSecondary
                 }
                 DropdownMenuItem(
                     text = {
@@ -449,7 +459,8 @@ private fun NavigationContent(
     onFilePathHandled: (FilePathRequest) -> Unit,
     onOpenFileLocation: (IDevice, String) -> Unit,
     onOpenFiles: () -> Unit,
-    onOpenTasks: () -> Unit
+    onOpenTasks: () -> Unit,
+    onOpenSettings: () -> Unit
 ) {
     val backStack = remember { mutableStateListOf(route) }
     LaunchedEffect(route) {
@@ -466,7 +477,7 @@ private fun NavigationContent(
                     HomeRoute -> HomeScreen(onOpenFiles = onOpenFiles, onOpenTasks = onOpenTasks)
                     AppRoute -> AppScreen(onOpenFileLocation)
                     FileRoute -> FileScreen(filePathRequest, onFilePathHandled, fileKeyboard, onApkDrop)
-                    CustomerRoute -> CustomerScreen()
+                    CustomerRoute -> DebugScreen(onOpenSettings = onOpenSettings)
                     SettingsRoute -> SettingsScreen()
                 }
             }

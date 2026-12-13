@@ -11,6 +11,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.*
@@ -218,6 +219,7 @@ private fun AdbSettings(state: SettingsUiState, onEvent: (SettingsUiEvent) -> Un
                                 }
                             },
                             onCancel = { onEvent(SettingsUiEvent.CancelToolDownload) },
+                            onSelectFolder = { onEvent(SettingsUiEvent.SelectToolFolder(tool)) },
                             onHelp = {
                                 openLink(
                                     if (tool == ManagedTool.Scrcpy) "https://github.com/Genymobile/scrcpy" else
@@ -278,6 +280,7 @@ private fun ToolInstallRow(
     state: SettingsUiState,
     onDownload: () -> Unit,
     onCancel: () -> Unit,
+    onSelectFolder: () -> Unit,
     onHelp: () -> Unit
 ) {
     val progress = state.toolDownload?.takeIf { it.first == tool }?.second
@@ -304,20 +307,46 @@ private fun ToolInstallRow(
                 )
             },
             trailingContent = {
+                val busy = state.toolDownload != null || state.switchingAdb
                 when {
                     progress != null -> TextButton(onClick = onCancel) { Text(uiString("button.cancel")) }
-                    installed != null -> Text(
-                        uiString("settings.tools.installed"),
-                        style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    available -> FilledTonalButton(
-                        onClick = onDownload, enabled = state.toolDownload == null && !state.switchingAdb
+                    installed != null -> Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(uiString("settings.tools.download"))
+                        if (tool == ManagedTool.Scrcpy) {
+                            TextButton(onClick = onSelectFolder, enabled = !busy) {
+                                Icon(Icons.Outlined.FolderOpen, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(uiString("settings.tools.selectFolder"))
+                            }
+                        }
+                        Text(
+                            uiString("settings.tools.installed"),
+                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
-                    else -> TextButton(onClick = onHelp) { Text(uiString("settings.tools.help")) }
+                    else -> Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (tool == ManagedTool.Scrcpy) {
+                            TextButton(onClick = onSelectFolder, enabled = !busy) {
+                                Icon(Icons.Outlined.FolderOpen, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(uiString("settings.tools.selectFolder"))
+                            }
+                        }
+                        if (available) {
+                            FilledTonalButton(onClick = onDownload, enabled = !busy) {
+                                Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(uiString("settings.tools.download"))
+                            }
+                        } else {
+                            TextButton(onClick = onHelp) { Text(uiString("settings.tools.help")) }
+                        }
+                    }
                 }
             },
             colors = ListItemDefaults.colors(containerColor = Color.Transparent)
@@ -459,6 +488,22 @@ private fun WindowSettings(state: SettingsUiState, onEvent: (SettingsUiEvent) ->
                     onClick = { onEvent(SettingsUiEvent.WindowSettings.UpdateCloseBehavior(option)) },
                     shape = SegmentedButtonDefaults.itemShape(index, closeOptions.size)
                 ) { Text(uiString(key)) }
+            }
+        }
+    }
+    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(uiString("settings.debug.defaultTab"), style = MaterialTheme.typography.labelLarge)
+        SingleChoiceSegmentedButtonRow {
+            Config.DebugDefaultTab.entries.forEachIndexed { index, tab ->
+                SegmentedButton(
+                    selected = state.debugDefaultTab == tab,
+                    onClick = { onEvent(SettingsUiEvent.DebugSettings.UpdateDefaultTab(tab)) },
+                    shape = SegmentedButtonDefaults.itemShape(index, Config.DebugDefaultTab.entries.size)
+                ) { Text(uiString(tab.titleKey), maxLines = 1) }
             }
         }
     }

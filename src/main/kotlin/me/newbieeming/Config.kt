@@ -22,6 +22,7 @@ import me.newbieeming.theme.red
 import me.newbieeming.theme.yellow
 import me.newbieeming.util.PreferencesUtil
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_CLOSE_BEHAVIOR
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_DEBUG_DEFAULT_TAB
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_THEME
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_TITLE_BAR_ALPHA
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_WINDOW_HEIGHT_DP
@@ -47,6 +48,12 @@ object Config {
         Ask,
         MinimizeToTray,
         Exit
+    }
+
+    enum class DebugDefaultTab(val titleKey: String) {
+        Shortcuts("debug.tab.shortcuts"),
+        Logcat("debug.tab.logcat"),
+        Scrcpy("debug.tab.scrcpy")
     }
 
     val locale: Locale = Locale.getDefault(Locale.Category.DISPLAY)
@@ -125,6 +132,20 @@ object Config {
     fun setCloseBehavior(behavior: CloseBehavior) {
         PreferencesUtil.set(PREFERENCES_CLOSE_BEHAVIOR, behavior.name)
         _closeBehavior.update { behavior }
+    }
+
+    private val _debugDefaultTab = MutableStateFlow(loadDebugDefaultTab())
+
+    val debugDefaultTab = _debugDefaultTab.asStateFlow()
+
+    private fun loadDebugDefaultTab(): DebugDefaultTab {
+        val name = PreferencesUtil.get(PREFERENCES_DEBUG_DEFAULT_TAB, DebugDefaultTab.Shortcuts.name)
+        return DebugDefaultTab.entries.firstOrNull { it.name == name } ?: DebugDefaultTab.Shortcuts
+    }
+
+    fun setDebugDefaultTab(tab: DebugDefaultTab) {
+        PreferencesUtil.set(PREFERENCES_DEBUG_DEFAULT_TAB, tab.name)
+        _debugDefaultTab.update { tab }
     }
 
     fun getWindowSizeMode(): WindowSizeMode {

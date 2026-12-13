@@ -7,6 +7,7 @@ import io.github.vinceglb.filekit.dialogs.FileKitType
 import io.github.vinceglb.filekit.dialogs.openDirectoryPicker
 import io.github.vinceglb.filekit.dialogs.openFilePicker
 import io.github.vinceglb.filekit.path
+import java.nio.file.Path
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -50,13 +51,15 @@ internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
             screenshotSavePath = screenshotSaveAbsolutePath,
             titleBarAlpha = PreferencesUtil.get(PREFERENCES_TITLE_BAR_ALPHA, 0.8f),
             loadingMinDurationMs = PreferencesUtil.get(PREFERENCES_LOADING_MIN_DURATION_MS, 500),
-            closeBehavior = Config.closeBehavior.value
+            closeBehavior = Config.closeBehavior.value,
+            debugDefaultTab = Config.debugDefaultTab.value
         )
     )
 
     init {
         viewModelScope.launch { Config.theme.collect { theme -> _uiState.update { it.copy(theme = theme) } } }
         viewModelScope.launch { Config.closeBehavior.collect { behavior -> _uiState.update { it.copy(closeBehavior = behavior) } } }
+        viewModelScope.launch { Config.debugDefaultTab.collect { tab -> _uiState.update { it.copy(debugDefaultTab = tab) } } }
         viewModelScope.launch {
             DeviceManager.adbExecutablePath.collect { path -> _uiState.update { it.copy(adbExecutable = path) } }
         }
@@ -70,6 +73,7 @@ internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
                 }
                 is SettingsUiEvent.AdbSettings -> changeAdb(event)
                 is SettingsUiEvent.DownloadTool -> installTool(event.tool)
+                is SettingsUiEvent.SelectToolFolder -> selectToolFolder(event.tool)
                 SettingsUiEvent.CancelToolDownload -> downloadJob?.cancel()
                 is SettingsUiEvent.ScreenshotSettings.UpdateScreenshotSaveEnabled -> {
                     PreferencesUtil.set(PREFERENCES_SCREENSHOT_SAVE_ENABLED, event.enabled)
@@ -94,6 +98,10 @@ internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
                 is SettingsUiEvent.WindowSettings.UpdateCloseBehavior -> {
                     Config.setCloseBehavior(event.behavior)
                     _uiState.update { it.copy(closeBehavior = event.behavior) }
+                }
+                is SettingsUiEvent.DebugSettings.UpdateDefaultTab -> {
+                    Config.setDebugDefaultTab(event.tab)
+                    _uiState.update { it.copy(debugDefaultTab = event.tab) }
                 }
                 SettingsUiEvent.DataManagement.ClearData -> {
                     PreferencesUtil.clear()
@@ -176,6 +184,23 @@ internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
             downloadJob = null
             val installed = ManagedTools.installedPath(tool)
             _uiState.update { it.copy(toolDownload = null, installedTools = it.installedTools + (tool to installed)) }
+        }
+    }
+
+    private suspend fun selectToolFolder(tool: ManagedTool) {
+        if (uiState.value.switchingAdb || downloadJob?.isActive == true) return
+        val directory = FileKit.openDirectoryPicker(title = getString("settings.tools.selectFolder")) ?: return
+        _uiState.update { it.copy(toolError = null) }
+        try {
+            val selectedPath = withContext(Dispatchers.IO) {
+                ManagedTools.selectLocalFolder(tool, Path.of(directory.path))
+            }
+            _uiState.update { it.copy(installedTools = it.installedTools + (tool to selectedPath)) }
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: Exception) {
+            val message = getString("settings.tools.selectFolderFailed", exception.message.orEmpty())
+            _uiState.update { it.copy(toolError = tool to message) }
         }
     }
 

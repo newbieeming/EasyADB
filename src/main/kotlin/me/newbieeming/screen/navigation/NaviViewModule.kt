@@ -1,11 +1,11 @@
 package me.newbieeming.screen.navigation
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material.icons.outlined.Toll
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.lifecycle.viewModelScope
 import com.android.ddmlib.IDevice
@@ -37,7 +37,7 @@ class NaviViewModule : BaseViewModel<NaviUiState>() {
         NaviDestination(
             route = CustomerRoute,
             name = getString("nav.actions"),
-            icon = Icons.Outlined.Toll
+            icon = Icons.Outlined.BugReport
         ),
         NaviDestination(
             route = SettingsRoute,
