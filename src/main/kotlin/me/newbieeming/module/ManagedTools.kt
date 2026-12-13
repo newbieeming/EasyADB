@@ -19,7 +19,6 @@ import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardOpenOption.CREATE_NEW
 import java.security.MessageDigest
 import java.util.HexFormat
-import java.util.UUID
 import java.util.zip.GZIPInputStream
 import javax.net.ssl.HttpsURLConnection
 
@@ -50,7 +49,7 @@ internal object ManagedTools {
                 !hostOs.isWindows && !Files.isExecutable(path)
             ) return null
             val actualPath = path.toRealPath()
-            actualPath.toString().takeIf { actualPath.startsWith(root.resolve(tool.folder).toRealPath()) }
+            actualPath.toString().takeIf { actualPath.startsWith(root.toRealPath()) }
         }.getOrNull()
     }
 
@@ -89,8 +88,8 @@ internal object ManagedTools {
     suspend fun install(tool: ManagedTool, onProgress: (ToolInstallProgress) -> Unit): String =
         runInterruptible(Dispatchers.IO) {
             val archive = archive(tool) ?: throw IOException("No archive for this system")
-            val toolRoot = Files.createDirectories(root.resolve(tool.folder)).toRealPath()
-            val staging = Files.createTempDirectory(toolRoot, ".incoming-")
+            val toolsRoot = Files.createDirectories(root).toRealPath()
+            val staging = Files.createTempDirectory(toolsRoot, ".incoming-")
             try {
                 val downloaded = staging.resolve("download")
                 download(archive, downloaded, onProgress)
@@ -106,14 +105,7 @@ internal object ManagedTools {
                     throw IOException("Unable to make ${tool.executableName} executable")
                 }
                 if (Thread.currentThread().isInterrupted) throw InterruptedException()
-                val install = toolRoot.resolve(UUID.randomUUID().toString())
-                val relativeExecutable = payload.relativize(executable)
-                try {
-                    Files.move(payload, install, ATOMIC_MOVE)
-                } catch (_: AtomicMoveNotSupportedException) {
-                    Files.move(payload, install)
-                }
-                install.resolve(relativeExecutable).toString().also { path ->
+                installExtractedTool(payload, toolsRoot, tool.folder, executable, staging).toString().also { path ->
                     PreferencesUtil.set(tool.preferenceKey, path)
                 }
             } finally {
@@ -154,6 +146,46 @@ internal object ManagedTools {
 
 private const val MAX_DOWNLOAD_BYTES = 128L * 1024 * 1024
 private const val MAX_EXTRACTED_BYTES = 512L * 1024 * 1024
+
+internal fun installExtractedTool(
+    payload: Path,
+    toolsRoot: Path,
+    fallbackFolder: String,
+    executable: Path,
+    staging: Path
+): Path {
+    val topEntries = Files.list(payload).use { it.toList() }
+    val singleTopDir = topEntries.singleOrNull()?.takeIf { Files.isDirectory(it, NOFOLLOW_LINKS) }
+    val sourceDir = singleTopDir ?: payload
+    val targetName = singleTopDir?.fileName?.toString()
+        ?.takeIf { it.isNotBlank() && it != "." && it != ".." }
+        ?: fallbackFolder
+    val install = toolsRoot.resolve(targetName)
+    val relativeExecutable = sourceDir.relativize(executable)
+
+    val backup = if (Files.exists(install, NOFOLLOW_LINKS)) {
+        staging.resolve("backup").also { movePath(install, it) }
+    } else {
+        null
+    }
+    try {
+        movePath(sourceDir, install)
+    } catch (throwable: Throwable) {
+        if (backup != null && !Files.exists(install, NOFOLLOW_LINKS)) {
+            runCatching { movePath(backup, install) }
+        }
+        throw throwable
+    }
+    return install.resolve(relativeExecutable)
+}
+
+private fun movePath(source: Path, target: Path) {
+    try {
+        Files.move(source, target, ATOMIC_MOVE)
+    } catch (_: AtomicMoveNotSupportedException) {
+        Files.move(source, target)
+    }
+}
 
 internal fun extractToolArchive(archive: Path, directory: Path, isZip: Boolean) {
     val root = directory.toAbsolutePath().normalize()

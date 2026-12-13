@@ -62,4 +62,59 @@ class ToolArchiveTest {
             root.toFile().deleteRecursively()
         }
     }
+
+    @Test
+    fun installsSingleTopDirectoryDirectlyUnderToolsRootAndReplacesExisting() {
+        val root = createTempDirectory("easyadb-tool-install-")
+        try {
+            val toolsRoot = Files.createDirectory(root.resolve("tools"))
+            val existing = Files.createDirectories(toolsRoot.resolve("scrcpy-win64-v5.0.1"))
+            Files.writeString(existing.resolve("old.txt"), "stale")
+
+            val staging = Files.createDirectory(toolsRoot.resolve(".incoming-test"))
+            val payload = Files.createDirectory(staging.resolve("contents"))
+            val extractedDir = Files.createDirectory(payload.resolve("scrcpy-win64-v5.0.1"))
+            val executable = Files.writeString(extractedDir.resolve("scrcpy.exe"), "new-scrcpy")
+
+            val installed = installExtractedTool(
+                payload = payload,
+                toolsRoot = toolsRoot,
+                fallbackFolder = "scrcpy",
+                executable = executable,
+                staging = staging
+            )
+
+            assertEquals(toolsRoot.resolve("scrcpy-win64-v5.0.1/scrcpy.exe"), installed)
+            assertEquals("new-scrcpy", Files.readString(installed))
+            assertFalse(Files.exists(toolsRoot.resolve("scrcpy-win64-v5.0.1/old.txt")))
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun fallsBackToToolFolderWhenArchiveHasNoSingleTopDirectory() {
+        val root = createTempDirectory("easyadb-tool-flat-")
+        try {
+            val toolsRoot = Files.createDirectory(root.resolve("tools"))
+            val staging = Files.createDirectory(toolsRoot.resolve(".incoming-test"))
+            val payload = Files.createDirectory(staging.resolve("contents"))
+            val executable = Files.writeString(payload.resolve("adb"), "adb-bin")
+            Files.writeString(payload.resolve("NOTICE.txt"), "notice")
+
+            val installed = installExtractedTool(
+                payload = payload,
+                toolsRoot = toolsRoot,
+                fallbackFolder = "platform-tools",
+                executable = executable,
+                staging = staging
+            )
+
+            assertEquals(toolsRoot.resolve("platform-tools/adb"), installed)
+            assertEquals("adb-bin", Files.readString(installed))
+            assertEquals("notice", Files.readString(toolsRoot.resolve("platform-tools/NOTICE.txt")))
+        } finally {
+            root.toFile().deleteRecursively()
+        }
+    }
 }
