@@ -1,67 +1,37 @@
 package me.newbieeming.module
 
 import io.github.vinceglb.filekit.FileKit
-import me.newbieeming.adb
 import me.newbieeming.appStorageAbsolutePath
-import me.newbieeming.ddmlib.AdbPathResolver
-import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.model.Environment
 import me.newbieeming.util.PreferencesUtil
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_ADB_PATH
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_CUSTOMER_ADB_PATH
+import org.jetbrains.skiko.hostOs
 import java.io.File
 
 object InitModule {
-    private val path = appStorageAbsolutePath
-
     fun init() {
-        writeBundledAdb()
-        initAdb()
+        val appDirectory = File(appStorageAbsolutePath)
+        val savedPath = PreferencesUtil.get(PREFERENCES_ADB_PATH, Environment.SYSTEM_ADB)
+        val path = migrateAdbPath(savedPath, appDirectory)
+        if (path != savedPath) PreferencesUtil.set(PREFERENCES_ADB_PATH, path)
+
+        val customPath = PreferencesUtil.get(PREFERENCES_CUSTOMER_ADB_PATH, "")
+        if (customPath.isNotEmpty() && migrateAdbPath(customPath, appDirectory) == Environment.SYSTEM_ADB) {
+            PreferencesUtil.set(PREFERENCES_CUSTOMER_ADB_PATH, "")
+        }
+
+        AdbConfiguration.initialize(path)
         FileKit.init("EasyADB")
     }
+}
 
-    private fun writeBundledAdb() {
-        val (directory, fileName) = adb
-        val target = File(path, fileName)
-        if (target.exists()) return
-        this::class.java.classLoader.getResourceAsStream("$directory/$fileName")?.use { input ->
-            target.parentFile.mkdirs()
-            target.outputStream().use { input.copyTo(it) }
-            target.setExecutable(true)
-        }
-    }
-
-    private fun initAdb() {
-        val savedAdbPath = PreferencesUtil.get(PREFERENCES_ADB_PATH, "")
-
-        val adbPath = when {
-            savedAdbPath.isNotEmpty() -> savedAdbPath
-            else -> resolveAndSaveAdbPath()
-        }
-
-        DeviceManager.initialize(adbPath)
-    }
-
-    private fun resolveAndSaveAdbPath(): String {
-        val resolveResult = AdbPathResolver.resolveAdbPath("adb")
-
-        return when (resolveResult.source) {
-            AdbPathResolver.AdbSource.PATH_ENV -> {
-                PreferencesUtil.set(PREFERENCES_ADB_PATH, Environment.System.path)
-                Environment.System.path  // 返回 "adb"，而非 resolveResult.path
-            }
-            // 从 SDK 默认路径找到：同时写 CUSTOMER_ADB_PATH，保证重启后 TextField 有内容
-            AdbPathResolver.AdbSource.SDK_DEFAULT -> {
-                Environment.Custom.path = resolveResult.path
-                PreferencesUtil.set(PREFERENCES_CUSTOMER_ADB_PATH, resolveResult.path)
-                PreferencesUtil.set(PREFERENCES_ADB_PATH, resolveResult.path)
-                resolveResult.path
-            }
-            // 未找到，使用程序自带的 ADB
-            AdbPathResolver.AdbSource.FALLBACK -> {
-                PreferencesUtil.set(PREFERENCES_ADB_PATH, Environment.Program.path)
-                Environment.Program.path
-            }
-        }
-    }
+internal fun migrateAdbPath(savedPath: String, appDirectory: File): String {
+    val path = savedPath.trim().removeSurrounding("\"")
+    val executableName = if (hostOs.isWindows) "adb.exe" else "adb"
+    val oldBundledAdb = File(appDirectory, executableName).absoluteFile.normalize()
+    return if (path.isBlank() || path.equals(Environment.SYSTEM_ADB, ignoreCase = true) ||
+        path.equals(executableName, ignoreCase = true) ||
+        File(path).absoluteFile.normalize() == oldBundledAdb
+    ) Environment.SYSTEM_ADB else path
 }

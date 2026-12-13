@@ -19,14 +19,17 @@ import me.newbieeming.ddmlib.DeviceManager
 @Composable
 fun EmptyScreen() {
     val connections by DeviceManager.connections.collectAsState()
+    val executable by DeviceManager.adbExecutablePath.collectAsState()
     val selectable = connections.any { it.state == IDevice.DeviceState.ONLINE }
     val unauthorized = connections.any { it.state == IDevice.DeviceState.UNAUTHORIZED }
     val title = when {
+        executable == null -> "settings.adb.notFound"
         selectable -> "device.select"
         unauthorized -> "device.unauthorized"
         else -> "empty.device.title"
     }
     val message = when {
+        executable == null -> "empty.adb.description"
         selectable -> "device.detachedHint"
         unauthorized -> "device.authorizeHint"
         else -> "empty.device.description"
@@ -51,7 +54,7 @@ fun EmptyScreen() {
             modifier = Modifier.widthIn(max = 420.dp), textAlign = TextAlign.Center,
             style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        if (!selectable) {
+        if (executable != null && !selectable) {
             Spacer(Modifier.height(16.dp))
             FilledTonalButton(onClick = DeviceManager::refreshDevices) {
                 Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))

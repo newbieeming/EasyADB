@@ -33,7 +33,7 @@ object DeviceManager {
     private const val SERVER_STATUS_INTERVAL_MS = 1_000L
     private val _adbPath = MutableStateFlow("adb")
     val adbPath = _adbPath.asStateFlow()
-    private val _adbExecutablePath = MutableStateFlow("adb")
+    private val _adbExecutablePath = MutableStateFlow<String?>(null)
     val adbExecutablePath = _adbExecutablePath.asStateFlow()
     private val coroutineScope =
         CoroutineScope(Dispatchers.IO + SupervisorJob() + CoroutineName(TAG))
@@ -109,24 +109,35 @@ object DeviceManager {
      * 初始化/切换 adb执行环境
      * @param path adb 路径
      */
-    fun initialize(path: String) {
+    @Synchronized
+    fun initialize(path: String, cachedSystemPath: String? = null): Boolean {
         val safePath = path.trim().removeSurrounding("\"")
-        val resolveResult = AdbPathResolver.resolveAdbPath(safePath)
-        val executablePath = resolveResult.path
-        _adbPath.update { safePath }
-        _adbExecutablePath.update { executablePath }
+        val executablePath = AdbPathResolver.resolveConfiguredAdb(safePath, cachedSystemPath)
+        _adbPath.value = safePath
+        if (executablePath != null && executablePath == _adbExecutablePath.value && AndroidDebugBridge.getBridge() != null) {
+            return true
+        }
         initializingAdb = true
         try {
             AndroidDebugBridge.terminate()
+            synchronized(selectionLock) {
+                refreshDevicesJob?.cancel()
+                selection.update(emptyList())
+                publishSelection()
+            }
+            _adbExecutablePath.value = executablePath
+            if (executablePath == null) return false
+
             AndroidDebugBridge.addDeviceChangeListener(listener)
             AndroidDebugBridge.init(false)
-            AndroidDebugBridge.createBridge(
+            val bridge = AndroidDebugBridge.createBridge(
                 executablePath,
                 true,
                 5000L,
                 TimeUnit.MILLISECONDS
             )
             refreshDevices()
+            return bridge != null
         } catch (e: IllegalArgumentException) {
             Log.e(
                 TAG,
@@ -137,6 +148,7 @@ object DeviceManager {
                 selection.update(emptyList())
                 publishSelection()
             }
+            return false
         } finally {
             initializingAdb = false
         }
@@ -175,7 +187,7 @@ object DeviceManager {
     }
 
     suspend fun disconnectDevice(iDevice: IDevice) {
-        val executable = adbExecutablePath.value
+        val executable = adbExecutablePath.value ?: return
         val connection = synchronized(selectionLock) {
             val disconnected = selection.detach(iDevice) ?: return
             publishSelection()

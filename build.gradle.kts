@@ -32,6 +32,7 @@ dependencies {
     implementation("org.jetbrains.androidx.navigation3:navigation3-ui:${properties["navigation3.version"]}") // Navigation3
 
     implementation("com.google.code.gson:gson:${properties["gson.version"]}")
+    implementation("org.apache.commons:commons-compress:1.28.0")
     implementation("org.jetbrains.kotlin:kotlin-stdlib:${properties["kotlin.version"]}")
     implementation("org.jetbrains.kotlin:kotlin-reflect:${properties["kotlin.version"]}")
 
@@ -52,6 +53,7 @@ dependencies {
 compose.desktop {
     application {
         mainClass = "MainKt"
+        jvmArgs += "-Djava.net.useSystemProxies=true"
 
         buildTypes.release{
             jvmArgs += listOf(
@@ -66,7 +68,7 @@ compose.desktop {
         }
 
         nativeDistributions {
-            modules("java.compiler", "java.instrument", "java.management", "jdk.unsupported")
+            modules("java.compiler", "java.instrument", "java.management", "jdk.crypto.ec", "jdk.unsupported")
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = appName
             packageVersion = appVersion

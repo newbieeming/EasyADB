@@ -9,33 +9,43 @@ import io.github.vinceglb.filekit.dialogs.openFilePicker
 import io.github.vinceglb.filekit.path
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import me.newbieeming.Config
 import me.newbieeming.base.BaseViewModel
 import me.newbieeming.customerAdbAbsolutePath
+import me.newbieeming.ddmlib.AdbTransfer
 import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.model.Environment
+import me.newbieeming.module.AdbConfiguration
+import me.newbieeming.module.ManagedTool
+import me.newbieeming.module.ManagedTools
+import me.newbieeming.module.ToolInstallProgress
 import me.newbieeming.screenshotSaveAbsolutePath
 import me.newbieeming.util.PreferencesUtil
-import me.newbieeming.util.PreferencesUtil.PREFERENCES_ADB_PATH
-import me.newbieeming.util.PreferencesUtil.PREFERENCES_CUSTOMER_ADB_PATH
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_KEEP_RUNNING_ON_CLOSE
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_LOADING_MIN_DURATION_MS
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_PLATFORM_TOOLS_LICENSE
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_SCREENSHOT_SAVE_ENABLED
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_SCREENSHOT_SAVE_PATH
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_TITLE_BAR_ALPHA
 import org.jetbrains.skiko.hostOs
 import kotlin.system.exitProcess
 
-class SettingsViewModel : BaseViewModel<SettingsUiState>() {
+internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
+    private var downloadJob: Job? = null
+
     override val _uiState = MutableStateFlow(
         SettingsUiState(
-            adbPath = DeviceManager.adbPath.value,
+            adbEnvironment = AdbConfiguration.environment,
             adbExecutable = DeviceManager.adbExecutablePath.value,
-            customerAdbPath = customerAdbAbsolutePath,
+            installedTools = ManagedTool.entries.associateWith(ManagedTools::installedPath),
             theme = Config.theme.value,
             screenshotSaveEnabled = PreferencesUtil.get(PREFERENCES_SCREENSHOT_SAVE_ENABLED, false),
             screenshotSavePath = screenshotSaveAbsolutePath,
@@ -47,7 +57,6 @@ class SettingsViewModel : BaseViewModel<SettingsUiState>() {
 
     init {
         viewModelScope.launch { Config.theme.collect { theme -> _uiState.update { it.copy(theme = theme) } } }
-        viewModelScope.launch { DeviceManager.adbPath.collect { path -> _uiState.update { it.copy(adbPath = path) } } }
         viewModelScope.launch {
             DeviceManager.adbExecutablePath.collect { path -> _uiState.update { it.copy(adbExecutable = path) } }
         }
@@ -60,6 +69,8 @@ class SettingsViewModel : BaseViewModel<SettingsUiState>() {
                     Config.changeTheme(event.theme)
                 }
                 is SettingsUiEvent.AdbSettings -> changeAdb(event)
+                is SettingsUiEvent.DownloadTool -> installTool(event.tool)
+                SettingsUiEvent.CancelToolDownload -> downloadJob?.cancel()
                 is SettingsUiEvent.ScreenshotSettings.UpdateScreenshotSaveEnabled -> {
                     PreferencesUtil.set(PREFERENCES_SCREENSHOT_SAVE_ENABLED, event.enabled)
                     _uiState.update { it.copy(screenshotSaveEnabled = event.enabled) }
@@ -93,19 +104,41 @@ class SettingsViewModel : BaseViewModel<SettingsUiState>() {
     }
 
     private suspend fun changeAdb(event: SettingsUiEvent.AdbSettings) {
-        if (uiState.value.switchingAdb) return
-        _uiState.update { it.copy(switchingAdb = true, adbError = null) }
+        if (uiState.value.switchingAdb || uiState.value.toolDownload != null) return
+        _uiState.update { it.copy(switchingAdb = true, adbError = null, adbVersion = null) }
         try {
             val path = when (event) {
+                SettingsUiEvent.AdbSettings.Check -> AdbConfiguration.selectedPath
                 SettingsUiEvent.AdbSettings.UpdateCustomerAdb -> pickAdb() ?: return
                 is SettingsUiEvent.AdbSettings.UpdateAdbEnv -> when (event.environment) {
                     Environment.Custom -> customerAdbAbsolutePath.ifEmpty { pickAdb() ?: return }
-                    else -> event.environment.path
+                    Environment.System -> Environment.SYSTEM_ADB
+                    Environment.Managed -> Environment.MANAGED_ADB
                 }
             }
-            if (DeviceManager.adbPath.value != path) withContext(Dispatchers.IO) {
-                PreferencesUtil.set(PREFERENCES_ADB_PATH, path)
-                DeviceManager.initialize(path)
+            val checking = event == SettingsUiEvent.AdbSettings.Check
+            val started = withContext(Dispatchers.IO) {
+                if (checking) AdbConfiguration.initialize(path, reuseSystemPath = false)
+                else AdbConfiguration.select(path)
+            }
+            val executable = DeviceManager.adbExecutablePath.value
+            val version = if (checking && executable != null) {
+                withTimeoutOrNull(5_000L) { AdbTransfer.version(executable) }?.let { output ->
+                    output.lineSequence().firstOrNull { it.startsWith("Version ") }?.removePrefix("Version ")
+                        ?: output.lineSequence().firstOrNull(String::isNotBlank)
+                }
+            } else null
+            _uiState.update {
+                it.copy(
+                    adbExecutable = executable,
+                    adbEnvironment = AdbConfiguration.environment,
+                    adbVersion = version,
+                    adbError = if (!started && (executable != null || path != Environment.SYSTEM_ADB) ||
+                        checking && executable != null && version.isNullOrBlank()
+                    ) {
+                        getString("settings.adb.checkFailed")
+                    } else null
+                )
             }
         } catch (exception: CancellationException) {
             throw exception
@@ -116,15 +149,41 @@ class SettingsViewModel : BaseViewModel<SettingsUiState>() {
         }
     }
 
+    private suspend fun installTool(tool: ManagedTool) {
+        if (uiState.value.switchingAdb || downloadJob?.isActive == true) return
+        downloadJob = currentCoroutineContext().job
+        _uiState.update { it.copy(toolDownload = tool to ToolInstallProgress.Downloading(null), toolError = null) }
+        try {
+            if (tool == ManagedTool.PlatformTools) PreferencesUtil.set(PREFERENCES_PLATFORM_TOOLS_LICENSE, true)
+            ManagedTools.install(tool) { progress ->
+                _uiState.update { it.copy(toolDownload = tool to progress) }
+            }
+            if (tool == ManagedTool.PlatformTools && DeviceManager.adbExecutablePath.value == null) {
+                val started = withContext(Dispatchers.IO) { AdbConfiguration.select(Environment.MANAGED_ADB) }
+                _uiState.update {
+                    it.copy(
+                        adbEnvironment = AdbConfiguration.environment,
+                        adbError = if (started) null else getString("settings.adb.checkFailed")
+                    )
+                }
+            }
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: Exception) {
+            val message = getString("settings.tools.installFailed", exception.message.orEmpty())
+            _uiState.update { it.copy(toolError = tool to message) }
+        } finally {
+            downloadJob = null
+            val installed = ManagedTools.installedPath(tool)
+            _uiState.update { it.copy(toolDownload = null, installedTools = it.installedTools + (tool to installed)) }
+        }
+    }
+
     private suspend fun pickAdb(): String? {
         val file = FileKit.openFilePicker(
             title = getString("settings.adb.selectExecutable"),
             type = if (hostOs.isWindows) FileKitType.File("exe") else FileKitType.File()
         ) ?: return null
-        val path = file.absolutePath()
-        Environment.Custom.path = path
-        PreferencesUtil.set(PREFERENCES_CUSTOMER_ADB_PATH, path)
-        _uiState.update { it.copy(customerAdbPath = path) }
-        return path
+        return file.absolutePath()
     }
 }

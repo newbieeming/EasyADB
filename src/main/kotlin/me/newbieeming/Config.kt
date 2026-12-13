@@ -9,7 +9,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import me.newbieeming.locale.PropertiesLocalization
-import me.newbieeming.model.Environment
 import me.newbieeming.model.Theme
 import me.newbieeming.theme.blue
 import me.newbieeming.theme.brown
@@ -61,12 +60,6 @@ object Config {
         Theme.Other("theme.pink", pink),
         Theme.Other("theme.brown", brown),
         Theme.Other("theme.gray", gray)
-    )
-
-    val envList = listOf(
-        Pair(strings.get("env.system"), Environment.System),
-        Pair(strings.get("env.program"), Environment.Program),
-        Pair(strings.get("env.custom"), Environment.Custom)
     )
 
     val defaultWindowSizeDp = DpSize(1280.dp, 720.dp)

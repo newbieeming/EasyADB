@@ -187,7 +187,10 @@ object DeviceOperate {
     }
 
     suspend fun tcpip(port: Int = 5555, target: IDevice? = device) {
-        if (target != null) AdbTransfer.tcpip(target, DeviceManager.adbExecutablePath.value, port)
+        if (target != null) {
+            val executable = checkNotNull(DeviceManager.adbExecutablePath.value) { "ADB is not configured" }
+            AdbTransfer.tcpip(target, executable, port)
+        }
     }
 
     /**

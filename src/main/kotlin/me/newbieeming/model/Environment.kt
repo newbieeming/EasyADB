@@ -1,24 +1,18 @@
 package me.newbieeming.model
 
-import me.newbieeming.customerAdbAbsolutePath
-import me.newbieeming.programAdbAbsolutePath
+enum class Environment(val labelKey: String) {
+    System("env.system"),
+    Managed("env.managed"),
+    Custom("env.custom");
 
-/**
- * adb执行环境
- */
-sealed class Environment(var path: String) {
-    /**
-     * 环境变量
-     */
-    object System : Environment("adb")
+    companion object {
+        const val SYSTEM_ADB = "adb"
+        const val MANAGED_ADB = "managed"
 
-    /**
-     * 程序自带adb环境
-     */
-    object Program : Environment(programAdbAbsolutePath)
-
-    /**
-     * 自定义路径
-     */
-    object Custom : Environment(customerAdbAbsolutePath)
+        fun fromPreference(path: String): Environment = when (path) {
+            SYSTEM_ADB -> System
+            MANAGED_ADB -> Managed
+            else -> Custom
+        }
+    }
 }

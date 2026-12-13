@@ -11,6 +11,8 @@ object PreferencesUtil {
      * 选中的adb路径
      */
     const val PREFERENCES_ADB_PATH = "settings.adb_path"
+    const val PREFERENCES_SYSTEM_ADB_EXECUTABLE = "settings.system_adb_executable"
+    const val PREFERENCES_PLATFORM_TOOLS_LICENSE = "settings.tools.platform_tools.license"
 
     /**
      * 自定义的adb路径

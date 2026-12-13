@@ -91,7 +91,7 @@ internal object AdbTasks {
         work: suspend (String, (AdbTransferProgress) -> Unit) -> String?
     ): Deferred<Unit> {
         val task = AdbTask(ids.incrementAndGet(), type, filename, device.serialNumber, target, itemCount)
-        val executable = DeviceManager.adbExecutablePath.value
+        val executable = checkNotNull(DeviceManager.adbExecutablePath.value) { "ADB is not configured" }
         val operation = scope.async(start = CoroutineStart.LAZY) {
             try {
                 val details = work(executable) { progress -> update(task.id) { it.copy(progress = progress) } }

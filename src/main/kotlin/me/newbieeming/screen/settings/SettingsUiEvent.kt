@@ -2,8 +2,9 @@ package me.newbieeming.screen.settings
 
 import me.newbieeming.model.Environment
 import me.newbieeming.model.Theme
+import me.newbieeming.module.ManagedTool
 
-sealed class SettingsUiEvent {
+internal sealed class SettingsUiEvent {
     // 主题设置相关事件
     sealed class ThemeSettings : SettingsUiEvent() {
         data class UpdateTheme(val theme: Theme) : ThemeSettings()
@@ -13,7 +14,11 @@ sealed class SettingsUiEvent {
     sealed class AdbSettings : SettingsUiEvent() {
         data class UpdateAdbEnv(val environment: Environment) : AdbSettings()
         data object UpdateCustomerAdb : AdbSettings()
+        data object Check : AdbSettings()
     }
+
+    data class DownloadTool(val tool: ManagedTool) : SettingsUiEvent()
+    data object CancelToolDownload : SettingsUiEvent()
 
     // 截图设置相关事件
     sealed class ScreenshotSettings : SettingsUiEvent() {

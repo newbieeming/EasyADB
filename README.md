@@ -78,8 +78,8 @@ EasyADB 是一款桌面应用程序，旨在简化 Android 设备的管理和调
 
 ## 系统要求
 
-- macOS / Windows
-- 已安装 ADB 工具（或使用应用内置 ADB）
+- Windows / macOS / Linux
+- EasyADB 可以使用系统已有的 ADB，也可以在「设置 → 环境」下载并安装 [Android SDK Platform-Tools](https://developer.android.com/tools/releases/platform-tools#downloads)。该页面也支持安装 [scrcpy](https://github.com/Genymobile/scrcpy/releases)，下载的工具保存在 `~/.easyAdb/tools`。
 
 ## 构建项目
 
