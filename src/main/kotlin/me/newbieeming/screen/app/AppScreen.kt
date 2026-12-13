@@ -1,9 +1,12 @@
 package me.newbieeming.screen.app
 
+import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -30,6 +33,7 @@ import me.newbieeming.LocalSnackbarHostState
 import me.newbieeming.component.DetailField
 import me.newbieeming.component.DesktopFilterChip
 import me.newbieeming.component.PaneHeader
+import me.newbieeming.component.TooltipIconButton
 import me.newbieeming.component.WorkspaceEmpty
 import me.newbieeming.component.WorkspaceSearch
 import me.newbieeming.component.uiString
@@ -141,27 +145,34 @@ private fun AppWorkspace(
                     )
                     else Spacer(listModifier)
                 } else {
-                    LazyColumn(listModifier, contentPadding = PaddingValues(vertical = 8.dp)) {
-                        if (processes) {
-                            items(running, key = { it.pid }) { entry ->
-                                AppRow(
-                                    entry.name, uiString("app.processSummary", entry.pid, entry.user), icon,
-                                    selected = entry.pid == selectedKey, onClick = { selectedKey = entry.pid },
-                                    trailing = uiString("app.processUsage", entry.cpu, entry.mem)
-                                )
-                            }
-                        } else {
-                            items(apps, key = { it.packageName }) { entry ->
-                                val label = archives[entry]?.label
-                                AppRow(
-                                    label ?: entry.packageName,
-                                    if (label == null) entry.path.takeIf { it.isNotBlank() } else entry.packageName,
-                                    icon,
-                                    selected = entry.packageName == app?.packageName,
-                                    onClick = { selectedKey = entry.packageName; detailsDismissed = false }
-                                )
+                    val listState = rememberLazyListState()
+                    Box(listModifier) {
+                        LazyColumn(Modifier.fillMaxSize().padding(end = 10.dp), listState, contentPadding = PaddingValues(vertical = 8.dp)) {
+                            if (processes) {
+                                items(running, key = { it.pid }) { entry ->
+                                    AppRow(
+                                        entry.name, uiString("app.processSummary", entry.pid, entry.user), icon,
+                                        selected = entry.pid == selectedKey, onClick = { selectedKey = entry.pid },
+                                        trailing = uiString("app.processUsage", entry.cpu, entry.mem)
+                                    )
+                                }
+                            } else {
+                                items(apps, key = { it.packageName }) { entry ->
+                                    val label = archives[entry]?.label
+                                    AppRow(
+                                        label ?: entry.packageName,
+                                        if (label == null) entry.path.takeIf { it.isNotBlank() } else entry.packageName,
+                                        icon,
+                                        selected = entry.packageName == app?.packageName,
+                                        onClick = { selectedKey = entry.packageName; detailsDismissed = false }
+                                    )
+                                }
                             }
                         }
+                        VerticalScrollbar(
+                            adapter = rememberScrollbarAdapter(listState),
+                            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 6.dp, horizontal = 3.dp)
+                        )
                     }
                 }
                 if (inlineDetails) {
@@ -230,7 +241,10 @@ private fun AppToolbar(state: AppUiState, onEvent: (AppUiEvent) -> Unit) {
         )
     }
     val refresh: @Composable () -> Unit = {
-        IconButton(onClick = { onEvent(AppUiEvent.Settings.ChangeFilter(null)) }) {
+        TooltipIconButton(
+            tooltip = uiString("file.refresh"),
+            onClick = { onEvent(AppUiEvent.Settings.ChangeFilter(null)) }
+        ) {
             Icon(Icons.Outlined.Refresh, uiString("file.refresh"))
         }
     }

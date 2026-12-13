@@ -1,5 +1,6 @@
 package me.newbieeming.screen.file
 
+import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.*
@@ -7,6 +8,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Download
@@ -243,23 +245,29 @@ private fun FileBrowser(
                         }
                     } else {
                         FileColumnLabels(wide, state.isSelectionMode)
-                        LazyColumn(state = listState, modifier = Modifier.fillMaxWidth().weight(1f)) {
-                            items(state.children, key = { it.absolutePath }) { entry ->
-                                FileContent(
-                                    file = entry,
-                                    wide = wide,
-                                    selecting = state.isSelectionMode,
-                                    selected = entry.absolutePath in state.selectedFilePaths,
-                                    inspected = showDetails && entry.absolutePath == inspectedPath,
-                                    favorite = entry.absolutePath in state.favorites,
-                                    onEvent = viewModel::onEvent,
-                                    onOperation = { viewModel.onFileOperation(it, state) },
-                                    onInspect = { inspectedPath = entry.absolutePath },
-                                    onRename = { prompt = FilePrompt.Name(state, entry) },
-                                    onDelete = { prompt = FilePrompt.Delete(state, listOf(entry)) }
-                                )
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                        Box(Modifier.fillMaxWidth().weight(1f)) {
+                            LazyColumn(state = listState, modifier = Modifier.fillMaxSize().padding(end = 10.dp)) {
+                                items(state.children, key = { it.absolutePath }) { entry ->
+                                    FileContent(
+                                        file = entry,
+                                        wide = wide,
+                                        selecting = state.isSelectionMode,
+                                        selected = entry.absolutePath in state.selectedFilePaths,
+                                        inspected = showDetails && entry.absolutePath == inspectedPath,
+                                        favorite = entry.absolutePath in state.favorites,
+                                        onEvent = viewModel::onEvent,
+                                        onOperation = { viewModel.onFileOperation(it, state) },
+                                        onInspect = { inspectedPath = entry.absolutePath },
+                                        onRename = { prompt = FilePrompt.Name(state, entry) },
+                                        onDelete = { prompt = FilePrompt.Delete(state, listOf(entry)) }
+                                    )
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                                }
                             }
+                            VerticalScrollbar(
+                                adapter = rememberScrollbarAdapter(listState),
+                                modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 6.dp, horizontal = 3.dp)
+                            )
                         }
                     }
                 }

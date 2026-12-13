@@ -45,7 +45,9 @@ import kotlinx.coroutines.launch
 import androidx.lifecycle.viewmodel.compose.viewModel
 import me.newbieeming.LocalSnackbarHostState
 import me.newbieeming.component.DesktopFilterChip
+import me.newbieeming.component.TooltipIconButton
 import me.newbieeming.component.WorkspaceEmpty
+import me.newbieeming.component.WorkspaceSearch
 import me.newbieeming.component.uiString
 import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.screen.empty.EmptyScreen
@@ -167,25 +169,14 @@ internal fun LogcatTab(viewModel: LogcatViewModel = viewModel()) {
             itemVerticalAlignment = Alignment.CenterVertically
         ) {
             Box(Modifier.weight(1f).widthIn(min = 240.dp)) {
-                OutlinedTextField(
+                WorkspaceSearch(
                     value = searchFieldValue,
                     onValueChange = { fieldValue ->
                         searchSelection = fieldValue.selection
                         viewModel.setQuery(fieldValue.text)
                     },
-                    modifier = Modifier.fillMaxWidth().onFocusChanged { searchFocused = it.isFocused },
-                    singleLine = true,
-                    shape = CircleShape,
-                    placeholder = { Text(uiString("logcat.search"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    leadingIcon = { Icon(Icons.Outlined.Search, null, modifier = Modifier.size(18.dp)) },
-                    trailingIcon = if (state.query.isNotEmpty()) ({
-                        IconButton(onClick = {
-                            searchSelection = TextRange.Zero
-                            viewModel.setQuery("")
-                        }) {
-                            Icon(Icons.Outlined.Close, uiString("logcat.clear"), modifier = Modifier.size(18.dp))
-                        }
-                    }) else null
+                    placeholder = uiString("logcat.search"),
+                    modifier = Modifier.fillMaxWidth().onFocusChanged { searchFocused = it.isFocused }
                 )
                 DropdownMenu(
                     expanded = searchFocused && suggestions.isNotEmpty(),
@@ -220,26 +211,37 @@ internal fun LogcatTab(viewModel: LogcatViewModel = viewModel()) {
                     Icon(Icons.Default.Check, null, Modifier.size(FilterChipDefaults.IconSize))
                 }) else null
             )
-            IconButton(onClick = { findOpen = !findOpen }) {
+            val findShortcut = if (hostOs.isMacOS) "Cmd+F" else "Ctrl+F"
+            TooltipIconButton(
+                tooltip = "${uiString("logcat.find")} ($findShortcut)",
+                onClick = { findOpen = !findOpen }
+            ) {
                 Icon(
                     Icons.Outlined.FindInPage,
                     uiString("logcat.find"),
                     tint = if (findOpen) colors.primary else LocalContentColor.current
                 )
             }
-            IconButton(onClick = viewModel::togglePause) {
+            TooltipIconButton(
+                tooltip = uiString(if (state.paused) "logcat.resume" else "logcat.pause"),
+                onClick = viewModel::togglePause
+            ) {
                 Icon(
                     if (state.paused) Icons.Outlined.PlayArrow else Icons.Outlined.Pause,
                     uiString(if (state.paused) "logcat.resume" else "logcat.pause")
                 )
             }
-            IconButton(onClick = viewModel::clearLogs) {
+            TooltipIconButton(tooltip = uiString("logcat.clear"), onClick = viewModel::clearLogs) {
                 Icon(Icons.Outlined.DeleteSweep, uiString("logcat.clear"))
             }
-            IconButton(onClick = { viewModel.exportFilteredLogs(filtered) }, enabled = filtered.isNotEmpty()) {
+            TooltipIconButton(
+                tooltip = uiString("logcat.export"),
+                onClick = { viewModel.exportFilteredLogs(filtered) },
+                enabled = filtered.isNotEmpty()
+            ) {
                 Icon(Icons.Outlined.Download, uiString("logcat.export"))
             }
-            IconButton(onClick = viewModel::takeScreenshot) {
+            TooltipIconButton(tooltip = uiString("logcat.screenshot"), onClick = viewModel::takeScreenshot) {
                 Icon(Icons.Outlined.PhotoCamera, uiString("logcat.screenshot"))
             }
         }

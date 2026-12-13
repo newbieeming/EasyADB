@@ -1,6 +1,11 @@
 package me.newbieeming.screen.navigation
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.FolderOpen
@@ -22,27 +27,32 @@ class NaviViewModule : BaseViewModel<NaviUiState>() {
         NaviDestination(
             route = HomeRoute,
             name = getString("nav.overview"),
-            icon = Icons.Outlined.Category
+            icon = Icons.Outlined.Category,
+            selectedIcon = Icons.Filled.Category
         ),
         NaviDestination(
             route = AppRoute,
             name = getString("nav.apps"),
-            icon = Icons.Outlined.GridView
+            icon = Icons.Outlined.GridView,
+            selectedIcon = Icons.Filled.GridView
         ),
         NaviDestination(
             route = FileRoute,
             name = getString("nav.files"),
-            icon = Icons.Outlined.FolderOpen
+            icon = Icons.Outlined.FolderOpen,
+            selectedIcon = Icons.Filled.Folder
         ),
         NaviDestination(
             route = CustomerRoute,
             name = getString("nav.actions"),
-            icon = Icons.Outlined.BugReport
+            icon = Icons.Outlined.BugReport,
+            selectedIcon = Icons.Filled.BugReport
         ),
         NaviDestination(
             route = SettingsRoute,
             name = getString("nav.settings"),
-            icon = Icons.Outlined.Settings
+            icon = Icons.Outlined.Settings,
+            selectedIcon = Icons.Filled.Settings
         )
     )
 
@@ -110,5 +120,6 @@ class NaviViewModule : BaseViewModel<NaviUiState>() {
 data class NaviDestination(
     val route: NaviRoute,
     val name: String,
-    val icon: ImageVector
+    val icon: ImageVector,
+    val selectedIcon: ImageVector = icon
 )

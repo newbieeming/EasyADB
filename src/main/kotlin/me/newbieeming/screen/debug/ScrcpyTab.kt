@@ -189,10 +189,7 @@ private fun QuickControlBar(viewModel: ScrcpyViewModel) {
     ) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(uiString("scrcpy.quickActions"), style = MaterialTheme.typography.titleSmall, color = colors.primary)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
+            QuickControlGroup(uiString("scrcpy.group.rotation")) {
                 QuickChipButton(Icons.AutoMirrored.Outlined.RotateLeft, uiString("scrcpy.action.rotateLeft")) {
                     viewModel.rotateScreen(clockwise = false)
                 }
@@ -202,6 +199,9 @@ private fun QuickControlBar(viewModel: ScrcpyViewModel) {
                 QuickChipButton(Icons.Outlined.ScreenRotation, uiString("scrcpy.action.autoRotate")) {
                     viewModel.setAutoRotate(true)
                 }
+            }
+            HorizontalDivider()
+            QuickControlGroup(uiString("scrcpy.group.navigation")) {
                 QuickChipButton(Icons.Outlined.PowerSettingsNew, uiString("scrcpy.action.power")) {
                     viewModel.sendKey(26)
                 }
@@ -214,6 +214,9 @@ private fun QuickControlBar(viewModel: ScrcpyViewModel) {
                 QuickChipButton(Icons.Outlined.ViewCarousel, uiString("key.taskList")) {
                     viewModel.sendKey(187)
                 }
+            }
+            HorizontalDivider()
+            QuickControlGroup(uiString("scrcpy.group.volumeStatus")) {
                 QuickChipButton(Icons.AutoMirrored.Outlined.VolumeUp, uiString("key.volumeUp")) {
                     viewModel.sendKey(24)
                 }
@@ -231,6 +234,18 @@ private fun QuickControlBar(viewModel: ScrcpyViewModel) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun QuickControlGroup(label: String, content: @Composable FlowRowScope.() -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            content = content
+        )
     }
 }
 
@@ -367,6 +382,7 @@ private fun BehaviorSettingsCard(state: ScrcpyUiState, viewModel: ScrcpyViewMode
             ScrcpySwitchRow(uiString("scrcpy.alwaysOnTop"), state.alwaysOnTop, !state.running, viewModel::setAlwaysOnTop)
             ScrcpySwitchRow(uiString("scrcpy.borderless"), state.borderless, !state.running, viewModel::setBorderless)
             ScrcpySwitchRow(uiString("scrcpy.fullscreen"), state.fullscreen, !state.running, viewModel::setFullscreen)
+            HorizontalDivider(Modifier.padding(vertical = 4.dp))
             ScrcpySwitchRow(uiString("scrcpy.showTouches"), state.showTouches, !state.running, viewModel::setShowTouches)
             ScrcpySwitchRow(uiString("scrcpy.readOnly"), state.readOnly, !state.running, viewModel::setReadOnly)
             ScrcpySwitchRow(uiString("scrcpy.noAudio"), state.noAudio, !state.running, viewModel::setNoAudio)

@@ -1,8 +1,10 @@
 package me.newbieeming.screen.settings
 
+import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -45,28 +47,32 @@ internal fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
     val state by viewModel.uiState.collectAsState()
     var confirmReset by remember { mutableStateOf(false) }
 
-    Box(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
-        contentAlignment = Alignment.TopCenter
-    ) {
-        Column(
-            Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = 24.dp, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(24.dp)
+    val scrollState = rememberScrollState()
+    Box(Modifier.fillMaxSize()) {
+        Box(
+            Modifier.fillMaxSize().verticalScroll(scrollState),
+            contentAlignment = Alignment.TopCenter
         ) {
-            AdbSettings(state, viewModel::onEvent)
+            Column(
+                Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = 24.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(24.dp)
+            ) {
+                AdbSettings(state, viewModel::onEvent)
 
-            SettingsSection(uiString("settings.appearance")) {
-                Column(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    ThemeSettings(state, viewModel::onEvent)
+                SettingsSection(uiString("settings.appearance")) {
+                    Column(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        ThemeSettings(state, viewModel::onEvent)
+                    }
                 }
-                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                WindowSettings(state, viewModel::onEvent)
-            }
 
-            SettingsSection(uiString("settings.files")) {
+                SettingsSection(uiString("settings.window.section")) {
+                    WindowSettings(state, viewModel::onEvent)
+                }
+
+                SettingsSection(uiString("settings.files")) {
                 ToggleSetting(
                     uiString("settings.screenshot.save.enable"), checked = state.screenshotSaveEnabled,
                     onChange = { viewModel.onEvent(SettingsUiEvent.ScreenshotSettings.UpdateScreenshotSaveEnabled(it)) }
@@ -98,6 +104,11 @@ internal fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
                 }
             }
         }
+        }
+        VerticalScrollbar(
+            adapter = rememberScrollbarAdapter(scrollState),
+            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 8.dp, horizontal = 4.dp)
+        )
     }
 
     if (confirmReset) {

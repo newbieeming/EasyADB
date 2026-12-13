@@ -299,10 +299,11 @@ private fun DesktopNavigation(
     ) {
         Column(Modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
             destinations.forEach { destination ->
+                val selected = route == destination.route
                 NavigationRailItem(
-                    selected = route == destination.route,
+                    selected = selected,
                     onClick = { onSelect(destination.route) },
-                    icon = { Icon(destination.icon, null) },
+                    icon = { Icon(if (selected) destination.selectedIcon else destination.icon, null) },
                     label = { Text(destination.name, maxLines = 1) }
                 )
             }

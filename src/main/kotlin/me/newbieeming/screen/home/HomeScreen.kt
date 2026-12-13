@@ -28,6 +28,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.android.ddmlib.IDevice
 import me.newbieeming.Config
 import me.newbieeming.component.DetailField
+import me.newbieeming.component.TooltipIconButton
 import me.newbieeming.component.uiString
 import me.newbieeming.ddmlib.ClipboardUtil
 import me.newbieeming.ddmlib.DeviceManager
@@ -161,7 +162,11 @@ private fun DeviceOverview(state: HomeUiState) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     SelectionContainer { Text(ip.ifBlank { unknown }, style = MaterialTheme.typography.bodyMedium) }
                     if (ip.isNotBlank()) {
-                        IconButton(onClick = { ClipboardUtil.setSysClipboardText(ip) }, modifier = Modifier.size(32.dp)) {
+                        TooltipIconButton(
+                            tooltip = uiString("device.copyIp"),
+                            onClick = { ClipboardUtil.setSysClipboardText(ip) },
+                            modifier = Modifier.size(32.dp)
+                        ) {
                             Icon(Icons.Outlined.ContentCopy, uiString("device.copyIp"), modifier = Modifier.size(16.dp))
                         }
                     }
@@ -203,8 +208,7 @@ private fun DeviceActions(state: HomeUiState, onEvent: (HomeUiEvent) -> Unit, mo
                         onClick = { execute(action) },
                         modifier = Modifier.fillMaxWidth().heightIn(min = 38.dp),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                        leadingContent = { Icon(action.icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) },
-                        trailingContent = { Icon(Icons.AutoMirrored.Outlined.ArrowForward, null, modifier = Modifier.size(18.dp)) }
+                        leadingContent = { Icon(action.icon, null, tint = MaterialTheme.colorScheme.onSurfaceVariant) }
                     ) { Text(uiString(action.titleKey)) }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                 }
@@ -325,7 +329,7 @@ private fun ActionButtonGrid(items: List<HomeActionItem>, onClick: (HomeActionIt
         for (item in items) {
             TextButton(
                 onClick = { onClick(item) },
-                modifier = Modifier.weight(1f).widthIn(min = 126.dp).height(34.dp),
+                modifier = Modifier.weight(1f).widthIn(min = 126.dp).height(36.dp),
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -345,7 +349,7 @@ private fun ControlButtons(keys: List<Triple<String, ImageVector, Int>>, press: 
         for ((label, icon, key) in keys) {
             TextButton(
                 onClick = { press(key) },
-                modifier = Modifier.weight(1f).widthIn(min = 126.dp).height(34.dp),
+                modifier = Modifier.weight(1f).widthIn(min = 126.dp).height(36.dp),
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
             ) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
