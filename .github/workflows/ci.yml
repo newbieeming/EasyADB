@@ -70,7 +70,18 @@ jobs:
           sudo apt-get install -y fakeroot
 
       - name: Build application
-        run: ${{ matrix.build-command }}
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            if ${{ matrix.build-command }}; then
+              exit 0
+            fi
+            if [ "$attempt" -lt 3 ]; then
+              echo "Build attempt $attempt failed, retrying in 15s..."
+              sleep 15
+            fi
+          done
+          exit 1
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
