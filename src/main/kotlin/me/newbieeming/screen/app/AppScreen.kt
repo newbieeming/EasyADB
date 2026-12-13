@@ -13,6 +13,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Android
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.PlayArrow
@@ -40,6 +41,7 @@ import me.newbieeming.component.uiString
 import me.newbieeming.ddmlib.ApkMetadata
 import me.newbieeming.ddmlib.AppInfo
 import me.newbieeming.ddmlib.AppPackageDetails
+import me.newbieeming.ddmlib.AppPermissionInfo
 import me.newbieeming.ddmlib.ClipboardUtil
 import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.ddmlib.ManifestMetaData
@@ -338,17 +340,25 @@ private fun AppDetails(
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 TextButton(
+                    onClick = {
+                        val exportPaths = detail?.paths ?: listOf(app.path).filter(String::isNotBlank)
+                        operate(AppUiEvent.AppOperation.ExtractApk(app.packageName, exportPaths))
+                    },
+                    enabled = (detail?.paths ?: listOf(app.path).filter(String::isNotBlank)).isNotEmpty(),
+                    modifier = Modifier.weight(1f), contentPadding = actionPadding
+                ) { Text(uiString("app.extractApk"), textAlign = TextAlign.Center, maxLines = 1) }
+                TextButton(
                     onClick = { ClipboardUtil.setSysClipboardText(app.packageName) },
                     modifier = Modifier.weight(1f), contentPadding = actionPadding
-                ) { Text(uiString("app.copyPackage"), textAlign = TextAlign.Center) }
+                ) { Text(uiString("app.copyPackage"), textAlign = TextAlign.Center, maxLines = 1) }
                 TextButton(
                     onClick = { confirm(clearMessage, AppUiEvent.AppOperation.ClearData(app.packageName)) },
                     modifier = Modifier.weight(1f), contentPadding = actionPadding
-                ) { Text(uiString("settings.clearData"), textAlign = TextAlign.Center) }
+                ) { Text(uiString("settings.clearData"), textAlign = TextAlign.Center, maxLines = 1) }
                 TextButton(
                     onClick = { confirm(uninstallMessage, AppUiEvent.AppOperation.Uninstall(app.packageName)) },
                     modifier = Modifier.weight(1f), contentPadding = actionPadding
-                ) { Text(uiString("app.uninstall"), color = colors.error, textAlign = TextAlign.Center) }
+                ) { Text(uiString("app.uninstall"), color = colors.error, textAlign = TextAlign.Center, maxLines = 1) }
             }
         }
     ) {
@@ -389,6 +399,13 @@ private fun AppDetails(
         }
         HorizontalDivider()
         AppManifestMetaData(archive?.manifestMetaData, loadingManifest)
+        HorizontalDivider()
+        AppPermissionsSection(
+            permissions = detail?.permissions.orEmpty(),
+            loading = detail == null,
+            packageName = app.packageName,
+            operate = operate
+        )
         if (detail != null && metadata != null) {
             HorizontalDivider()
             if (metadata.installedAt.isNotBlank()) DetailField(uiString("app.installedAt"), metadata.installedAt)
@@ -429,6 +446,176 @@ private fun AppManifestMetaData(entries: List<ManifestMetaData>?, loading: Boole
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(uiString("app.manifestMetaData.key", name), style = MaterialTheme.typography.labelLarge)
                     Text(uiString("app.manifestMetaData.value", value), style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+    }
+}
+
+private enum class PermissionFilter(val labelKey: String) {
+    All("app.permissions.filter.all"),
+    Runtime("app.permissions.filter.runtime"),
+    Granted("app.permissions.filter.granted")
+}
+
+@Composable
+private fun AppPermissionsSection(
+    permissions: List<AppPermissionInfo>,
+    loading: Boolean,
+    packageName: String,
+    operate: (AppUiEvent.AppOperation) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    var filter by remember(packageName) { mutableStateOf(PermissionFilter.All) }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(uiString("app.permissions"), style = MaterialTheme.typography.titleSmall)
+        TooltipIconButton(
+            tooltip = uiString("app.permissions.refresh"),
+            onClick = { operate(AppUiEvent.AppOperation.RefreshDetails) },
+            modifier = Modifier.size(28.dp)
+        ) {
+            Icon(Icons.Outlined.Refresh, uiString("app.permissions.refresh"), modifier = Modifier.size(16.dp))
+        }
+    }
+    if (loading && permissions.isEmpty()) {
+        Text(
+            uiString("app.manifestMetaData.loading"),
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant
+        )
+        return
+    }
+    if (permissions.isEmpty()) {
+        Text(
+            uiString("app.permissions.empty"),
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.onSurfaceVariant
+        )
+        return
+    }
+
+    val runtimePerms = remember(permissions) { permissions.filter { it.runtime } }
+    val grantedCount = remember(permissions) { permissions.count { it.granted } }
+    Text(
+        uiString("app.permissions.summary", permissions.size, grantedCount, runtimePerms.size),
+        style = MaterialTheme.typography.bodySmall,
+        color = colors.onSurfaceVariant
+    )
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        PermissionFilter.entries.forEach { option ->
+            DesktopFilterChip(
+                selected = filter == option,
+                onClick = { filter = option },
+                label = { Text(uiString(option.labelKey), style = MaterialTheme.typography.labelSmall) },
+                leadingIcon = if (filter == option) {
+                    { Icon(Icons.Default.Check, null, Modifier.size(14.dp)) }
+                } else null
+            )
+        }
+    }
+    if (runtimePerms.isNotEmpty()) {
+        val ungrantedRuntime = runtimePerms.filterNot { it.granted }.map { it.name }
+        val grantedRuntime = runtimePerms.filter { it.granted }.map { it.name }
+        if (ungrantedRuntime.isNotEmpty() || grantedRuntime.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (ungrantedRuntime.isNotEmpty()) {
+                    FilledTonalButton(
+                        onClick = { operate(AppUiEvent.AppOperation.GrantPermissions(packageName, ungrantedRuntime)) },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) { Text(uiString("app.permissions.grantAll"), style = MaterialTheme.typography.labelSmall) }
+                }
+                if (grantedRuntime.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = { operate(AppUiEvent.AppOperation.RevokePermissions(packageName, grantedRuntime)) },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Text(
+                            uiString("app.permissions.revokeAll"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.error
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    val visible = remember(permissions, filter) {
+        when (filter) {
+            PermissionFilter.All -> permissions
+            PermissionFilter.Runtime -> permissions.filter { it.runtime }
+            PermissionFilter.Granted -> permissions.filter { it.granted }
+        }
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        visible.forEach { perm ->
+            val shortName = perm.name.substringAfterLast('.')
+            Surface(
+                shape = MaterialTheme.shapes.small,
+                color = colors.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            shortName,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            perm.name,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    val statusText = when {
+                        perm.runtime && perm.granted -> uiString("app.permissions.granted")
+                        perm.runtime -> uiString("app.permissions.denied")
+                        perm.granted -> uiString("app.permissions.installTime")
+                        else -> uiString("app.permissions.denied")
+                    }
+                    Text(
+                        statusText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (perm.granted) colors.primary else colors.onSurfaceVariant
+                    )
+                    if (perm.runtime) {
+                        Switch(
+                            checked = perm.granted,
+                            onCheckedChange = { checked ->
+                                val op = if (checked) {
+                                    AppUiEvent.AppOperation.GrantPermission(packageName, perm.name)
+                                } else {
+                                    AppUiEvent.AppOperation.RevokePermission(packageName, perm.name)
+                                }
+                                operate(op)
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -476,9 +663,17 @@ private fun DetailsLayout(
         PaneHeader(title, onClose)
         actions()
         HorizontalDivider(Modifier.padding(vertical = 4.dp))
-        Column(
-            Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp), content = details
-        )
+        val scrollState = rememberScrollState()
+        Box(Modifier.weight(1f, fill = false).fillMaxWidth()) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(scrollState).padding(top = 8.dp, bottom = 8.dp, end = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                content = details
+            )
+            VerticalScrollbar(
+                adapter = rememberScrollbarAdapter(scrollState),
+                modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 8.dp)
+            )
+        }
     }
 }

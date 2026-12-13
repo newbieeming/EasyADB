@@ -22,5 +22,11 @@ sealed class AppUiEvent {
         class StartApp(val packageName: String) : AppOperation()
         class ClearData(val packageName: String) : AppOperation()
         class Uninstall(val packageName: String) : AppOperation()
+        class ExtractApk(val packageName: String, val paths: List<String>) : AppOperation()
+        class GrantPermission(val packageName: String, val permission: String) : AppOperation()
+        class RevokePermission(val packageName: String, val permission: String) : AppOperation()
+        class GrantPermissions(val packageName: String, val permissions: List<String>) : AppOperation()
+        class RevokePermissions(val packageName: String, val permissions: List<String>) : AppOperation()
+        data object RefreshDetails : AppOperation()
     }
 }

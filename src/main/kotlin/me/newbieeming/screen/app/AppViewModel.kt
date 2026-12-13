@@ -1,7 +1,11 @@
 package me.newbieeming.screen.app
 
 import androidx.lifecycle.viewModelScope
+import com.android.ddmlib.FileListingService
 import com.android.ddmlib.IDevice
+import io.github.vinceglb.filekit.FileKit
+import io.github.vinceglb.filekit.dialogs.openDirectoryPicker
+import io.github.vinceglb.filekit.path
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -14,10 +18,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.newbieeming.base.BaseViewModel
 import me.newbieeming.ddmlib.AppInfo
+import me.newbieeming.ddmlib.DeviceFileEntry
 import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.ddmlib.DeviceOperate
 import me.newbieeming.ddmlib.loadApkMetadata
+import me.newbieeming.screen.tasks.AdbTasks
 import me.newbieeming.util.PreferencesUtil
+import java.io.File
 import java.io.IOException
 
 class AppViewModel : BaseViewModel<AppUiState>() {
@@ -79,7 +86,19 @@ class AppViewModel : BaseViewModel<AppUiState>() {
                 }
                 is AppUiEvent.AppOperation -> {
                     if (target == null || DeviceManager.device.value !== target) return@launch
+                    if (event is AppUiEvent.AppOperation.ExtractApk) {
+                        extractApk(target, event.packageName, event.paths)
+                        return@launch
+                    }
+                    if (event is AppUiEvent.AppOperation.RefreshDetails) {
+                        _uiState.update { it.copy(appRevision = it.appRevision + 1) }
+                        return@launch
+                    }
                     try {
+                        val isPermissionOp = event is AppUiEvent.AppOperation.GrantPermission ||
+                            event is AppUiEvent.AppOperation.RevokePermission ||
+                            event is AppUiEvent.AppOperation.GrantPermissions ||
+                            event is AppUiEvent.AppOperation.RevokePermissions
                         withContext(Dispatchers.IO) {
                             when (event) {
                                 is AppUiEvent.AppOperation.Kill -> DeviceOperate.kill(event.pids, target)
@@ -88,14 +107,37 @@ class AppViewModel : BaseViewModel<AppUiState>() {
                                 is AppUiEvent.AppOperation.ClearData -> DeviceOperate.clear(event.packageName, target)
                                 is AppUiEvent.AppOperation.Uninstall ->
                                     DeviceOperate.uninstall(event.packageName, target)?.let { throw IOException(it) }
+                                is AppUiEvent.AppOperation.GrantPermission ->
+                                    DeviceOperate.grantPermission(event.packageName, event.permission, target)
+                                is AppUiEvent.AppOperation.RevokePermission ->
+                                    DeviceOperate.revokePermission(event.packageName, event.permission, target)
+                                is AppUiEvent.AppOperation.GrantPermissions ->
+                                    event.permissions.forEach { DeviceOperate.grantPermission(event.packageName, it, target) }
+                                is AppUiEvent.AppOperation.RevokePermissions ->
+                                    event.permissions.forEach { DeviceOperate.revokePermission(event.packageName, it, target) }
+                                is AppUiEvent.AppOperation.ExtractApk,
+                                AppUiEvent.AppOperation.RefreshDetails -> Unit
                             }
                         }
-                        if (listening && DeviceManager.device.value === target) refresh()
+                        if (isPermissionOp) {
+                            if (DeviceManager.device.value === target) {
+                                _uiState.update { it.copy(appRevision = it.appRevision + 1) }
+                            }
+                        } else if (listening && DeviceManager.device.value === target) {
+                            refresh()
+                        }
                     } catch (exception: CancellationException) {
                         throw exception
                     } catch (exception: Exception) {
                         ensureActive()
-                        _uiState.update { it.copy(message = getString("file.operation.failed", exception.message.orEmpty())) }
+                        if (DeviceManager.device.value === target) {
+                            _uiState.update {
+                                it.copy(
+                                    appRevision = it.appRevision + 1,
+                                    message = getString("file.operation.failed", exception.message.orEmpty())
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -104,6 +146,31 @@ class AppViewModel : BaseViewModel<AppUiState>() {
 
     fun clearMessage(message: String) {
         _uiState.update { if (it.message == message) it.copy(message = "") else it }
+    }
+
+    private suspend fun extractApk(device: IDevice, packageName: String, paths: List<String>) {
+        val validPaths = paths.filter(String::isNotBlank)
+        if (validPaths.isEmpty()) return
+        val dir = FileKit.openDirectoryPicker(title = getString("app.extractApk.selectDir")) ?: return
+        val targetDir = if (validPaths.size > 1) {
+            File(dir.path, packageName).apply { mkdirs() }.absolutePath
+        } else {
+            dir.path
+        }
+        val entries = validPaths.map { apkPath ->
+            val fileName = if (validPaths.size == 1) "$packageName.apk" else apkPath.substringAfterLast('/')
+            DeviceFileEntry(
+                name = fileName,
+                absolutePath = apkPath,
+                permissions = "",
+                size = "",
+                date = "",
+                time = "",
+                type = FileListingService.TYPE_FILE
+            )
+        }
+        AdbTasks.download(device, entries, targetDir)
+        _uiState.update { it.copy(message = getString("app.extractApk.started", targetDir)) }
     }
 
     private fun updateSettings(event: AppUiEvent.Settings) {

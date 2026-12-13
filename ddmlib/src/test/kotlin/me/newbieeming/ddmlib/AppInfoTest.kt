@@ -102,4 +102,33 @@ class AppInfoTest {
         assertEquals("120", factory?.versionCode)
         assertNull(parsePackageMetadata(dump, "com.example.other").second)
     }
+
+    @Test
+    fun `parsePackageDetails extracts requested install and runtime permissions`() {
+        val dump = """
+            Packages:
+              Package [com.example.app] (ab12):
+                versionCode=10 minSdk=26 targetSdk=35
+                versionName=1.0.0
+                requested permissions:
+                  android.permission.INTERNET
+                  android.permission.CAMERA
+                  android.permission.POST_NOTIFICATIONS
+                  android.permission.ACCESS_FINE_LOCATION
+                install permissions:
+                  android.permission.INTERNET: granted=true
+                User 0: ceDataInode=1 installed=true
+                  runtime permissions:
+                    android.permission.CAMERA: granted=true, flags=[ USER_SET ]
+                    android.permission.POST_NOTIFICATIONS: granted=false, flags=[ USER_SENSITIVE_WHEN_DENIED ]
+        """.trimIndent()
+
+        val (_, _, perms) = parsePackageDetails(dump, "com.example.app")
+        assertEquals(4, perms.size)
+        val byName = perms.associateBy { it.name }
+        assertEquals(AppPermissionInfo("android.permission.CAMERA", granted = true, runtime = true), byName["android.permission.CAMERA"])
+        assertEquals(AppPermissionInfo("android.permission.POST_NOTIFICATIONS", granted = false, runtime = true), byName["android.permission.POST_NOTIFICATIONS"])
+        assertEquals(AppPermissionInfo("android.permission.INTERNET", granted = true, runtime = false), byName["android.permission.INTERNET"])
+        assertEquals(AppPermissionInfo("android.permission.ACCESS_FINE_LOCATION", granted = false, runtime = false), byName["android.permission.ACCESS_FINE_LOCATION"])
+    }
 }
