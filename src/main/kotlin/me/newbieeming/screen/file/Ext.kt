@@ -8,6 +8,12 @@ import java.io.File
 import java.net.URI
 
 @OptIn(ExperimentalComposeUiApi::class)
+internal fun acceptsFileDrop(event: DragAndDropEvent): Boolean = runCatching {
+    val transfer = event.awtTransferable
+    transfer.isDataFlavorSupported(DataFlavor.javaFileListFlavor) || transfer.isDataFlavorSupported(DataFlavor.stringFlavor)
+}.getOrDefault(false)
+
+@OptIn(ExperimentalComposeUiApi::class)
 internal fun extractFilesFromEvent(event: DragAndDropEvent): List<String> {
     return runCatching {
         val transferable = event.awtTransferable

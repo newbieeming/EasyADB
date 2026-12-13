@@ -158,6 +158,15 @@ class FileViewModel internal constructor(
     private fun handleUIEvent(event: FileUiEvent.UI) {
         when (event) {
             is FileUiEvent.UI.Toast -> handleToast(event.message)
+            is FileUiEvent.UI.CopyPath -> {
+                try {
+                    ClipboardUtil.setSysClipboardText(event.path)
+                    handleToast(getString("file.copyPath.success"))
+                } catch (exception: IllegalStateException) {
+                    Log.e(TAG, "Could not copy path to clipboard", exception)
+                    handleToast(getString("file.copyPath.failed"))
+                }
+            }
             is FileUiEvent.UI.UpdateFilter -> handleUpdateFilterWithDebounce(event.filter)
             is FileUiEvent.UI.ToggleSelectionMode -> toggleSelectionMode()
             is FileUiEvent.UI.EnterSelectionMode -> enterSelectionMode(event.filePath)
@@ -518,8 +527,6 @@ class FileViewModel internal constructor(
             if (!isCurrentDirectory(directory)) return
             if (fileEntry == null) {
                 handleToast(getString("favorites.pathNotExist", favoritePath))
-                PreferencesUtil.removeFavorite(favoritePath)
-                handleRefreshFavorites()
                 return
             }
             navigateToPath(if (fileEntry.isDirectory) favoritePath else parentPathOf(favoritePath))

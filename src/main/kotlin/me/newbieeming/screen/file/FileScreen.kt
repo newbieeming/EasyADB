@@ -15,24 +15,27 @@ import androidx.compose.material.icons.outlined.UploadFile
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
-import androidx.compose.ui.draganddrop.awtTransferable
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.input.pointer.isCtrlPressed as isControlHeld
+import androidx.compose.ui.input.pointer.isMetaPressed as isCommandHeld
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.android.ddmlib.IDevice
+import kotlinx.coroutines.delay
 import me.newbieeming.LocalSnackbarHostState
 import me.newbieeming.component.DetailField
 import me.newbieeming.component.PaneHeader
 import me.newbieeming.component.uiString
 import me.newbieeming.ddmlib.ApkMetadata
-import me.newbieeming.ddmlib.ClipboardUtil
 import me.newbieeming.ddmlib.DeviceFileEntry
 import me.newbieeming.ddmlib.DeviceFileMetadata
 import me.newbieeming.ddmlib.DeviceManager
@@ -40,7 +43,8 @@ import me.newbieeming.ddmlib.DeviceOperate
 import me.newbieeming.ddmlib.readApkMetadata
 import me.newbieeming.screen.empty.EmptyScreen
 import me.newbieeming.screen.tasks.fileSize
-import java.awt.datatransfer.DataFlavor
+import me.newbieeming.screen.tasks.ApkActionRequest
+import org.jetbrains.skiko.hostOs
 
 internal data class FilePathRequest(val device: IDevice, val path: String)
 
@@ -48,6 +52,8 @@ internal data class FilePathRequest(val device: IDevice, val path: String)
 internal fun FileScreen(
     pathRequest: FilePathRequest?,
     onPathHandled: (FilePathRequest) -> Unit,
+    keyboard: FileKeyboard,
+    onApkDrop: (ApkActionRequest) -> Unit,
     viewModel: FileViewModel = viewModel()
 ) {
     val device by DeviceManager.device.collectAsState()
@@ -63,11 +69,17 @@ internal fun FileScreen(
         }
     }
     if (target == null || state.device !== target) EmptyScreen()
-    else key(target) { FileBrowser(viewModel, state, target) }
+    else key(target) { FileBrowser(viewModel, state, target, keyboard, onApkDrop) }
 }
 
 @Composable
-private fun FileBrowser(viewModel: FileViewModel, state: FileUiState, device: IDevice) {
+private fun FileBrowser(
+    viewModel: FileViewModel,
+    state: FileUiState,
+    device: IDevice,
+    keyboard: FileKeyboard,
+    onApkDrop: (ApkActionRequest) -> Unit
+) {
     val snackbar = LocalSnackbarHostState.current
     val listState = rememberLazyListState()
     val areaFocus = remember { FocusRequester() }
@@ -75,11 +87,99 @@ private fun FileBrowser(viewModel: FileViewModel, state: FileUiState, device: ID
     var editingPath by remember(state.parentPath) { mutableStateOf(false) }
     var pathFocused by remember { mutableStateOf(false) }
     var searchFocused by remember { mutableStateOf(false) }
+    var searchInput by remember(state.parentPath) { mutableStateOf(TextFieldValue()) }
     var prompt by remember { mutableStateOf<FilePrompt?>(null) }
     var inspectedPath by remember(state.parentPath) { mutableStateOf<String?>(null) }
     val inspected = state.children.firstOrNull { it.absolutePath == inspectedPath }
+    val searchValue = searchInput.takeIf { it.text == state.filterStr }
+        ?: TextFieldValue(state.filterStr, TextRange(state.filterStr.length))
+    val windowInfo = LocalWindowInfo.current
+    val modifierHeld = windowInfo.isWindowFocused &&
+        if (hostOs.isMacOS) windowInfo.keyboardModifiers.isCommandHeld else windowInfo.keyboardModifiers.isControlHeld
+    val showShortcuts by produceState(false, modifierHeld) {
+        value = false
+        if (modifierHeld) {
+            delay(400)
+            value = true
+        }
+    }
 
-    LaunchedEffect(Unit) { areaFocus.requestFocus() }
+    val previewKey by rememberUpdatedState<(KeyEvent) -> Boolean>({ event ->
+        if (event.type != KeyEventType.KeyDown) false
+        else {
+            val shortcut = event.hasFileShortcutModifier()
+            when {
+                shortcut && event.key == Key.L -> { editingPath = true; true }
+                shortcut && event.key == Key.F -> { searchFocus.requestFocus(); true }
+                event.key == Key.F5 || shortcut && event.key == Key.R -> {
+                    viewModel.onEvent(FileUiEvent.Navigation.Refresh)
+                    true
+                }
+                shortcut && event.key == Key.C && searchFocused && searchValue.selection.collapsed -> {
+                    viewModel.onEvent(FileUiEvent.UI.CopyPath(state.parentPath))
+                    true
+                }
+                event.key == Key.Escape && state.isSelectionMode && !pathFocused -> {
+                    viewModel.onEvent(FileUiEvent.UI.ToggleSelectionMode)
+                    true
+                }
+                event.key == Key.Escape && searchFocused -> {
+                    viewModel.onEvent(FileUiEvent.UI.UpdateFilter(""))
+                    areaFocus.requestFocus()
+                    true
+                }
+                pathFocused || searchFocused -> false
+                shortcut && event.key == Key.A -> { viewModel.onEvent(FileUiEvent.UI.SelectAllFiles); true }
+                shortcut && event.key == Key.V -> {
+                    viewModel.onEvent(FileUiEvent.Navigation.JumpToClipboardPath)
+                    true
+                }
+                event.key == Key.Escape && inspectedPath != null -> { inspectedPath = null; true }
+                event.key == Key.Escape || event.key == Key.Backspace -> {
+                    if (state.filterStr.isNotEmpty()) {
+                        val query = if (event.key == Key.Backspace) state.filterStr.dropLast(1) else ""
+                        viewModel.onEvent(FileUiEvent.UI.UpdateFilter(query))
+                    } else {
+                        viewModel.onEvent(FileUiEvent.Navigation.NavigateToPath(parentDirectory(state.parentPath)))
+                    }
+                    true
+                }
+                !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed &&
+                    (event.key.keyCode in Key.A.keyCode..Key.Z.keyCode ||
+                        event.key.keyCode in Key.Zero.keyCode..Key.Nine.keyCode) -> {
+                    viewModel.onEvent(FileUiEvent.UI.UpdateFilter(state.filterStr + Char(event.key.nativeKeyCode).lowercase()))
+                    searchFocus.requestFocus()
+                    true
+                }
+                else -> false
+            }
+        }
+    })
+    val unhandledKey by rememberUpdatedState<(KeyEvent) -> Boolean>({ event ->
+        if (event.type == KeyEventType.KeyDown && event.hasFileShortcutModifier() && event.key == Key.C &&
+            !pathFocused && !searchFocused
+        ) {
+            viewModel.onEvent(FileUiEvent.UI.CopyPath(state.parentPath))
+            true
+        } else false
+    })
+    DisposableEffect(keyboard) {
+        val preview: (KeyEvent) -> Boolean = { previewKey(it) }
+        val unhandled: (KeyEvent) -> Boolean = { unhandledKey(it) }
+        keyboard.preview = preview
+        keyboard.unhandled = unhandled
+        onDispose {
+            if (keyboard.preview === preview) {
+                keyboard.preview = null
+                keyboard.unhandled = null
+            }
+        }
+    }
+
+    LaunchedEffect(state.isSelectionMode) {
+        // The toolbar replaces the focused entry and exit buttons when selection mode changes.
+        areaFocus.requestFocus()
+    }
     LaunchedEffect(state.parentPath) { listState.scrollToItem(0) }
     LaunchedEffect(state.toast) {
         if (state.toast.isNotEmpty()) {
@@ -91,52 +191,7 @@ private fun FileBrowser(viewModel: FileViewModel, state: FileUiState, device: ID
 
     BoxWithConstraints(
         Modifier.fillMaxSize()
-            .dragAndDropTarget(::acceptsFiles, rememberFileDropTarget(viewModel, state))
-            .onPreviewKeyEvent { event ->
-                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                val shortcut = event.isCtrlPressed || event.isMetaPressed
-                when {
-                    shortcut && event.key == Key.L -> { editingPath = true; true }
-                    shortcut && event.key == Key.F -> { searchFocus.requestFocus(); true }
-                    event.key == Key.F5 || shortcut && event.key == Key.R -> {
-                        viewModel.onEvent(FileUiEvent.Navigation.Refresh)
-                        true
-                    }
-                    editingPath || pathFocused || searchFocused -> false
-                    shortcut && event.key == Key.A -> { viewModel.onEvent(FileUiEvent.UI.SelectAllFiles); true }
-                    shortcut && event.key == Key.C -> {
-                        ClipboardUtil.setSysClipboardText(state.parentPath)
-                        viewModel.onEvent(FileUiEvent.UI.Toast(uiString("file.copyPath.success")))
-                        true
-                    }
-                    shortcut && event.key == Key.V -> {
-                        viewModel.onEvent(FileUiEvent.Navigation.JumpToClipboardPath)
-                        true
-                    }
-                    event.key == Key.Escape && state.isSelectionMode -> {
-                        viewModel.onEvent(FileUiEvent.UI.ToggleSelectionMode)
-                        true
-                    }
-                    event.key == Key.Escape && inspectedPath != null -> { inspectedPath = null; true }
-                    event.key == Key.Escape || event.key == Key.Backspace -> {
-                        if (state.filterStr.isNotEmpty()) {
-                            val query = if (event.key == Key.Backspace) state.filterStr.dropLast(1) else ""
-                            viewModel.onEvent(FileUiEvent.UI.UpdateFilter(query))
-                        } else {
-                            viewModel.onEvent(FileUiEvent.Navigation.NavigateToPath(parentDirectory(state.parentPath)))
-                        }
-                        true
-                    }
-                    !shortcut && !event.isAltPressed &&
-                        (event.key.keyCode in Key.A.keyCode..Key.Z.keyCode ||
-                            event.key.keyCode in Key.Zero.keyCode..Key.Nine.keyCode) -> {
-                        viewModel.onEvent(FileUiEvent.UI.UpdateFilter(state.filterStr + Char(event.key.nativeKeyCode).lowercase()))
-                        searchFocus.requestFocus()
-                        true
-                    }
-                    else -> false
-                }
-            }
+            .dragAndDropTarget(::acceptsFileDrop, rememberFileDropTarget(viewModel, state, onApkDrop))
             .focusRequester(areaFocus)
             .focusable()
     ) {
@@ -151,20 +206,23 @@ private fun FileBrowser(viewModel: FileViewModel, state: FileUiState, device: ID
                 onDownload = {
                     viewModel.onFileOperation(FileUiEvent.FileOperation.DownloadFiles(listOf(entry)), state)
                 },
-                onCopy = {
-                    ClipboardUtil.setSysClipboardText(entry.absolutePath)
-                    viewModel.onEvent(FileUiEvent.UI.Toast(uiString("file.copyPath.success")))
-                }
+                onCopy = { viewModel.onEvent(FileUiEvent.UI.CopyPath(entry.absolutePath)) }
             )
         }
         Column(Modifier.fillMaxSize()) {
             FileHeader(
                 state = state,
                 wide = availableWidth >= 660.dp,
+                expandedToolbar = availableWidth >= 900.dp,
                 editingPath = editingPath,
                 onEditPath = { editingPath = it },
                 onPathFocus = { pathFocused = it },
                 searchFocus = searchFocus,
+                searchValue = searchValue,
+                onSearchChange = {
+                    searchInput = it
+                    if (it.text != state.filterStr) viewModel.onEvent(FileUiEvent.UI.UpdateFilter(it.text))
+                },
                 onSearchFocus = { searchFocused = it },
                 onEvent = viewModel::onEvent,
                 onOperation = { viewModel.onFileOperation(it, state) },
@@ -221,6 +279,9 @@ private fun FileBrowser(viewModel: FileViewModel, state: FileUiState, device: ID
                     shape = MaterialTheme.shapes.extraLarge, color = MaterialTheme.colorScheme.surfaceContainerHigh
                 ) { details(inspected) }
             }
+        }
+        if (modifierHeld && showShortcuts && prompt == null && (dockDetails || inspected == null)) {
+            FileShortcutGuide(Modifier.align(Alignment.BottomEnd).padding(16.dp).heightIn(max = maxHeight * 0.7f))
         }
         if (state.isDragging) {
             Surface(
@@ -358,8 +419,11 @@ private fun FileEmptyState(state: FileUiState, onEvent: (FileUiEvent) -> Unit, o
 }
 
 @Composable
-private fun rememberFileDropTarget(viewModel: FileViewModel, uiState: FileUiState): DragAndDropTarget {
+private fun rememberFileDropTarget(
+    viewModel: FileViewModel, uiState: FileUiState, onApkDrop: (ApkActionRequest) -> Unit
+): DragAndDropTarget {
     val directory by rememberUpdatedState(uiState)
+    val requestApkAction by rememberUpdatedState(onApkDrop)
     return remember(viewModel) {
         object : DragAndDropTarget {
             private var source: FileUiState? = null
@@ -375,19 +439,18 @@ private fun rememberFileDropTarget(viewModel: FileViewModel, uiState: FileUiStat
 
             override fun onDrop(event: DragAndDropEvent): Boolean {
                 val origin = source ?: return false
+                val device = origin.device ?: return false
                 val files = extractFilesFromEvent(event)
                 if (files.isEmpty()) return false
-                viewModel.onFileOperation(FileUiEvent.FileOperation.UploadFiles(files), origin)
+                val upload: (List<String>) -> Unit = { paths ->
+                    viewModel.onFileOperation(FileUiEvent.FileOperation.UploadFiles(paths), origin)
+                }
+                val request = ApkActionRequest(device, files, uploadDirectory = origin.parentPath, upload = upload)
+                if (request.apkFiles.isEmpty()) upload(files) else requestApkAction(request)
                 return true
             }
         }
     }
 }
-
-@OptIn(ExperimentalComposeUiApi::class)
-private fun acceptsFiles(event: DragAndDropEvent) = runCatching {
-    val transfer = event.awtTransferable
-    transfer.isDataFlavorSupported(DataFlavor.javaFileListFlavor) || transfer.isDataFlavorSupported(DataFlavor.stringFlavor)
-}.getOrDefault(false)
 
 internal fun parentDirectory(path: String) = path.trimEnd('/').substringBeforeLast('/').ifEmpty { "/" }

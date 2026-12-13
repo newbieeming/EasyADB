@@ -39,6 +39,7 @@ sealed class FileUiEvent {
     // UI交互相关事件
     sealed class UI : FileUiEvent() {
         data class Toast(val message: String) : UI()
+        data class CopyPath(val path: String) : UI()
         data class UpdateFilter(val filter: String) : UI()
         data object ToggleSelectionMode : UI()
         data class EnterSelectionMode(val filePath: String) : UI()

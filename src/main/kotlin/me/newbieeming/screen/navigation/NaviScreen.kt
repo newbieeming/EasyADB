@@ -20,6 +20,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -39,20 +41,25 @@ import me.newbieeming.LocalSnackbarHostState
 import me.newbieeming.component.GlobalDialog
 import me.newbieeming.component.uiString
 import me.newbieeming.ddmlib.AdbServerConnection
+import me.newbieeming.ddmlib.ApkInstallOptions
 import me.newbieeming.ddmlib.DeviceConnection
 import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.model.DialogState
 import me.newbieeming.screen.app.AppScreen
 import me.newbieeming.screen.customer.CustomerScreen
 import me.newbieeming.screen.file.FilePathRequest
+import me.newbieeming.screen.file.FileKeyboard
 import me.newbieeming.screen.file.FileScreen
+import me.newbieeming.screen.file.acceptsFileDrop
+import me.newbieeming.screen.file.extractFilesFromEvent
 import me.newbieeming.screen.home.HomeScreen
 import me.newbieeming.screen.settings.SettingsScreen
 import me.newbieeming.screen.tasks.AdbTasks
+import me.newbieeming.screen.tasks.ApkActionDialog
+import me.newbieeming.screen.tasks.ApkActionRequest
 import me.newbieeming.screen.tasks.TaskDialog
 import me.newbieeming.screen.tasks.TaskPanel
 import me.newbieeming.screen.tasks.TaskStatus
-import me.newbieeming.util.GlobalDragHandler
 
 @Composable
 fun NaviScreen(viewModel: NaviViewModule = viewModel()) {
@@ -62,12 +69,15 @@ fun NaviScreen(viewModel: NaviViewModule = viewModel()) {
     val dialog = remember { mutableStateOf(DialogState()) }
     var tasksOpen by remember { mutableStateOf(false) }
     var filePathRequest by remember { mutableStateOf<FilePathRequest?>(null) }
+    var apkRequest by remember { mutableStateOf<ApkActionRequest?>(null) }
+    val fileKeyboard = remember { FileKeyboard() }
     var disconnectTarget by remember { mutableStateOf<DeviceConnection?>(null) }
     val scope = rememberCoroutineScope()
 
-    fun install(path: String, device: IDevice) {
+    fun install(request: ApkActionRequest, options: ApkInstallOptions) {
         try {
-            viewModel.install(path, device)
+            viewModel.install(request.apkFiles, request.device, options)
+            if (request.otherFiles.isNotEmpty()) request.upload?.invoke(request.otherFiles)
             tasksOpen = true
         } catch (exception: Exception) {
             scope.launch { snackbar.showSnackbar(exception.message.orEmpty()) }
@@ -84,8 +94,16 @@ fun NaviScreen(viewModel: NaviViewModule = viewModel()) {
                         type = FileKitType.File("apk"),
                         title = uiString("task.install")
                     )
-                    if (file != null) install(file.path, device)
-                    else tasksOpen = true
+                    if (file == null) {
+                        tasksOpen = true
+                    } else {
+                        val request = ApkActionRequest(device, listOf(file.path), returnToTasks = true)
+                        if (request.apkFiles.isNotEmpty()) apkRequest = request
+                        else {
+                            tasksOpen = true
+                            snackbar.showSnackbar(uiString("task.install.invalidApk"))
+                        }
+                    }
                 } catch (exception: CancellationException) {
                     throw exception
                 } catch (exception: Exception) {
@@ -95,19 +113,26 @@ fun NaviScreen(viewModel: NaviViewModule = viewModel()) {
         }
     }
 
-    val dragTarget = remember(viewModel, dialog) {
+    val dragTarget = remember {
         object : DragAndDropTarget {
             override fun onDrop(event: DragAndDropEvent): Boolean {
                 val device = DeviceManager.device.value ?: return false
-                return GlobalDragHandler.handleDrop(event, dialog) { path -> install(path, device) }
+                val request = ApkActionRequest(device, extractFilesFromEvent(event))
+                if (request.apkFiles.isEmpty()) return false
+                apkRequest = request
+                return true
             }
         }
     }
 
     CompositionLocalProvider(LocalSnackbarHostState provides snackbar, LocalDialogState provides dialog) {
         BoxWithConstraints(
-            Modifier.fillMaxSize().dragAndDropTarget(
-                shouldStartDragAndDrop = GlobalDragHandler::shouldStartDragAndDrop,
+            Modifier.fillMaxSize().onPreviewKeyEvent {
+                state.currentRoute == FileRoute && fileKeyboard.preview?.invoke(it) == true
+            }.onKeyEvent {
+                state.currentRoute == FileRoute && fileKeyboard.unhandled?.invoke(it) == true
+            }.dragAndDropTarget(
+                shouldStartDragAndDrop = ::acceptsFileDrop,
                 target = dragTarget
             )
         ) {
@@ -143,7 +168,9 @@ fun NaviScreen(viewModel: NaviViewModule = viewModel()) {
                         Row(Modifier.weight(1f).fillMaxWidth()) {
                             NavigationContent(
                                 Modifier.fillMaxHeight().weight(1f), state.currentRoute,
+                                fileKeyboard = fileKeyboard,
                                 filePathRequest = filePathRequest,
+                                onApkDrop = { apkRequest = it },
                                 onFilePathHandled = { request ->
                                     if (filePathRequest === request) filePathRequest = null
                                 },
@@ -171,6 +198,23 @@ fun NaviScreen(viewModel: NaviViewModule = viewModel()) {
             if (!showTaskPane && tasksOpen) {
                 TaskDialog(tasks, state.device != null, selectApk, onDismiss = { tasksOpen = false })
             }
+        }
+        apkRequest?.let { request ->
+            ApkActionDialog(
+                request,
+                onDismiss = {
+                    apkRequest = null
+                    if (request.returnToTasks) tasksOpen = true
+                },
+                onUpload = {
+                    apkRequest = null
+                    request.upload?.invoke(request.files)
+                },
+                onInstall = { options ->
+                    apkRequest = null
+                    install(request, options)
+                }
+            )
         }
         GlobalDialog()
         disconnectTarget?.let { target ->
@@ -388,7 +432,9 @@ private fun DeviceSelector(
 private fun NavigationContent(
     modifier: Modifier,
     route: NaviRoute,
+    fileKeyboard: FileKeyboard,
     filePathRequest: FilePathRequest?,
+    onApkDrop: (ApkActionRequest) -> Unit,
     onFilePathHandled: (FilePathRequest) -> Unit,
     onOpenFileLocation: (IDevice, String) -> Unit,
     onOpenFiles: () -> Unit,
@@ -408,7 +454,7 @@ private fun NavigationContent(
                 when (key) {
                     HomeRoute -> HomeScreen(onOpenFiles = onOpenFiles, onOpenTasks = onOpenTasks)
                     AppRoute -> AppScreen(onOpenFileLocation)
-                    FileRoute -> FileScreen(filePathRequest, onFilePathHandled)
+                    FileRoute -> FileScreen(filePathRequest, onFilePathHandled, fileKeyboard, onApkDrop)
                     CustomerRoute -> CustomerScreen()
                     SettingsRoute -> SettingsScreen()
                 }

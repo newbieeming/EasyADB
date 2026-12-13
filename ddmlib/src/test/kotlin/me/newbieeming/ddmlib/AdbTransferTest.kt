@@ -24,6 +24,20 @@ import kotlin.test.assertTrue
 
 class AdbTransferTest {
     @Test
+    fun installOptionsPrecedeTheApkPath() {
+        val path = "saved builds/example.apk"
+        assertEquals(listOf("install", "-r", path), ApkInstallOptions().arguments(path))
+        assertEquals(listOf("install", "-r", "-d", path), ApkInstallOptions(allowDowngrade = true).arguments(path))
+        assertEquals(listOf("install", "-R", path), ApkInstallOptions(replaceExisting = false).arguments(path))
+        assertEquals(listOf("install", "-r", "-t", path), ApkInstallOptions(allowTestApks = true).arguments(path))
+        assertEquals(listOf("install", "-r", "-g", path), ApkInstallOptions(grantRuntimePermissions = true).arguments(path))
+        assertEquals(
+            listOf("install", "-r", "-d", "-t", "-g", path),
+            ApkInstallOptions(allowDowngrade = true, allowTestApks = true, grantRuntimePermissions = true).arguments(path)
+        )
+    }
+
+    @Test
     fun cancellationStopsAnAdbProcessThatIsNotWritingOutput() = runBlocking<Unit> {
         val directory = Files.createTempDirectory("easyadb-process-test")
         val source = directory.resolve("SilentProcess.java")

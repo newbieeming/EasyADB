@@ -23,6 +23,22 @@ data class AdbTransferProgress(
     val bytesPerSecond: Long? = null
 )
 
+data class ApkInstallOptions(
+    val replaceExisting: Boolean = true,
+    val allowDowngrade: Boolean = false,
+    val allowTestApks: Boolean = false,
+    val grantRuntimePermissions: Boolean = false
+) {
+    internal fun arguments(localApkPath: String): List<String> = buildList {
+        add("install")
+        add(if (replaceExisting) "-r" else "-R")
+        if (allowDowngrade) add("-d")
+        if (allowTestApks) add("-t")
+        if (grantRuntimePermissions) add("-g")
+        add(localApkPath)
+    }
+}
+
 object AdbTransfer {
     private val windowsDeviceNames = Regex("(?i)(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]|CONIN\\$|CONOUT\\$)")
 
@@ -74,9 +90,11 @@ object AdbTransfer {
         }
     }
 
-    suspend fun install(device: IDevice, executable: String, localApkPath: String): String =
+    suspend fun install(
+        device: IDevice, executable: String, localApkPath: String, options: ApkInstallOptions = ApkInstallOptions()
+    ): String =
         runInterruptible(Dispatchers.IO) {
-            execute(executable, device, listOf("install", localApkPath))
+            execute(executable, device, options.arguments(localApkPath))
         }
 
     internal suspend fun pullFile(device: IDevice, remotePath: String, localFile: File) =

@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import me.newbieeming.base.BaseViewModel
+import me.newbieeming.ddmlib.ApkInstallOptions
 import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.screen.tasks.AdbTasks
 
@@ -82,9 +83,9 @@ class NaviViewModule : BaseViewModel<NaviUiState>() {
         }
     }
 
-    fun install(path: String, device: IDevice) {
+    fun install(files: List<String>, device: IDevice, options: ApkInstallOptions) {
         check(DeviceManager.device.value === device) { getString("file.operation.contextChanged") }
-        AdbTasks.install(device, path)
+        files.forEach { AdbTasks.install(device, it, options) }
     }
 
     private fun selectDestination(route: NaviRoute) {

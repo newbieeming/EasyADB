@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import me.newbieeming.ddmlib.AdbTransfer
 import me.newbieeming.ddmlib.AdbTransferProgress
+import me.newbieeming.ddmlib.ApkInstallOptions
 import me.newbieeming.ddmlib.DeviceFileEntry
 import me.newbieeming.ddmlib.DeviceManager
 import java.io.File
@@ -66,9 +67,9 @@ internal object AdbTasks {
             null
         }
 
-    fun install(device: IDevice, file: String): Deferred<Unit> =
+    fun install(device: IDevice, file: String, options: ApkInstallOptions): Deferred<Unit> =
         submit(TaskType.Install, device, File(file).name, file, 1) { executable, _ ->
-            AdbTransfer.install(device, executable, file)
+            AdbTransfer.install(device, executable, file, options)
         }
 
     fun clearFinished() {
