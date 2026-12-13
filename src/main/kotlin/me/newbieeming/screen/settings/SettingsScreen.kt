@@ -11,9 +11,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Download
-import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.*
@@ -21,7 +18,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.DpSize
@@ -42,51 +38,63 @@ import me.newbieeming.util.PreferencesUtil.PREFERENCES_PLATFORM_TOOLS_LICENSE
 import org.jetbrains.skiko.hostOs
 import kotlin.math.roundToInt
 
-private enum class SettingsGroup(val label: String, val icon: ImageVector) {
-    Adb("adb.config", Icons.Outlined.Terminal),
-    Appearance("settings.appearance", Icons.Outlined.Palette),
-    Files("settings.files", Icons.Outlined.Folder),
-    About("settings.about", Icons.Outlined.Info)
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
     val state by viewModel.uiState.collectAsState()
     var confirmReset by remember { mutableStateOf(false) }
-    var group by remember { mutableStateOf(SettingsGroup.Adb) }
 
-    val content: @Composable () -> Unit = {
-        key(group) { SettingsContent(group, state, viewModel::onEvent) { confirmReset = true } }
-    }
-    BoxWithConstraints(Modifier.fillMaxSize()) {
-        if (maxWidth >= 740.dp) {
-            Row(Modifier.fillMaxSize()) {
+    Box(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()),
+        contentAlignment = Alignment.TopCenter
+    ) {
+        Column(
+            Modifier.widthIn(max = 720.dp).fillMaxWidth().padding(horizontal = 24.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(24.dp)
+        ) {
+            AdbSettings(state, viewModel::onEvent)
+
+            SettingsSection(uiString("settings.appearance")) {
                 Column(
-                    Modifier.width(152.dp).fillMaxHeight().verticalScroll(rememberScrollState()).padding(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    SettingsGroup.entries.forEach { item ->
-                        NavigationDrawerItem(
-                            selected = group == item, onClick = { group = item },
-                            icon = { Icon(item.icon, null) }, label = { Text(uiString(item.label)) }
-                        )
-                    }
+                    ThemeSettings(state, viewModel::onEvent)
                 }
-                VerticalDivider()
-                Box(Modifier.weight(1f).fillMaxHeight()) { content() }
+                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                WindowSettings(state, viewModel::onEvent)
             }
-        } else {
-            Column(Modifier.fillMaxSize()) {
-                PrimaryScrollableTabRow(
-                    selectedTabIndex = group.ordinal, edgePadding = 12.dp,
-                    containerColor = MaterialTheme.colorScheme.surface
-                ) {
-                    SettingsGroup.entries.forEach { item ->
-                        Tab(selected = group == item, onClick = { group = item }, text = { Text(uiString(item.label)) })
+
+            SettingsSection(uiString("settings.files")) {
+                ToggleSetting(
+                    uiString("settings.screenshot.save.enable"), checked = state.screenshotSaveEnabled,
+                    onChange = { viewModel.onEvent(SettingsUiEvent.ScreenshotSettings.UpdateScreenshotSaveEnabled(it)) }
+                )
+                if (state.screenshotSaveEnabled) {
+                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                    Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                        SettingRow(uiString("settings.screenshot.save.path"), subtitle = state.screenshotSavePath) {
+                            TextButton(onClick = {
+                                viewModel.onEvent(SettingsUiEvent.ScreenshotSettings.UpdateScreenshotSavePath)
+                            }) { Text(uiString("settings.screenshot.save.select")) }
+                        }
                     }
                 }
-                Box(Modifier.weight(1f).fillMaxWidth()) { content() }
+            }
+
+            SettingsSection(uiString("settings.about")) {
+                Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    SettingRow(uiString("settings.appVersion"), subtitle = Config.buildVersion)
+                }
+                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+                Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                    SettingRow(uiString("settings.resetPreferences"), subtitle = uiString("settings.resetDescription")) {
+                        OutlinedButton(
+                            onClick = { confirmReset = true },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                        ) { Text(uiString("settings.resetPreferences")) }
+                    }
+                }
             }
         }
     }
@@ -107,50 +115,6 @@ internal fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
             dismissButton = { TextButton(onClick = { confirmReset = false }) { Text(uiString("button.cancel")) } }
         )
     }
-}
-
-@Composable
-private fun SettingsContent(
-    group: SettingsGroup, state: SettingsUiState, onEvent: (SettingsUiEvent) -> Unit, onReset: () -> Unit
-) {
-    Column(
-        Modifier.widthIn(max = 760.dp).fillMaxWidth().verticalScroll(rememberScrollState())
-            .padding(horizontal = 24.dp, vertical = 20.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        Text(uiString(group.label), style = MaterialTheme.typography.headlineSmall)
-        when (group) {
-            SettingsGroup.Adb -> AdbSettings(state, onEvent)
-            SettingsGroup.Appearance -> {
-                ThemeSettings(state, onEvent)
-                WindowSettings(state, onEvent)
-            }
-            SettingsGroup.Files -> {
-                ToggleSetting(
-                    uiString("settings.screenshot.save.enable"), checked = state.screenshotSaveEnabled,
-                    onChange = { onEvent(SettingsUiEvent.ScreenshotSettings.UpdateScreenshotSaveEnabled(it)) }
-                )
-                if (state.screenshotSaveEnabled) {
-                    SettingRow(uiString("settings.screenshot.save.path"), subtitle = state.screenshotSavePath) {
-                        TextButton(onClick = {
-                            onEvent(SettingsUiEvent.ScreenshotSettings.UpdateScreenshotSavePath)
-                        }) { Text(uiString("settings.screenshot.save.select")) }
-                    }
-                }
-            }
-            SettingsGroup.About -> {
-                SettingRow(uiString("settings.appVersion"), subtitle = Config.buildVersion)
-                HorizontalDivider()
-                SettingRow(uiString("settings.resetPreferences"), subtitle = uiString("settings.resetDescription")) {
-                    OutlinedButton(
-                        onClick = onReset,
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                    ) { Text(uiString("settings.resetPreferences")) }
-                }
-            }
-        }
-    }
-
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -291,6 +255,16 @@ private fun AdbSettings(state: SettingsUiState, onEvent: (SettingsUiEvent) -> Un
 }
 
 @Composable
+private fun SettingsSection(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        EnvironmentHeading(title)
+        Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            Column(Modifier.fillMaxWidth(), content = content)
+        }
+    }
+}
+
+@Composable
 private fun EnvironmentHeading(label: String) {
     Text(
         label, Modifier.padding(start = 4.dp),
@@ -423,63 +397,78 @@ private fun WindowSettings(state: SettingsUiState, onEvent: (SettingsUiEvent) ->
         }
     }
 
-    HorizontalDivider()
-    Text(uiString("settings.window.size"), style = MaterialTheme.typography.labelLarge)
-    val choices = listOf(
-        Config.WindowSizeMode.Follow to "settings.window.mode.follow",
-        Config.WindowSizeMode.Remember to "settings.window.mode.remember",
-        Config.WindowSizeMode.Custom to "settings.window.mode.custom"
-    )
-    SingleChoiceSegmentedButtonRow {
-        choices.forEachIndexed { index, (choice, key) ->
-            SegmentedButton(
-                selected = mode == choice,
-                onClick = {
-                    mode = choice
-                    Config.setWindowSizeMode(choice)
-                    when (choice) {
-                        Config.WindowSizeMode.Follow -> Config.updateWindowSize(Config.defaultWindowSizeDp)
-                        Config.WindowSizeMode.Remember -> Config.saveRememberWindowSizeDp(windowState.size)
-                        Config.WindowSizeMode.Custom -> applySize()
-                    }
-                },
-                shape = SegmentedButtonDefaults.itemShape(index, choices.size)
-            ) { Text(uiString(key)) }
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(uiString("settings.window.size"), style = MaterialTheme.typography.labelLarge)
+        val choices = listOf(
+            Config.WindowSizeMode.Follow to "settings.window.mode.follow",
+            Config.WindowSizeMode.Remember to "settings.window.mode.remember",
+            Config.WindowSizeMode.Custom to "settings.window.mode.custom"
+        )
+        SingleChoiceSegmentedButtonRow {
+            choices.forEachIndexed { index, (choice, key) ->
+                SegmentedButton(
+                    selected = mode == choice,
+                    onClick = {
+                        mode = choice
+                        Config.setWindowSizeMode(choice)
+                        when (choice) {
+                            Config.WindowSizeMode.Follow -> Config.updateWindowSize(Config.defaultWindowSizeDp)
+                            Config.WindowSizeMode.Remember -> Config.saveRememberWindowSizeDp(windowState.size)
+                            Config.WindowSizeMode.Custom -> applySize()
+                        }
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(index, choices.size)
+                ) { Text(uiString(key)) }
+            }
+        }
+        if (mode == Config.WindowSizeMode.Custom) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = width, onValueChange = { width = it.filter(Char::isDigit) },
+                    modifier = Modifier.width(108.dp), singleLine = true, label = { Text(uiString("settings.window.width")) }
+                )
+                OutlinedTextField(
+                    value = height, onValueChange = { height = it.filter(Char::isDigit) },
+                    modifier = Modifier.width(108.dp), singleLine = true, label = { Text(uiString("settings.window.height")) }
+                )
+                TextButton(
+                    onClick = applySize,
+                    enabled = (width.toIntOrNull() ?: 0) > 0 && (height.toIntOrNull() ?: 0) > 0
+                ) { Text(uiString("settings.window.apply")) }
+            }
         }
     }
-    if (mode == Config.WindowSizeMode.Custom) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(
-                value = width, onValueChange = { width = it.filter(Char::isDigit) },
-                modifier = Modifier.width(108.dp), singleLine = true, label = { Text(uiString("settings.window.width")) }
-            )
-            OutlinedTextField(
-                value = height, onValueChange = { height = it.filter(Char::isDigit) },
-                modifier = Modifier.width(108.dp), singleLine = true, label = { Text(uiString("settings.window.height")) }
-            )
-            TextButton(
-                onClick = applySize,
-                enabled = (width.toIntOrNull() ?: 0) > 0 && (height.toIntOrNull() ?: 0) > 0
-            ) { Text(uiString("settings.window.apply")) }
-        }
-    }
+    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
     ToggleSetting(
         uiString("settings.window.keepRunningOnClose"),
         checked = state.keepRunningOnClose,
         onChange = { onEvent(SettingsUiEvent.WindowSettings.UpdateKeepRunningOnClose(it)) }
     )
-    var duration by remember(state.loadingMinDurationMs) { mutableStateOf(state.loadingMinDurationMs.toString()) }
-    SettingRow(uiString("settings.loading.minDuration.hint")) {
-        OutlinedTextField(
-            value = duration,
-            onValueChange = { duration = it.filter(Char::isDigit) },
-            singleLine = true,
-            modifier = Modifier.width(96.dp)
+    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        var durationMs by remember(state.loadingMinDurationMs) {
+            mutableStateOf(state.loadingMinDurationMs.coerceIn(0, 2000).toFloat())
+        }
+        Text(
+            uiString("settings.loading.minDuration.value", durationMs.roundToInt()),
+            style = MaterialTheme.typography.bodyMedium
         )
-        TextButton(
-            onClick = { duration.toIntOrNull()?.let { onEvent(SettingsUiEvent.LoadingSettings.UpdateLoadingMinDuration(it)) } },
-            enabled = duration.toIntOrNull()?.let { it != state.loadingMinDurationMs } == true
-        ) { Text(uiString("settings.window.apply")) }
+        Slider(
+            value = durationMs,
+            onValueChange = { durationMs = (it / 100f).roundToInt() * 100f },
+            onValueChangeFinished = {
+                onEvent(SettingsUiEvent.LoadingSettings.UpdateLoadingMinDuration(durationMs.roundToInt()))
+            },
+            valueRange = 0f..2000f,
+            steps = 19,
+            modifier = Modifier.widthIn(max = 400.dp).fillMaxWidth()
+        )
     }
 }
 
@@ -488,7 +477,8 @@ private fun ToggleSetting(label: String, checked: Boolean, onChange: (Boolean) -
     ListItem(
         modifier = Modifier.toggleable(value = checked, role = Role.Switch, onValueChange = onChange),
         headlineContent = { Text(label) },
-        trailingContent = { Switch(checked, onCheckedChange = null) }
+        trailingContent = { Switch(checked, onCheckedChange = null) },
+        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
     )
 }
 
