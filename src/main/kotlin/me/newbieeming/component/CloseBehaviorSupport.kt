@@ -63,10 +63,11 @@ import me.newbieeming.screen.navigation.HomeRoute
 import me.newbieeming.screen.navigation.NaviRoute
 import me.newbieeming.screen.navigation.SettingsRoute
 import me.newbieeming.theme.desktopColorScheme
+import me.newbieeming.util.WindowsTaskbarUtil
 import org.jetbrains.skiko.OS
 import org.jetbrains.skiko.hostOs
-import java.awt.BasicStroke
 import java.awt.Color as AwtColor
+import java.awt.Desktop
 import java.awt.Font
 import java.awt.GraphicsEnvironment
 import java.awt.MouseInfo
@@ -74,16 +75,23 @@ import java.awt.RenderingHints
 import java.awt.SystemTray
 import java.awt.Toolkit
 import java.awt.TrayIcon
+import java.awt.Window
+import java.awt.desktop.AppForegroundEvent
+import java.awt.desktop.AppForegroundListener
 import java.awt.event.MouseAdapter
 import java.awt.event.MouseEvent
+import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
 import java.awt.event.WindowFocusListener
+import java.awt.image.BaseMultiResolutionImage
 import java.awt.image.BufferedImage
+import java.awt.Image as AwtImage
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
 import javax.imageio.ImageIO
 import javax.swing.SwingUtilities
+import kotlin.math.roundToInt
 
 @Composable
 internal fun CloseConfirmDialog(
@@ -305,6 +313,7 @@ internal fun SystemTrayEffect(
     selectedDevice: IDevice?,
     mirroringSerials: Set<String>,
     showBadge: Boolean,
+    monochrome: Boolean,
     deviceDetails: TrayDeviceDetails?,
     openLabel: String,
     exitLabel: String,
@@ -362,14 +371,22 @@ internal fun SystemTrayEffect(
 
     var trayIconState by remember { mutableStateOf<TrayIcon?>(null) }
     var popupVisible by remember { mutableStateOf(false) }
+    var lastPopupLostFocusAtMs by remember { mutableStateOf(0L) }
     val popupWidthDp = 456
     val popupHeightDp = 216
     val popupState = rememberDialogState(width = popupWidthDp.dp, height = popupHeightDp.dp)
+    val isSystemDark = isSystemInDarkTheme()
+    val isTrayDark = WindowsTaskbarUtil.isTaskbarDark(isSystemDark)
+    var lastAppliedTrayDark by remember { mutableStateOf(isTrayDark) }
+    val currentShowBadge by rememberUpdatedState(showBadge)
+    val currentMonochrome by rememberUpdatedState(monochrome)
+    val currentSystemDark by rememberUpdatedState(isSystemDark)
 
-    LaunchedEffect(trayIconState, onlineCount, showBadge) {
+    LaunchedEffect(trayIconState, onlineCount, showBadge, monochrome, isTrayDark) {
         val icon = trayIconState ?: return@LaunchedEffect
         val base = baseImage ?: return@LaunchedEffect
-        icon.image = renderTrayIconImage(base, onlineCount, showBadge)
+        lastAppliedTrayDark = isTrayDark
+        icon.image = createPlatformTrayIconImage(base, onlineCount, showBadge, monochrome, isTrayDark)
         icon.toolTip = if (onlineCount > 0) {
             uiString("tray.tooltip.connected", onlineCount)
         } else {
@@ -397,17 +414,41 @@ internal fun SystemTrayEffect(
             }
         ) {
             DisposableEffect(window) {
-                window.toFront()
-                window.requestFocus()
-                val focusListener = object : WindowFocusListener {
-                    override fun windowGainedFocus(e: WindowEvent?) = Unit
-                    override fun windowLostFocus(e: WindowEvent?) {
+                val dismissPopup: (Window?) -> Unit = { opposite ->
+                    if (opposite == null || opposite.owner !== window) {
+                        lastPopupLostFocusAtMs = System.currentTimeMillis()
                         popupVisible = false
                     }
                 }
+                val focusListener = object : WindowFocusListener {
+                    override fun windowGainedFocus(e: WindowEvent?) = Unit
+                    override fun windowLostFocus(e: WindowEvent?) = dismissPopup(e?.oppositeWindow)
+                }
+                val windowListener = object : WindowAdapter() {
+                    override fun windowDeactivated(e: WindowEvent?) = dismissPopup(e?.oppositeWindow)
+                }
+                val desktop = if (hostOs.isMacOS && Desktop.isDesktopSupported()) Desktop.getDesktop() else null
+                val appForegroundListener = if (desktop != null && desktop.isSupported(Desktop.Action.APP_EVENT_FOREGROUND)) {
+                    object : AppForegroundListener {
+                        override fun appRaisedToForeground(e: AppForegroundEvent?) = Unit
+                        override fun appMovedToBackground(e: AppForegroundEvent?) {
+                            SwingUtilities.invokeLater {
+                                lastPopupLostFocusAtMs = System.currentTimeMillis()
+                                popupVisible = false
+                            }
+                        }
+                    }.also { desktop.addAppEventListener(it) }
+                } else {
+                    null
+                }
                 window.addWindowFocusListener(focusListener)
+                window.addWindowListener(windowListener)
+                requestPopupActivation(window)
+                SwingUtilities.invokeLater { requestPopupActivation(window) }
                 onDispose {
                     window.removeWindowFocusListener(focusListener)
+                    window.removeWindowListener(windowListener)
+                    appForegroundListener?.let { desktop?.removeAppEventListener(it) }
                 }
             }
             TrayPopupCard(
@@ -424,42 +465,81 @@ internal fun SystemTrayEffect(
         val image = baseImage ?: return@DisposableEffect onDispose {}
 
         val initialCount = snapshotState.value.connections.count { it.state == IDevice.DeviceState.ONLINE && !it.detached }
-        val trayIcon = TrayIcon(renderTrayIconImage(image, initialCount, showBadge), "EasyADB", null).apply {
-            isImageAutoSize = true
-            addActionListener { SwingUtilities.invokeLater { snapshotState.value.onRestore(null) } }
+        val trayIcon = TrayIcon(
+            createPlatformTrayIconImage(image, initialCount, showBadge, monochrome, isTrayDark),
+            "EasyADB",
+            null
+        ).apply {
+            isImageAutoSize = !hostOs.isMacOS
+            var suppressNextPopupOpen = false
             addMouseListener(object : MouseAdapter() {
-                override fun mousePressed(e: MouseEvent) = handleMouse(e)
-                override fun mouseReleased(e: MouseEvent) = handleMouse(e)
-                override fun mouseClicked(e: MouseEvent) {
-                    if (SwingUtilities.isLeftMouseButton(e) && e.clickCount == 1) {
-                        SwingUtilities.invokeLater { snapshotState.value.onRestore(null) }
+                override fun mousePressed(e: MouseEvent) {
+                    if (hostOs.isWindows) {
+                        val currentDark = WindowsTaskbarUtil.isTaskbarDark(currentSystemDark)
+                        if (currentDark != lastAppliedTrayDark) {
+                            lastAppliedTrayDark = currentDark
+                            val currentCount = snapshotState.value.connections.count {
+                                it.state == IDevice.DeviceState.ONLINE && !it.detached
+                            }
+                            trayIconState?.image = createPlatformTrayIconImage(
+                                image, currentCount, currentShowBadge, currentMonochrome, currentDark
+                            )
+                        }
+                    }
+                    if (SwingUtilities.isLeftMouseButton(e) && !e.isPopupTrigger) {
+                        suppressNextPopupOpen = popupVisible
                     }
                 }
 
-                private fun handleMouse(e: MouseEvent) {
-                    if (e.isPopupTrigger) {
-                        SwingUtilities.invokeLater {
-                            val pointerInfo = MouseInfo.getPointerInfo()
-                            val pointer = pointerInfo?.location
-                            val screenX = pointer?.x ?: e.xOnScreen
-                            val screenY = pointer?.y ?: e.yOnScreen
-                            val gc = pointerInfo?.device?.defaultConfiguration
-                                ?: GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice.defaultConfiguration
-                            val bounds = gc.bounds
-                            val insets = Toolkit.getDefaultToolkit().getScreenInsets(gc)
-                            val gap = 6
-                            val minX = bounds.x + insets.left + gap
-                            val maxX = (bounds.x + bounds.width - insets.right - popupWidthDp - gap).coerceAtLeast(minX)
-                            val minY = bounds.y + insets.top + gap
-                            val maxY = bounds.y + bounds.height - insets.bottom - gap
-                            val x = (screenX - popupWidthDp / 2).coerceIn(minX, maxX)
-                            val y = if (screenY + popupHeightDp + gap > maxY) {
-                                (maxY - popupHeightDp).coerceAtLeast(minY)
-                            } else {
-                                (screenY + gap).coerceAtLeast(minY)
+                override fun mouseClicked(e: MouseEvent) {
+                    val action = resolveTrayClickAction(
+                        isLeftButton = SwingUtilities.isLeftMouseButton(e),
+                        isRightButton = SwingUtilities.isRightMouseButton(e),
+                        isPopupTrigger = e.isPopupTrigger,
+                        clickCount = e.clickCount
+                    ) ?: return
+
+                    when (action) {
+                        TrayClickAction.RestoreWindow -> {
+                            suppressNextPopupOpen = false
+                            SwingUtilities.invokeLater {
+                                popupVisible = false
+                                snapshotState.value.onRestore(null)
                             }
-                            popupState.position = WindowPosition(x.dp, y.dp)
-                            popupVisible = true
+                        }
+
+                        TrayClickAction.ShowPopup -> {
+                            val shouldSuppress = suppressNextPopupOpen ||
+                                (System.currentTimeMillis() - lastPopupLostFocusAtMs < 150L)
+                            suppressNextPopupOpen = false
+                            if (shouldSuppress || popupVisible) {
+                                SwingUtilities.invokeLater { popupVisible = false }
+                                return
+                            }
+                            SwingUtilities.invokeLater {
+                                val pointerInfo = MouseInfo.getPointerInfo()
+                                val pointer = pointerInfo?.location
+                                val screenX = pointer?.x ?: e.xOnScreen
+                                val screenY = pointer?.y ?: e.yOnScreen
+                                val gc = pointerInfo?.device?.defaultConfiguration
+                                    ?: GraphicsEnvironment.getLocalGraphicsEnvironment().defaultScreenDevice.defaultConfiguration
+                                val bounds = gc.bounds
+                                val insets = Toolkit.getDefaultToolkit().getScreenInsets(gc)
+                                val gap = 6
+                                val minX = bounds.x + insets.left + gap
+                                val maxX = (bounds.x + bounds.width - insets.right - popupWidthDp - gap).coerceAtLeast(minX)
+                                val minY = bounds.y + insets.top + gap
+                                val maxY = bounds.y + bounds.height - insets.bottom - gap
+                                val x = (screenX - popupWidthDp / 2).coerceIn(minX, maxX)
+                                val y = if (screenY + popupHeightDp + gap > maxY) {
+                                    (maxY - popupHeightDp).coerceAtLeast(minY)
+                                } else {
+                                    (screenY + gap).coerceAtLeast(minY)
+                                }
+                                popupState.position = WindowPosition(x.dp, y.dp)
+                                requestPopupActivation()
+                                popupVisible = true
+                            }
                         }
                     }
                 }
@@ -938,46 +1018,254 @@ private fun TrayNavTile(icon: ImageVector, label: String, onClick: () -> Unit) {
     }
 }
 
+internal enum class TrayClickAction {
+    ShowPopup,
+    RestoreWindow
+}
+
+internal fun resolveTrayClickAction(
+    isLeftButton: Boolean,
+    isRightButton: Boolean,
+    isPopupTrigger: Boolean,
+    clickCount: Int
+): TrayClickAction? = when {
+    isRightButton || isPopupTrigger -> TrayClickAction.RestoreWindow
+    isLeftButton && clickCount == 1 -> TrayClickAction.ShowPopup
+    else -> null
+}
+
+internal fun createPlatformTrayIconImage(
+    baseImage: BufferedImage,
+    count: Int,
+    showBadge: Boolean,
+    monochrome: Boolean = false,
+    isDarkTheme: Boolean = true,
+    os: OS = hostOs
+): AwtImage {
+    if (os.isMacOS) {
+        val img1x = renderTrayIconImage(baseImage, count, showBadge, monochrome, isDarkTheme, os, targetHeight = 21)
+        val img2x = renderTrayIconImage(baseImage, count, showBadge, monochrome, isDarkTheme, os, targetHeight = 42)
+        return BaseMultiResolutionImage(img1x, img2x)
+    }
+    return renderTrayIconImage(baseImage, count, showBadge, monochrome, isDarkTheme, os)
+}
+
 internal fun renderTrayIconImage(
     baseImage: BufferedImage,
     count: Int,
-    showBadge: Boolean
+    showBadge: Boolean,
+    monochrome: Boolean = false,
+    isDarkTheme: Boolean = true,
+    os: OS = hostOs,
+    targetHeight: Int? = null
 ): BufferedImage {
-    if (!showBadge || count <= 0) return baseImage
-    val size = maxOf(baseImage.width, baseImage.height, 64)
+    val foreground = if (isDarkTheme || os.isMacOS) AwtColor.WHITE else AwtColor(0x1C, 0x1B, 0x1F)
+    val sourceImage = if (monochrome) renderMonochromeSilhouette(baseImage, foreground) else baseImage
+    val bounds = measureOpaqueBounds(sourceImage)
+    val contentW = (bounds.maxX - bounds.minX + 1).coerceAtLeast(1)
+    val contentH = (bounds.maxY - bounds.minY + 1).coerceAtLeast(1)
+
+    if (os.isMacOS) {
+        val height = (targetHeight ?: maxOf(sourceImage.height, 42)).coerceAtLeast(18)
+        val scale = (height * 0.58) / contentH
+        val drawW = (contentW * scale).roundToInt().coerceAtLeast(1)
+        val drawH = (contentH * scale).roundToInt().coerceAtLeast(1)
+        val padX = (height * 0.05).roundToInt().coerceAtLeast(1)
+        val drawY = (height - drawH) / 2
+
+        if (!showBadge || count <= 0) {
+            val totalWidth = drawW + padX * 2
+            val out = BufferedImage(totalWidth, height, BufferedImage.TYPE_INT_ARGB)
+            val g = out.createGraphics()
+            try {
+                g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+                g.drawImage(
+                    sourceImage,
+                    padX, drawY, padX + drawW, drawY + drawH,
+                    bounds.minX, bounds.minY, bounds.maxX + 1, bounds.maxY + 1,
+                    null
+                )
+            } finally {
+                g.dispose()
+            }
+            return out
+        }
+
+        val text = if (count > 99) "99+" else count.toString()
+        val fontSize = (height * 0.62f).roundToInt().coerceAtLeast(11)
+        val font = Font(Font.SANS_SERIF, Font.BOLD, fontSize)
+        val measure = BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB).createGraphics()
+        val (gv, vb) = try {
+            measure.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+            val vector = font.createGlyphVector(measure.fontRenderContext, text)
+            vector to vector.visualBounds
+        } finally {
+            measure.dispose()
+        }
+
+        val gap = (height * 0.14f).roundToInt().coerceAtLeast(3)
+        val rightPad = padX
+        val textW = kotlin.math.ceil(vb.width).toInt().coerceAtLeast(1)
+        val totalWidth = padX + drawW + gap + textW + rightPad
+        val out = BufferedImage(totalWidth, height, BufferedImage.TYPE_INT_ARGB)
+        val g = out.createGraphics()
+        try {
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
+            g.drawImage(
+                sourceImage,
+                padX, drawY, padX + drawW, drawY + drawH,
+                bounds.minX, bounds.minY, bounds.maxX + 1, bounds.maxY + 1,
+                null
+            )
+            g.font = font
+            g.color = foreground
+            val textX = (padX + drawW + gap - vb.x).toFloat()
+            val opticalCenterY = drawY + drawH * 0.54
+            val textY = (opticalCenterY - vb.height / 2.0 - vb.y).toFloat()
+            g.fill(gv.getOutline(textX, textY))
+        } finally {
+            g.dispose()
+        }
+        return out
+    }
+
+    if (!showBadge || count <= 0) {
+        if (!monochrome) return sourceImage
+        val size = maxOf(sourceImage.width, sourceImage.height, 64)
+        val out = BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB)
+        val g = out.createGraphics()
+        try {
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            val scale = (size * 0.66) / contentH
+            val drawW = (contentW * scale).roundToInt().coerceAtMost(size - 4)
+            val drawH = (contentH * scale).roundToInt().coerceAtMost(size - 4)
+            val drawX = (size - drawW) / 2
+            val drawY = (size - drawH) / 2
+            g.drawImage(
+                sourceImage,
+                drawX, drawY, drawX + drawW, drawY + drawH,
+                bounds.minX, bounds.minY, bounds.maxX + 1, bounds.maxY + 1,
+                null
+            )
+        } finally {
+            g.dispose()
+        }
+        return out
+    }
+
+    val size = maxOf(sourceImage.width, sourceImage.height, 64)
+    val text = if (count > 99) "99+" else count.toString()
+
     val out = BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB)
     val g = out.createGraphics()
     try {
         g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
         g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
-        val iconSize = (size * 0.78f).toInt()
-        val iconY = size - iconSize
-        g.drawImage(baseImage, 0, iconY, iconSize, iconSize, null)
 
-        val text = if (count > 99) "99+" else count.toString()
-        val fontSize = (size * 0.45f).toInt().coerceAtLeast(14)
-        g.font = Font(Font.SANS_SERIF, Font.BOLD, fontSize)
-        val fm = g.fontMetrics
-        val textW = fm.stringWidth(text)
-        val badgeH = (size * 0.54f).toInt().coerceAtLeast(18)
-        val badgeW = maxOf(badgeH, textW + (size * 0.18f).toInt())
-        val x = size - badgeW
-        val y = 0
-        val arc = badgeH
+        val targetIconW = (size * 0.625).roundToInt().coerceAtLeast(1)
+        val scale = minOf(targetIconW.toDouble() / contentW, (size * 0.62) / contentH)
+        val drawW = (contentW * scale).roundToInt().coerceAtLeast(1)
+        val drawH = (contentH * scale).roundToInt().coerceAtLeast(1)
+        val drawX = 1
+        val drawY = (size - drawH) / 2
+        g.drawImage(
+            sourceImage,
+            drawX, drawY, drawX + drawW, drawY + drawH,
+            bounds.minX, bounds.minY, bounds.maxX + 1, bounds.maxY + 1,
+            null
+        )
 
-        g.color = AwtColor(0xD9, 0x30, 0x25)
-        g.fillRoundRect(x, y, badgeW, badgeH, arc, arc)
-        g.color = AwtColor.WHITE
-        g.stroke = BasicStroke((size * 0.045f).coerceAtLeast(1.5f))
-        g.drawRoundRect(x, y, badgeW - 1, badgeH - 1, arc, arc)
+        val gap = (size * 0.0625f).roundToInt().coerceAtLeast(3)
+        val availableW = (size - (drawX + drawW) - gap - 2).coerceAtLeast(12)
+        var fontSize = (size * 0.425f).roundToInt().coerceAtLeast(12)
+        var font = Font(Font.SANS_SERIF, Font.BOLD, fontSize)
+        var gv = font.createGlyphVector(g.fontRenderContext, text)
+        var vb = gv.visualBounds
+        while (vb.width > availableW && fontSize > 10) {
+            fontSize -= 2
+            font = Font(Font.SANS_SERIF, Font.BOLD, fontSize)
+            gv = font.createGlyphVector(g.fontRenderContext, text)
+            vb = gv.visualBounds
+        }
 
-        g.color = AwtColor.WHITE
-        val textX = x + (badgeW - textW) / 2
-        val textY = y + (badgeH - fm.height) / 2 + fm.ascent
-        g.drawString(text, textX, textY)
+        g.font = font
+        g.color = foreground
+        val textX = (drawX + drawW + gap + (availableW - vb.width) / 2.0 - vb.x).toFloat()
+        val opticalCenterY = drawY + drawH * 0.53
+        val textY = (opticalCenterY - vb.height / 2.0 - vb.y).toFloat()
+        g.fill(gv.getOutline(textX, textY))
     } finally {
         g.dispose()
+    }
+    return out
+}
+
+private fun requestPopupActivation(window: Window? = null) {
+    if (hostOs.isMacOS && Desktop.isDesktopSupported()) {
+        val desktop = Desktop.getDesktop()
+        if (desktop.isSupported(Desktop.Action.APP_REQUEST_FOREGROUND)) {
+            runCatching { desktop.requestForeground(false) }
+        }
+    }
+    window?.let { target ->
+        target.toFront()
+        target.requestFocus()
+        target.requestFocusInWindow()
+    }
+}
+
+private data class OpaqueBounds(val minX: Int, val minY: Int, val maxX: Int, val maxY: Int)
+
+private fun measureOpaqueBounds(image: BufferedImage): OpaqueBounds {
+    var minX = image.width
+    var minY = image.height
+    var maxX = -1
+    var maxY = -1
+    for (y in 0 until image.height) {
+        for (x in 0 until image.width) {
+            val alpha = (image.getRGB(x, y) ushr 24) and 0xFF
+            if (alpha > 10) {
+                if (x < minX) minX = x
+                if (y < minY) minY = y
+                if (x > maxX) maxX = x
+                if (y > maxY) maxY = y
+            }
+        }
+    }
+    return if (maxX >= minX && maxY >= minY) {
+        OpaqueBounds(minX, minY, maxX, maxY)
+    } else {
+        OpaqueBounds(0, 0, (image.width - 1).coerceAtLeast(0), (image.height - 1).coerceAtLeast(0))
+    }
+}
+
+private fun renderMonochromeSilhouette(baseImage: BufferedImage, foreground: AwtColor): BufferedImage {
+    val w = baseImage.width
+    val h = baseImage.height
+    val out = BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB)
+    val fgRgb = foreground.rgb and 0x00FFFFFF
+    for (y in 0 until h) {
+        for (x in 0 until w) {
+            val argb = baseImage.getRGB(x, y)
+            val alpha = (argb ushr 24) and 0xFF
+            if (alpha == 0) continue
+            val r = (argb ushr 16) and 0xFF
+            val g = (argb ushr 8) and 0xFF
+            val b = argb and 0xFF
+            val greenDominance = g - maxOf(r, b)
+            if (greenDominance <= 0) continue
+            val bodyFactor = (greenDominance / 24.0).coerceIn(0.0, 1.0)
+            val normalizedAlpha = (alpha * (255.0 / 136.0)).coerceAtMost(255.0)
+            val outAlpha = (normalizedAlpha * bodyFactor).roundToInt().coerceIn(0, 255)
+            if (outAlpha > 0) {
+                out.setRGB(x, y, (outAlpha shl 24) or fgRgb)
+            }
+        }
     }
     return out
 }

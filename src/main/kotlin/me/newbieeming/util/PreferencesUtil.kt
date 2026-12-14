@@ -56,6 +56,11 @@ object PreferencesUtil {
     const val PREFERENCES_TRAY_BADGE_ENABLED = "settings.tray.badge_enabled"
 
     /**
+     * 系统托盘图标使用黑白单色样式
+     */
+    const val PREFERENCES_TRAY_MONOCHROME_ENABLED = "settings.tray.monochrome_enabled"
+
+    /**
      * 调试页默认打开的 Tab（Shortcuts / Logcat / Scrcpy）
      */
     const val PREFERENCES_DEBUG_DEFAULT_TAB = "settings.debug.default_tab"

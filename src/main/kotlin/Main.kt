@@ -207,6 +207,7 @@ fun main() {
         var requestedRoute by remember { mutableStateOf<NaviRoute?>(null) }
         val closeBehavior by Config.closeBehavior.collectAsState()
         val trayBadgeEnabled by Config.trayBadgeEnabled.collectAsState()
+        val trayMonochromeEnabled by Config.trayMonochromeEnabled.collectAsState()
         val adbStatus by DeviceManager.adbServerStatus.collectAsState(
             AdbServerStatus(AdbServerConnection.CONNECTING, 5037, 0)
         )
@@ -280,6 +281,7 @@ fun main() {
             selectedDevice = selectedDevice,
             mirroringSerials = mirroringSerials,
             showBadge = trayBadgeEnabled,
+            monochrome = trayMonochromeEnabled,
             deviceDetails = trayDeviceDetails,
             openLabel = uiString("tray.open"),
             exitLabel = uiString("tray.exit"),

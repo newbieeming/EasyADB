@@ -27,6 +27,7 @@ import me.newbieeming.util.PreferencesUtil.PREFERENCES_DEBUG_DEFAULT_TAB
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_THEME
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_TITLE_BAR_ALPHA
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_TRAY_BADGE_ENABLED
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_TRAY_MONOCHROME_ENABLED
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_WINDOW_HEIGHT_DP
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_WINDOW_REMEMBER_HEIGHT_DP
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_WINDOW_REMEMBER_WIDTH_DP
@@ -164,6 +165,14 @@ object Config {
     fun setTrayBadgeEnabled(enabled: Boolean) {
         PreferencesUtil.set(PREFERENCES_TRAY_BADGE_ENABLED, enabled)
         _trayBadgeEnabled.update { enabled }
+    }
+
+    private val _trayMonochromeEnabled = MutableStateFlow(PreferencesUtil.get(PREFERENCES_TRAY_MONOCHROME_ENABLED, true))
+    val trayMonochromeEnabled = _trayMonochromeEnabled.asStateFlow()
+
+    fun setTrayMonochromeEnabled(enabled: Boolean) {
+        PreferencesUtil.set(PREFERENCES_TRAY_MONOCHROME_ENABLED, enabled)
+        _trayMonochromeEnabled.update { enabled }
     }
 
     fun getWindowSizeMode(): WindowSizeMode {
