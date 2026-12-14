@@ -55,14 +55,16 @@ import me.newbieeming.Config
 import me.newbieeming.ddmlib.AdbServerConnection
 import me.newbieeming.ddmlib.AdbServerStatus
 import me.newbieeming.ddmlib.DeviceConnection
-import me.newbieeming.model.Theme
 import me.newbieeming.screen.navigation.AppRoute
 import me.newbieeming.screen.navigation.CustomerRoute
 import me.newbieeming.screen.navigation.FileRoute
 import me.newbieeming.screen.navigation.HomeRoute
 import me.newbieeming.screen.navigation.NaviRoute
 import me.newbieeming.screen.navigation.SettingsRoute
-import me.newbieeming.theme.desktopColorScheme
+import me.newbieeming.theme.LocalDesktopTokens
+import me.newbieeming.theme.desktopTokensFor
+import me.newbieeming.theme.toMaterial3ColorScheme
+import me.newbieeming.theme.toMaterial3Shapes
 import me.newbieeming.util.WindowsTaskbarUtil
 import org.jetbrains.skiko.OS
 import org.jetbrains.skiko.hostOs
@@ -486,7 +488,12 @@ internal fun SystemTrayEffect(
                             )
                         }
                     }
-                    if (SwingUtilities.isLeftMouseButton(e) && !e.isPopupTrigger) {
+                    val isPopupButton = if (hostOs.isMacOS) {
+                        SwingUtilities.isLeftMouseButton(e) && !e.isPopupTrigger
+                    } else {
+                        SwingUtilities.isRightMouseButton(e) || e.isPopupTrigger
+                    }
+                    if (isPopupButton) {
                         suppressNextPopupOpen = popupVisible
                     }
                 }
@@ -496,7 +503,8 @@ internal fun SystemTrayEffect(
                         isLeftButton = SwingUtilities.isLeftMouseButton(e),
                         isRightButton = SwingUtilities.isRightMouseButton(e),
                         isPopupTrigger = e.isPopupTrigger,
-                        clickCount = e.clickCount
+                        clickCount = e.clickCount,
+                        os = hostOs
                     ) ?: return
 
                     when (action) {
@@ -563,12 +571,21 @@ private fun TrayPopupCard(
     snapshot: TrayMenuSnapshot,
     onDismiss: () -> Unit
 ) {
-    val dark = isSystemInDarkTheme()
-    val baseColor = if (dark) Theme.Night.color else Theme.Light.color
-    val scheme = baseColor.desktopColorScheme()
+    val preset by Config.themePreset.collectAsState()
+    val appearanceMode by Config.appearanceMode.collectAsState()
+    val systemDark = isSystemInDarkTheme()
+    val dark = when (appearanceMode) {
+        Config.AppearanceMode.System -> systemDark
+        Config.AppearanceMode.Light -> false
+        Config.AppearanceMode.Dark -> true
+    }
+    val tokens = desktopTokensFor(preset, dark)
+    val scheme = tokens.toMaterial3ColorScheme()
+    val shapes = tokens.toMaterial3Shapes()
     var deviceMenuExpanded by remember { mutableStateOf(false) }
 
-    MaterialTheme(colorScheme = scheme) {
+    CompositionLocalProvider(LocalDesktopTokens provides tokens) {
+        MaterialTheme(colorScheme = scheme, shapes = shapes) {
         val colors = MaterialTheme.colorScheme
         Surface(
             shape = RoundedCornerShape(16.dp),
@@ -940,6 +957,7 @@ private fun TrayPopupCard(
                 }
             }
         }
+        }
     }
 }
 
@@ -1027,11 +1045,20 @@ internal fun resolveTrayClickAction(
     isLeftButton: Boolean,
     isRightButton: Boolean,
     isPopupTrigger: Boolean,
-    clickCount: Int
-): TrayClickAction? = when {
-    isRightButton || isPopupTrigger -> TrayClickAction.RestoreWindow
-    isLeftButton && clickCount == 1 -> TrayClickAction.ShowPopup
-    else -> null
+    clickCount: Int,
+    os: OS = hostOs
+): TrayClickAction? = if (os.isMacOS) {
+    when {
+        isRightButton || isPopupTrigger -> TrayClickAction.RestoreWindow
+        isLeftButton && clickCount == 1 -> TrayClickAction.ShowPopup
+        else -> null
+    }
+} else {
+    when {
+        isRightButton || isPopupTrigger -> TrayClickAction.ShowPopup
+        isLeftButton && clickCount >= 1 -> TrayClickAction.RestoreWindow
+        else -> null
+    }
 }
 
 internal fun createPlatformTrayIconImage(

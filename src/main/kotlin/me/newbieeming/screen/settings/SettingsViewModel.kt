@@ -37,7 +37,6 @@ import me.newbieeming.util.PreferencesUtil.PREFERENCES_LOADING_MIN_DURATION_MS
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_PLATFORM_TOOLS_LICENSE
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_SCREENSHOT_SAVE_ENABLED
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_SCREENSHOT_SAVE_PATH
-import me.newbieeming.util.PreferencesUtil.PREFERENCES_TITLE_BAR_ALPHA
 import org.jetbrains.skiko.hostOs
 import kotlin.system.exitProcess
 
@@ -49,10 +48,12 @@ internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
             adbEnvironment = AdbConfiguration.environment,
             adbExecutable = DeviceManager.adbExecutablePath.value,
             installedTools = ManagedTool.entries.associateWith(ManagedTools::installedPath),
-            theme = Config.theme.value,
+            themePreset = Config.themePreset.value,
+            appearanceMode = Config.appearanceMode.value,
+            navBarPosition = Config.navBarPosition.value,
             screenshotSaveEnabled = PreferencesUtil.get(PREFERENCES_SCREENSHOT_SAVE_ENABLED, false),
             screenshotSavePath = screenshotSaveAbsolutePath,
-            titleBarAlpha = PreferencesUtil.get(PREFERENCES_TITLE_BAR_ALPHA, 0.8f),
+            titleBarAlpha = Config.titleBarAlpha.value,
             loadingMinDurationMs = PreferencesUtil.get(PREFERENCES_LOADING_MIN_DURATION_MS, 500),
             closeBehavior = Config.closeBehavior.value,
             trayBadgeEnabled = Config.trayBadgeEnabled.value,
@@ -63,7 +64,10 @@ internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
     )
 
     init {
-        viewModelScope.launch { Config.theme.collect { theme -> _uiState.update { it.copy(theme = theme) } } }
+        viewModelScope.launch { Config.themePreset.collect { preset -> _uiState.update { it.copy(themePreset = preset) } } }
+        viewModelScope.launch { Config.appearanceMode.collect { mode -> _uiState.update { it.copy(appearanceMode = mode) } } }
+        viewModelScope.launch { Config.navBarPosition.collect { position -> _uiState.update { it.copy(navBarPosition = position) } } }
+        viewModelScope.launch { Config.titleBarAlpha.collect { alpha -> _uiState.update { it.copy(titleBarAlpha = alpha) } } }
         viewModelScope.launch { Config.closeBehavior.collect { behavior -> _uiState.update { it.copy(closeBehavior = behavior) } } }
         viewModelScope.launch { Config.trayBadgeEnabled.collect { enabled -> _uiState.update { it.copy(trayBadgeEnabled = enabled) } } }
         viewModelScope.launch { Config.trayMonochromeEnabled.collect { enabled -> _uiState.update { it.copy(trayMonochromeEnabled = enabled) } } }
@@ -77,8 +81,13 @@ internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
     fun onEvent(event: SettingsUiEvent) {
         viewModelScope.launch {
             when (event) {
-                is SettingsUiEvent.ThemeSettings.UpdateTheme -> {
-                    Config.changeTheme(event.theme)
+                is SettingsUiEvent.ThemeSettings.UpdateThemePreset -> {
+                    Config.setThemePreset(event.preset)
+                    _uiState.update { it.copy(themePreset = event.preset) }
+                }
+                is SettingsUiEvent.ThemeSettings.UpdateAppearanceMode -> {
+                    Config.setAppearanceMode(event.mode)
+                    _uiState.update { it.copy(appearanceMode = event.mode) }
                 }
                 is SettingsUiEvent.AdbSettings -> changeAdb(event)
                 is SettingsUiEvent.DownloadTool -> installTool(event.tool)
@@ -103,6 +112,10 @@ internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
                     val value = event.ms.coerceAtLeast(0)
                     PreferencesUtil.set(PREFERENCES_LOADING_MIN_DURATION_MS, value)
                     _uiState.update { it.copy(loadingMinDurationMs = value) }
+                }
+                is SettingsUiEvent.WindowSettings.UpdateNavBarPosition -> {
+                    Config.setNavBarPosition(event.position)
+                    _uiState.update { it.copy(navBarPosition = event.position) }
                 }
                 is SettingsUiEvent.WindowSettings.UpdateCloseBehavior -> {
                     Config.setCloseBehavior(event.behavior)

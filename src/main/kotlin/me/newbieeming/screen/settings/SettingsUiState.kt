@@ -2,7 +2,6 @@ package me.newbieeming.screen.settings
 
 import me.newbieeming.Config
 import me.newbieeming.model.Environment
-import me.newbieeming.model.Theme
 import me.newbieeming.module.ManagedTool
 import me.newbieeming.module.ToolInstallProgress
 import me.newbieeming.module.UpdateInfo
@@ -11,7 +10,9 @@ internal data class SettingsUiState(
     val adbEnvironment: Environment,
     val adbExecutable: String?,
     val installedTools: Map<ManagedTool, String?>,
-    val theme: Theme,
+    val themePreset: Config.ThemePreset = Config.ThemePreset.PrecisionRuled,
+    val appearanceMode: Config.AppearanceMode = Config.AppearanceMode.System,
+    val navBarPosition: Config.NavBarPosition = Config.NavBarPosition.Top,
     val screenshotSaveEnabled: Boolean,
     val screenshotSavePath: String,
     val titleBarAlpha: Float,

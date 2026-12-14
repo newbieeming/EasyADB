@@ -1,16 +1,18 @@
 package me.newbieeming.screen.settings
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FolderOpen
@@ -21,6 +23,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.DpSize
@@ -30,13 +34,14 @@ import kotlinx.coroutines.launch
 import me.newbieeming.Config
 import me.newbieeming.LocalSnackbarHostState
 import me.newbieeming.component.AppUpdateDialog
-import me.newbieeming.component.DesktopFilterChip
 import me.newbieeming.component.uiString
 import me.newbieeming.model.Environment
-import me.newbieeming.model.Theme
 import me.newbieeming.module.ManagedTool
 import me.newbieeming.module.ManagedTools
 import me.newbieeming.module.ToolInstallProgress
+import me.newbieeming.screen.theme.RuledSegmentedControl
+import me.newbieeming.screen.theme.RuledSlider
+import me.newbieeming.theme.LocalDesktopTokens
 import me.newbieeming.util.PreferencesUtil
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_PLATFORM_TOOLS_LICENSE
 import org.jetbrains.skiko.hostOs
@@ -44,12 +49,16 @@ import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
+internal fun SettingsScreen(
+    onOpenTheme: () -> Unit = {},
+    viewModel: SettingsViewModel = viewModel()
+) {
+    val tokens = LocalDesktopTokens.current
     val state by viewModel.uiState.collectAsState()
     var confirmReset by remember { mutableStateOf(false) }
 
     val scrollState = rememberScrollState()
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().background(tokens.canvas)) {
         Box(
             Modifier.fillMaxSize().verticalScroll(scrollState),
             contentAlignment = Alignment.TopCenter
@@ -61,12 +70,7 @@ internal fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
                 AdbSettings(state, viewModel::onEvent)
 
                 SettingsSection(uiString("settings.appearance")) {
-                    Column(
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        ThemeSettings(state, viewModel::onEvent)
-                    }
+                    ThemeSettings(state, viewModel::onEvent, onOpenTheme)
                 }
 
                 SettingsSection(uiString("settings.window.section")) {
@@ -74,71 +78,72 @@ internal fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
                 }
 
                 SettingsSection(uiString("settings.files")) {
-                ToggleSetting(
-                    uiString("settings.screenshot.save.enable"), checked = state.screenshotSaveEnabled,
-                    onChange = { viewModel.onEvent(SettingsUiEvent.ScreenshotSettings.UpdateScreenshotSaveEnabled(it)) }
-                )
-                if (state.screenshotSaveEnabled) {
-                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                    Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                        SettingRow(uiString("settings.screenshot.save.path"), subtitle = state.screenshotSavePath) {
-                            TextButton(onClick = {
-                                viewModel.onEvent(SettingsUiEvent.ScreenshotSettings.UpdateScreenshotSavePath)
-                            }) { Text(uiString("settings.screenshot.save.select")) }
-                        }
-                    }
-                }
-            }
-
-            SettingsSection(uiString("settings.about")) {
-                Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                    val subtitle = buildString {
-                        append(Config.buildVersion)
-                        state.updateStatusMessage?.let { append(" · ").append(it) }
-                    }
-                    SettingRow(uiString("settings.appVersion"), subtitle = subtitle) {
-                        if (state.checkingUpdate) {
-                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                            Spacer(Modifier.width(8.dp))
-                        }
-                        FilledTonalButton(
-                            onClick = { viewModel.onEvent(SettingsUiEvent.UpdateSettings.CheckNow) },
-                            enabled = !state.checkingUpdate
-                        ) {
-                            Text(
-                                uiString(
-                                    if (state.checkingUpdate) "settings.update.checking"
-                                    else "settings.update.check"
-                                )
-                            )
-                        }
-                    }
-                }
-                state.updateError?.let { error ->
-                    Text(
-                        error,
-                        Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall
+                    ToggleSetting(
+                        uiString("settings.screenshot.save.enable"), checked = state.screenshotSaveEnabled,
+                        onChange = { viewModel.onEvent(SettingsUiEvent.ScreenshotSettings.UpdateScreenshotSaveEnabled(it)) }
                     )
+                    if (state.screenshotSaveEnabled) {
+                        SettingsDivider()
+                        Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                            SettingRow(uiString("settings.screenshot.save.path"), subtitle = state.screenshotSavePath) {
+                                TextButton(onClick = {
+                                    viewModel.onEvent(SettingsUiEvent.ScreenshotSettings.UpdateScreenshotSavePath)
+                                }) { Text(uiString("settings.screenshot.save.select")) }
+                            }
+                        }
+                    }
                 }
-                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                ToggleSetting(
-                    uiString("settings.update.autoCheck"),
-                    checked = state.autoCheckUpdates,
-                    onChange = { viewModel.onEvent(SettingsUiEvent.UpdateSettings.SetAutoCheck(it)) }
-                )
-                HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                    SettingRow(uiString("settings.resetPreferences"), subtitle = uiString("settings.resetDescription")) {
-                        OutlinedButton(
-                            onClick = { confirmReset = true },
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
-                        ) { Text(uiString("settings.resetPreferences")) }
+
+                SettingsSection(uiString("settings.about")) {
+                    Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                        val subtitle = buildString {
+                            append(Config.buildVersion)
+                            state.updateStatusMessage?.let { append(" · ").append(it) }
+                        }
+                        SettingRow(uiString("settings.appVersion"), subtitle = subtitle) {
+                            if (state.checkingUpdate) {
+                                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(8.dp))
+                            }
+                            FilledTonalButton(
+                                onClick = { viewModel.onEvent(SettingsUiEvent.UpdateSettings.CheckNow) },
+                                enabled = !state.checkingUpdate
+                            ) {
+                                Text(
+                                    uiString(
+                                        if (state.checkingUpdate) "settings.update.checking"
+                                        else "settings.update.check"
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    state.updateError?.let { error ->
+                        Text(
+                            error,
+                            Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                            color = tokens.statusDanger,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    SettingsDivider()
+                    ToggleSetting(
+                        uiString("settings.update.autoCheck"),
+                        checked = state.autoCheckUpdates,
+                        onChange = { viewModel.onEvent(SettingsUiEvent.UpdateSettings.SetAutoCheck(it)) }
+                    )
+                    SettingsDivider()
+                    Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+                        SettingRow(uiString("settings.resetPreferences"), subtitle = uiString("settings.resetDescription")) {
+                            OutlinedButton(
+                                onClick = { confirmReset = true },
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = tokens.statusDanger),
+                                border = BorderStroke(1.dp, tokens.statusDanger.copy(alpha = 0.5f))
+                            ) { Text(uiString("settings.resetPreferences")) }
+                        }
                     }
                 }
             }
-        }
         }
         VerticalScrollbar(
             adapter = rememberScrollbarAdapter(scrollState),
@@ -177,7 +182,7 @@ internal fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
 private fun AdbSettings(state: SettingsUiState, onEvent: (SettingsUiEvent) -> Unit) {
     var showLicense by remember { mutableStateOf(false) }
     val busy = state.switchingAdb || state.toolDownload != null
-    val colors = MaterialTheme.colorScheme
+    val tokens = LocalDesktopTokens.current
     val uriHandler = LocalUriHandler.current
     val snackbar = LocalSnackbarHostState.current
     val scope = rememberCoroutineScope()
@@ -192,97 +197,97 @@ private fun AdbSettings(state: SettingsUiState, onEvent: (SettingsUiEvent) -> Un
     }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(24.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            EnvironmentHeading(uiString("settings.adb.section"))
-            Surface(shape = MaterialTheme.shapes.large, color = colors.surfaceContainerLow) {
-                Column {
-                    ListItem(
-                        headlineContent = { Text(uiString("settings.adb.executable")) },
-                        supportingContent = {
-                            SelectionContainer {
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(state.adbExecutable ?: uiString("settings.adb.notFound"))
-                                    state.adbVersion?.let { Text(uiString("settings.adb.version", it)) }
-                                }
-                            }
-                        },
-                        leadingContent = { Icon(Icons.Outlined.Terminal, contentDescription = null) },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-                    )
-                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                    Column(
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(uiString("settings.adb.source"), style = MaterialTheme.typography.labelLarge)
-                        SingleChoiceSegmentedButtonRow {
-                            Environment.entries.forEachIndexed { index, option ->
-                                SegmentedButton(
-                                    selected = option == state.adbEnvironment,
-                                    enabled = !busy && (option != Environment.Managed ||
-                                        state.installedTools[ManagedTool.PlatformTools] != null),
-                                    onClick = { onEvent(SettingsUiEvent.AdbSettings.UpdateAdbEnv(option)) },
-                                    shape = SegmentedButtonDefaults.itemShape(index, Environment.entries.size)
-                                ) { Text(uiString(option.labelKey)) }
-                            }
+        SettingsSection(uiString("settings.adb.section")) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(Icons.Outlined.Terminal, contentDescription = null, tint = tokens.muted, modifier = Modifier.size(20.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(uiString("settings.adb.executable"), style = MaterialTheme.typography.bodyLarge, color = tokens.ink)
+                    SelectionContainer {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(state.adbExecutable ?: uiString("settings.adb.notFound"), style = MaterialTheme.typography.bodySmall, color = tokens.muted)
+                            state.adbVersion?.let { Text(uiString("settings.adb.version", it), style = MaterialTheme.typography.bodySmall, color = tokens.muted) }
                         }
-                        val hint = when {
-                            state.adbExecutable != null -> "settings.adb.remembered"
-                            state.adbEnvironment == Environment.Custom -> "settings.adb.customMissing"
-                            state.adbEnvironment == Environment.Managed -> "settings.adb.managedMissing"
-                            else -> "settings.adb.systemMissing"
-                        }
-                        Text(
-                            uiString(hint), style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant
-                        )
-                        if (state.switchingAdb) LinearProgressIndicator(Modifier.fillMaxWidth())
-                        state.adbError?.let {
-                            Text(it, style = MaterialTheme.typography.bodySmall, color = colors.error)
-                        }
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = { onEvent(SettingsUiEvent.AdbSettings.Check) }, enabled = !busy
-                            ) { Text(uiString("settings.adb.check")) }
-                            if (state.adbEnvironment == Environment.Custom) {
-                                TextButton(
-                                    onClick = { onEvent(SettingsUiEvent.AdbSettings.UpdateCustomerAdb) }, enabled = !busy
-                                ) { Text(uiString("settings.adb.selectExecutable")) }
-                            }
-                        }
+                    }
+                }
+            }
+            SettingsDivider()
+            Column(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(uiString("settings.adb.source"), style = MaterialTheme.typography.labelLarge, color = tokens.ink)
+                RuledSegmentedControl(
+                    options = Environment.entries,
+                    selected = state.adbEnvironment,
+                    labelFor = { uiString(it.labelKey) },
+                    enabled = !busy,
+                    enabledFor = { option ->
+                        option != Environment.Managed || state.installedTools[ManagedTool.PlatformTools] != null
+                    },
+                    onSelect = { onEvent(SettingsUiEvent.AdbSettings.UpdateAdbEnv(it)) }
+                )
+                val hint = when {
+                    state.adbExecutable != null -> "settings.adb.remembered"
+                    state.adbEnvironment == Environment.Custom -> "settings.adb.customMissing"
+                    state.adbEnvironment == Environment.Managed -> "settings.adb.managedMissing"
+                    else -> "settings.adb.systemMissing"
+                }
+                Text(
+                    uiString(hint), style = MaterialTheme.typography.bodySmall,
+                    color = tokens.muted
+                )
+                if (state.switchingAdb) LinearProgressIndicator(Modifier.fillMaxWidth())
+                state.adbError?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = tokens.statusDanger)
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { onEvent(SettingsUiEvent.AdbSettings.Check) },
+                        enabled = !busy,
+                        shape = RoundedCornerShape(tokens.controlRadius),
+                        border = BorderStroke(1.dp, tokens.rule),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) { Text(uiString("settings.adb.check"), color = tokens.ink) }
+                    if (state.adbEnvironment == Environment.Custom) {
+                        TextButton(
+                            onClick = { onEvent(SettingsUiEvent.AdbSettings.UpdateCustomerAdb) },
+                            enabled = !busy,
+                            shape = RoundedCornerShape(tokens.controlRadius),
+                            modifier = Modifier.height(32.dp)
+                        ) { Text(uiString("settings.adb.selectExecutable")) }
                     }
                 }
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            EnvironmentHeading(uiString("settings.tools.title"))
-            Surface(shape = MaterialTheme.shapes.large, color = colors.surfaceContainerLow) {
-                Column {
-                    ManagedTool.entries.forEachIndexed { index, tool ->
-                        if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                        ToolInstallRow(
-                            tool, state,
-                            onDownload = {
-                                if (tool == ManagedTool.PlatformTools &&
-                                    !PreferencesUtil.get(PREFERENCES_PLATFORM_TOOLS_LICENSE, false)
-                                ) {
-                                    showLicense = true
-                                } else {
-                                    onEvent(SettingsUiEvent.DownloadTool(tool))
-                                }
-                            },
-                            onCancel = { onEvent(SettingsUiEvent.CancelToolDownload) },
-                            onSelectFolder = { onEvent(SettingsUiEvent.SelectToolFolder(tool)) },
-                            onHelp = {
-                                openLink(
-                                    if (tool == ManagedTool.Scrcpy) "https://github.com/Genymobile/scrcpy" else
-                                        "https://developer.android.com/tools/releases/platform-tools#downloads"
-                                )
-                            }
+        SettingsSection(uiString("settings.tools.title")) {
+            ManagedTool.entries.forEachIndexed { index, tool ->
+                if (index > 0) SettingsDivider()
+                ToolInstallRow(
+                    tool, state,
+                    onDownload = {
+                        if (tool == ManagedTool.PlatformTools &&
+                            !PreferencesUtil.get(PREFERENCES_PLATFORM_TOOLS_LICENSE, false)
+                        ) {
+                            showLicense = true
+                        } else {
+                            onEvent(SettingsUiEvent.DownloadTool(tool))
+                        }
+                    },
+                    onCancel = { onEvent(SettingsUiEvent.CancelToolDownload) },
+                    onSelectFolder = { onEvent(SettingsUiEvent.SelectToolFolder(tool)) },
+                    onHelp = {
+                        openLink(
+                            if (tool == ManagedTool.Scrcpy) "https://github.com/Genymobile/scrcpy" else
+                                "https://developer.android.com/tools/releases/platform-tools#downloads"
                         )
                     }
-                }
+                )
             }
         }
     }
@@ -312,19 +317,35 @@ private fun AdbSettings(state: SettingsUiState, onEvent: (SettingsUiEvent) -> Un
 
 @Composable
 private fun SettingsSection(title: String, content: @Composable ColumnScope.() -> Unit) {
+    val tokens = LocalDesktopTokens.current
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         EnvironmentHeading(title)
-        Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Surface(
+            shape = RoundedCornerShape(tokens.surfaceRadius),
+            color = tokens.card,
+            border = BorderStroke(1.dp, tokens.rule)
+        ) {
             Column(Modifier.fillMaxWidth(), content = content)
         }
     }
 }
 
 @Composable
+private fun SettingsDivider() {
+    val tokens = LocalDesktopTokens.current
+    HorizontalDivider(
+        modifier = Modifier.padding(horizontal = 16.dp),
+        thickness = 1.dp,
+        color = tokens.rule
+    )
+}
+
+@Composable
 private fun EnvironmentHeading(label: String) {
+    val tokens = LocalDesktopTokens.current
     Text(
         label, Modifier.padding(start = 4.dp),
-        style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary
+        style = MaterialTheme.typography.titleSmall, color = tokens.accent
     )
 }
 
@@ -337,6 +358,7 @@ private fun ToolInstallRow(
     onSelectFolder: () -> Unit,
     onHelp: () -> Unit
 ) {
+    val tokens = LocalDesktopTokens.current
     val progress = state.toolDownload?.takeIf { it.first == tool }?.second
     val installed = state.installedTools[tool]
     val available = ManagedTools.archive(tool) != null
@@ -351,60 +373,74 @@ private fun ToolInstallRow(
     }
 
     Column {
-        ListItem(
-            headlineContent = { Text(tool.title) },
-            supportingContent = { SelectionContainer { Text(details) } },
-            leadingContent = {
-                Icon(
-                    if (tool == ManagedTool.PlatformTools) Icons.Outlined.Build else Icons.Outlined.PhoneAndroid,
-                    contentDescription = null
-                )
-            },
-            trailingContent = {
-                val busy = state.toolDownload != null || state.switchingAdb
-                when {
-                    progress != null -> TextButton(onClick = onCancel) { Text(uiString("button.cancel")) }
-                    installed != null -> Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (tool == ManagedTool.Scrcpy) {
-                            TextButton(onClick = onSelectFolder, enabled = !busy) {
-                                Icon(Icons.Outlined.FolderOpen, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(uiString("settings.tools.selectFolder"))
-                            }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Icon(
+                if (tool == ManagedTool.PlatformTools) Icons.Outlined.Build else Icons.Outlined.PhoneAndroid,
+                contentDescription = null,
+                tint = tokens.muted,
+                modifier = Modifier.size(20.dp)
+            )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(tool.title, style = MaterialTheme.typography.bodyLarge, color = tokens.ink)
+                SelectionContainer { Text(details, style = MaterialTheme.typography.bodySmall, color = tokens.muted) }
+            }
+            val busy = state.toolDownload != null || state.switchingAdb
+            when {
+                progress != null -> TextButton(onClick = onCancel) { Text(uiString("button.cancel")) }
+                installed != null -> Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (tool == ManagedTool.Scrcpy) {
+                        TextButton(onClick = onSelectFolder, enabled = !busy) {
+                            Icon(Icons.Outlined.FolderOpen, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(uiString("settings.tools.selectFolder"))
                         }
-                        Text(
-                            uiString("settings.tools.installed"),
-                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                     }
-                    else -> Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (tool == ManagedTool.Scrcpy) {
-                            TextButton(onClick = onSelectFolder, enabled = !busy) {
-                                Icon(Icons.Outlined.FolderOpen, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(uiString("settings.tools.selectFolder"))
-                            }
+                    Text(
+                        uiString("settings.tools.installed"),
+                        style = MaterialTheme.typography.labelMedium, color = tokens.muted
+                    )
+                }
+                else -> Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (tool == ManagedTool.Scrcpy) {
+                        TextButton(onClick = onSelectFolder, enabled = !busy) {
+                            Icon(Icons.Outlined.FolderOpen, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(uiString("settings.tools.selectFolder"))
                         }
-                        if (available) {
-                            FilledTonalButton(onClick = onDownload, enabled = !busy) {
-                                Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(uiString("settings.tools.download"))
-                            }
-                        } else {
-                            TextButton(onClick = onHelp) { Text(uiString("settings.tools.help")) }
+                    }
+                    if (available) {
+                        Button(
+                            onClick = onDownload,
+                            enabled = !busy,
+                            shape = RoundedCornerShape(tokens.controlRadius),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = tokens.controlFill,
+                                contentColor = tokens.ink
+                            ),
+                            border = BorderStroke(1.dp, tokens.rule),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(uiString("settings.tools.download"))
                         }
+                    } else {
+                        TextButton(onClick = onHelp) { Text(uiString("settings.tools.help")) }
                     }
                 }
-            },
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-        )
+            }
+        }
         if (progress != null) {
             val fraction = (progress as? ToolInstallProgress.Downloading)?.fraction
             val modifier = Modifier.fillMaxWidth().padding(start = 56.dp, end = 16.dp, bottom = 12.dp)
@@ -413,57 +449,116 @@ private fun ToolInstallRow(
         error?.let {
             Text(
                 it, Modifier.padding(start = 56.dp, end = 16.dp, bottom = 12.dp),
-                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall
+                color = tokens.statusDanger, style = MaterialTheme.typography.bodySmall
             )
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ThemeSettings(state: SettingsUiState, onEvent: (SettingsUiEvent) -> Unit) {
-    Text(uiString("theme.setting"), style = MaterialTheme.typography.labelLarge)
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+private fun ThemeSettings(
+    state: SettingsUiState,
+    onEvent: (SettingsUiEvent) -> Unit,
+    onOpenTheme: () -> Unit
+) {
+    val tokens = LocalDesktopTokens.current
+
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        for (theme in Config.themeList) {
-            val selected = theme == state.theme
-            DesktopFilterChip(
-                selected = selected,
-                onClick = { onEvent(SettingsUiEvent.ThemeSettings.UpdateTheme(theme)) },
-                label = { Text(theme.label) },
-                leadingIcon = when {
-                    selected -> ({ Icon(Icons.Default.Check, null, Modifier.size(FilterChipDefaults.IconSize)) })
-                    theme is Theme.Other -> ({ ThemeSwatch(theme.color.primary) })
-                    else -> null
-                },
-                trailingIcon = if (selected && theme is Theme.Other) ({ ThemeSwatch(theme.color.primary) }) else null
-            )
-        }
+        Text(uiString("settings.nav.position"), style = MaterialTheme.typography.labelLarge, color = tokens.ink)
+        Text(uiString("settings.nav.position.desc"), style = MaterialTheme.typography.bodySmall, color = tokens.muted)
+        RuledSegmentedControl(
+            options = Config.NavBarPosition.entries,
+            selected = state.navBarPosition,
+            labelFor = { uiString(it.titleKey) },
+            onSelect = { onEvent(SettingsUiEvent.WindowSettings.UpdateNavBarPosition(it)) }
+        )
+    }
+    SettingsDivider()
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(uiString("theme.setting"), style = MaterialTheme.typography.labelLarge, color = tokens.ink)
+        RuledSegmentedControl(
+            options = Config.AppearanceMode.entries,
+            selected = state.appearanceMode,
+            labelFor = { uiString(it.titleKey) },
+            onSelect = { onEvent(SettingsUiEvent.ThemeSettings.UpdateAppearanceMode(it)) }
+        )
+    }
+    SettingsDivider()
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(uiString("theme.section.presets"), style = MaterialTheme.typography.labelLarge, color = tokens.ink)
+        RuledSegmentedControl(
+            options = Config.ThemePreset.entries,
+            selected = state.themePreset,
+            labelFor = { uiString(it.titleKey) },
+            onSelect = { onEvent(SettingsUiEvent.ThemeSettings.UpdateThemePreset(it)) }
+        )
+    }
+    SettingsDivider()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(onClick = onOpenTheme)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = uiString("settings.appearance.openTheme"),
+            style = MaterialTheme.typography.bodyMedium,
+            color = tokens.accent,
+            modifier = Modifier.weight(1f).padding(end = 12.dp)
+        )
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = tokens.accent,
+            modifier = Modifier.size(18.dp)
+        )
     }
     if (hostOs.isMacOS || hostOs.isWindows) {
-        var opacity by remember(state.titleBarAlpha) { mutableStateOf(state.titleBarAlpha) }
-        Text(
-            uiString("settings.titlebar.alphaValue", (opacity * 100).roundToInt()),
-            style = MaterialTheme.typography.bodyMedium
-        )
-        Slider(
-            value = opacity,
-            onValueChange = { opacity = it },
-            onValueChangeFinished = { onEvent(SettingsUiEvent.TitleBarSettings.UpdateTitleBarAlpha(opacity)) },
-            modifier = Modifier.widthIn(max = 400.dp).fillMaxWidth()
-        )
+        SettingsDivider()
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            val sliderState = remember(state.titleBarAlpha) {
+                SliderState(
+                    value = state.titleBarAlpha.coerceIn(0.4f, 1f),
+                    trackRange = 0.4f..1f
+                )
+            }
+            Text(
+                uiString("settings.titlebar.alphaValue", (sliderState.value * 100).roundToInt()),
+                style = MaterialTheme.typography.bodyMedium,
+                color = tokens.ink
+            )
+            RuledSlider(
+                state = sliderState,
+                onValueChange = { sliderState.value = it },
+                onValueChangeFinished = {
+                    onEvent(SettingsUiEvent.TitleBarSettings.UpdateTitleBarAlpha(sliderState.value))
+                },
+                modifier = Modifier.width(260.dp)
+            )
+        }
     }
-}
-
-@Composable
-private fun ThemeSwatch(color: Color) {
-    Box(Modifier.size(16.dp).background(color, CircleShape))
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun WindowSettings(state: SettingsUiState, onEvent: (SettingsUiEvent) -> Unit) {
+    val tokens = LocalDesktopTokens.current
     val windowState by Config.windowState.collectAsState()
     var mode by remember { mutableStateOf(Config.getWindowSizeMode()) }
     val saved = remember { Config.getCustomWindowSizeDp() }
@@ -474,7 +569,9 @@ private fun WindowSettings(state: SettingsUiState, onEvent: (SettingsUiEvent) ->
         val w = width.toIntOrNull()
         val h = height.toIntOrNull()
         if (w != null && w > 0 && h != null && h > 0) {
-            val size = DpSize(w.dp, h.dp)
+            val size = Config.clampWindowSize(DpSize(w.dp, h.dp))
+            width = size.width.value.roundToInt().toString()
+            height = size.height.value.roundToInt().toString()
             Config.saveCustomWindowSizeDp(size)
             Config.updateWindowSize(size)
         }
@@ -484,29 +581,26 @@ private fun WindowSettings(state: SettingsUiState, onEvent: (SettingsUiEvent) ->
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Text(uiString("settings.window.size"), style = MaterialTheme.typography.labelLarge)
+        Text(uiString("settings.window.size"), style = MaterialTheme.typography.labelLarge, color = tokens.ink)
         val choices = listOf(
             Config.WindowSizeMode.Follow to "settings.window.mode.follow",
             Config.WindowSizeMode.Remember to "settings.window.mode.remember",
             Config.WindowSizeMode.Custom to "settings.window.mode.custom"
         )
-        SingleChoiceSegmentedButtonRow {
-            choices.forEachIndexed { index, (choice, key) ->
-                SegmentedButton(
-                    selected = mode == choice,
-                    onClick = {
-                        mode = choice
-                        Config.setWindowSizeMode(choice)
-                        when (choice) {
-                            Config.WindowSizeMode.Follow -> Config.updateWindowSize(Config.defaultWindowSizeDp)
-                            Config.WindowSizeMode.Remember -> Config.saveRememberWindowSizeDp(windowState.size)
-                            Config.WindowSizeMode.Custom -> applySize()
-                        }
-                    },
-                    shape = SegmentedButtonDefaults.itemShape(index, choices.size)
-                ) { Text(uiString(key)) }
+        RuledSegmentedControl(
+            options = choices.map { it.first },
+            selected = mode,
+            labelFor = { choice -> uiString(choices.first { it.first == choice }.second) },
+            onSelect = { choice ->
+                mode = choice
+                Config.setWindowSizeMode(choice)
+                when (choice) {
+                    Config.WindowSizeMode.Follow -> Config.updateWindowSize(Config.defaultWindowSizeDp)
+                    Config.WindowSizeMode.Remember -> Config.saveRememberWindowSizeDp(windowState.size)
+                    Config.WindowSizeMode.Custom -> applySize()
+                }
             }
-        }
+        )
         if (mode == Config.WindowSizeMode.Custom) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
@@ -524,88 +618,97 @@ private fun WindowSettings(state: SettingsUiState, onEvent: (SettingsUiEvent) ->
             }
         }
     }
-    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+    SettingsDivider()
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text(uiString("settings.window.closeBehavior"), style = MaterialTheme.typography.labelLarge)
+        Text(uiString("settings.window.closeBehavior"), style = MaterialTheme.typography.labelLarge, color = tokens.ink)
         val closeOptions = listOf(
             Config.CloseBehavior.Ask to "settings.window.closeBehavior.ask",
             Config.CloseBehavior.MinimizeToTray to "settings.window.closeBehavior.tray",
             Config.CloseBehavior.Exit to "settings.window.closeBehavior.exit"
         )
-        SingleChoiceSegmentedButtonRow {
-            closeOptions.forEachIndexed { index, (option, key) ->
-                SegmentedButton(
-                    selected = state.closeBehavior == option,
-                    onClick = { onEvent(SettingsUiEvent.WindowSettings.UpdateCloseBehavior(option)) },
-                    shape = SegmentedButtonDefaults.itemShape(index, closeOptions.size)
-                ) { Text(uiString(key)) }
-            }
-        }
+        RuledSegmentedControl(
+            options = closeOptions.map { it.first },
+            selected = state.closeBehavior,
+            labelFor = { option -> uiString(closeOptions.first { it.first == option }.second) },
+            onSelect = { option -> onEvent(SettingsUiEvent.WindowSettings.UpdateCloseBehavior(option)) }
+        )
     }
-    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+    SettingsDivider()
     ToggleSetting(
         uiString("settings.window.trayBadge"),
         checked = state.trayBadgeEnabled,
         onChange = { onEvent(SettingsUiEvent.WindowSettings.UpdateTrayBadge(it)) }
     )
-    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+    SettingsDivider()
     ToggleSetting(
         uiString("settings.window.trayMonochrome"),
         checked = state.trayMonochromeEnabled,
         onChange = { onEvent(SettingsUiEvent.WindowSettings.UpdateTrayMonochrome(it)) }
     )
-    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+    SettingsDivider()
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text(uiString("settings.debug.defaultTab"), style = MaterialTheme.typography.labelLarge)
-        SingleChoiceSegmentedButtonRow {
-            Config.DebugDefaultTab.entries.forEachIndexed { index, tab ->
-                SegmentedButton(
-                    selected = state.debugDefaultTab == tab,
-                    onClick = { onEvent(SettingsUiEvent.DebugSettings.UpdateDefaultTab(tab)) },
-                    shape = SegmentedButtonDefaults.itemShape(index, Config.DebugDefaultTab.entries.size)
-                ) { Text(uiString(tab.titleKey), maxLines = 1) }
-            }
-        }
+        Text(uiString("settings.debug.defaultTab"), style = MaterialTheme.typography.labelLarge, color = tokens.ink)
+        RuledSegmentedControl(
+            options = Config.DebugDefaultTab.entries,
+            selected = state.debugDefaultTab,
+            labelFor = { uiString(it.titleKey) },
+            onSelect = { tab -> onEvent(SettingsUiEvent.DebugSettings.UpdateDefaultTab(tab)) }
+        )
     }
-    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+    SettingsDivider()
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        var durationMs by remember(state.loadingMinDurationMs) {
-            mutableStateOf(state.loadingMinDurationMs.coerceIn(0, 2000).toFloat())
+        val sliderState = remember(state.loadingMinDurationMs) {
+            SliderState(
+                value = state.loadingMinDurationMs.coerceIn(0, 2000).toFloat(),
+                steps = 19,
+                trackRange = 0f..2000f
+            )
         }
         Text(
-            uiString("settings.loading.minDuration.value", durationMs.roundToInt()),
-            style = MaterialTheme.typography.bodyMedium
+            uiString("settings.loading.minDuration.value", ((sliderState.value / 100f).roundToInt() * 100)),
+            style = MaterialTheme.typography.bodyMedium,
+            color = tokens.ink
         )
-        Slider(
-            value = durationMs,
-            onValueChange = { durationMs = (it / 100f).roundToInt() * 100f },
+        RuledSlider(
+            state = sliderState,
+            onValueChange = { sliderState.value = (it / 100f).roundToInt() * 100f },
             onValueChangeFinished = {
-                onEvent(SettingsUiEvent.LoadingSettings.UpdateLoadingMinDuration(durationMs.roundToInt()))
+                onEvent(SettingsUiEvent.LoadingSettings.UpdateLoadingMinDuration((sliderState.value / 100f).roundToInt() * 100))
             },
-            valueRange = 0f..2000f,
-            steps = 19,
-            modifier = Modifier.widthIn(max = 400.dp).fillMaxWidth()
+            modifier = Modifier.width(260.dp)
         )
     }
 }
 
 @Composable
 private fun ToggleSetting(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    ListItem(
-        modifier = Modifier.toggleable(value = checked, role = Role.Switch, onValueChange = onChange),
-        headlineContent = { Text(label) },
-        trailingContent = { Switch(checked, onCheckedChange = null) },
-        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-    )
+    val tokens = LocalDesktopTokens.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onChange)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = tokens.ink,
+            modifier = Modifier.weight(1f).padding(end = 12.dp)
+        )
+        Switch(checked, onCheckedChange = null)
+    }
 }
 
 @Composable
@@ -614,15 +717,16 @@ private fun SettingRow(
     subtitle: String? = null,
     actions: @Composable RowScope.() -> Unit = {}
 ) {
+    val tokens = LocalDesktopTokens.current
     FlowRow(
         Modifier.fillMaxWidth().padding(vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Column(Modifier.weight(1f).widthIn(min = 150.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(label, style = MaterialTheme.typography.bodyLarge)
+            Text(label, style = MaterialTheme.typography.bodyLarge, color = tokens.ink)
             if (subtitle != null) {
-                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = tokens.muted)
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp), content = actions)

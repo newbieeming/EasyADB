@@ -1,10 +1,17 @@
 package me.newbieeming.screen.customer
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.VerticalScrollbar
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.rememberScrollbarAdapter
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.outlined.Download
@@ -18,8 +25,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import me.newbieeming.LocalSnackbarHostState
 import me.newbieeming.component.WorkspaceEmpty
@@ -32,13 +44,15 @@ import me.newbieeming.screen.customer.widget.ButtonGroupWidget
 import me.newbieeming.screen.customer.widget.InputSendWidget
 import me.newbieeming.screen.customer.widget.ShellSendWidget
 import me.newbieeming.screen.empty.EmptyScreen
+import me.newbieeming.theme.LocalDesktopTokens
 
 @Composable
-fun CustomerScreen() {
+fun CustomerScreen(onOpenSettings: () -> Unit = {}) {
     val viewModel: CustomerViewModel = viewModel()
     val state by viewModel.uiState.collectAsState()
     val device by DeviceManager.device.collectAsState()
     val snackbar = LocalSnackbarHostState.current
+    val tokens = LocalDesktopTokens.current
     var configurationOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.toast) {
@@ -48,18 +62,32 @@ fun CustomerScreen() {
         }
     }
 
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        Column(Modifier.widthIn(max = 1160.dp).fillMaxSize()) {
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.End
-            ) {
+    Column(Modifier.fillMaxSize().background(tokens.canvas)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .background(tokens.panel)
+                .padding(horizontal = 16.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.End
+        ) {
             Box {
-                OutlinedButton(onClick = { configurationOpen = true }) {
-                    Icon(Icons.Outlined.Settings, null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(uiString("customer.configuration"))
-                    Icon(Icons.Default.ArrowDropDown, null)
+                Surface(
+                    onClick = { configurationOpen = true },
+                    shape = RoundedCornerShape(tokens.controlRadius),
+                    color = tokens.card,
+                    border = BorderStroke(1.dp, tokens.rule),
+                    modifier = Modifier.height(30.dp).pointerHoverIcon(PointerIcon.Hand)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(Icons.Outlined.Settings, null, tint = tokens.muted, modifier = Modifier.size(14.dp))
+                        Text(uiString("customer.configuration"), fontSize = 12.sp, color = tokens.ink)
+                        Icon(Icons.Default.ArrowDropDown, null, tint = tokens.muted, modifier = Modifier.size(16.dp))
+                    }
                 }
                 DropdownMenu(configurationOpen, onDismissRequest = { configurationOpen = false }) {
                     val actions = listOf(
@@ -69,28 +97,33 @@ fun CustomerScreen() {
                     )
                     actions.forEach { (label, icon, event) ->
                         DropdownMenuItem(
-                            text = { Text(uiString(label)) }, leadingIcon = { Icon(icon, null) },
+                            text = { Text(uiString(label)) },
+                            leadingIcon = { Icon(icon, null) },
                             onClick = { configurationOpen = false; viewModel.onEvent(event) }
                         )
                     }
                 }
             }
         }
+        HorizontalDivider(thickness = 1.dp, color = tokens.rule)
+
         val target = device
         if (target == null) {
-            EmptyScreen()
+            EmptyScreen(onOpenSettings = onOpenSettings)
         } else if (state.configList.isEmpty()) {
             WorkspaceEmpty(Icons.Outlined.Terminal, uiString("customer.empty"), modifier = Modifier.fillMaxSize())
         } else {
+            val gridState = rememberLazyGridState()
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                 val columns = if (maxWidth >= 740.dp) 2 else 1
                 val dispatch: (CustomerUiEvent) -> Unit = { event ->
                     if (event !is CustomerUiEvent.Command || DeviceManager.device.value === target) viewModel.onEvent(event)
                 }
                 LazyVerticalGrid(
+                    state = gridState,
                     columns = GridCells.Fixed(columns),
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 20.dp, top = 8.dp, end = 20.dp, bottom = 20.dp),
+                    contentPadding = PaddingValues(start = 24.dp, top = 16.dp, end = 24.dp, bottom = 20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -111,29 +144,37 @@ fun CustomerScreen() {
                         }
                     }
                 }
+                VerticalScrollbar(
+                    adapter = rememberScrollbarAdapter(gridState),
+                    modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 8.dp, horizontal = 3.dp)
+                )
             }
         }
-    }
     }
 }
 
 @Composable
 private fun QuickActionGroup(title: String, icon: ImageVector, content: @Composable () -> Unit) {
-    val colors = MaterialTheme.colorScheme
+    val tokens = LocalDesktopTokens.current
     Surface(
         Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        color = colors.surfaceContainerLow
+        shape = RoundedCornerShape(tokens.surfaceRadius),
+        color = tokens.card,
+        border = BorderStroke(1.dp, tokens.rule)
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Surface(
-                    shape = MaterialTheme.shapes.medium, color = colors.secondaryContainer,
-                    contentColor = colors.onSecondaryContainer
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(RoundedCornerShape(tokens.controlRadius))
+                        .background(tokens.controlFill)
+                        .border(1.dp, tokens.rule, RoundedCornerShape(tokens.controlRadius)),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(icon, null, Modifier.padding(8.dp).size(20.dp))
+                    Icon(icon, null, tint = tokens.muted, modifier = Modifier.size(15.dp))
                 }
-                Text(title, style = MaterialTheme.typography.titleMedium)
+                Text(title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = tokens.ink)
             }
             content()
         }

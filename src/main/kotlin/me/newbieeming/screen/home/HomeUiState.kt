@@ -12,6 +12,9 @@ data class HomeUiState(
     val batteryLevel: String? = null,
     val storage: HomeStorage? = null,
     val currentActivity: String? = null,
+    val isWireless: Boolean = false,
+    val pointerLocation: Boolean = false,
+    val showTouches: Boolean = false,
     val keyEventList: List<Triple<String, ImageVector, Int>> = emptyList(),
     val actionList: List<HomeActionItem> = emptyList()
 )

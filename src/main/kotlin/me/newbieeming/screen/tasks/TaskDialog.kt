@@ -1,8 +1,10 @@
 package me.newbieeming.screen.tasks
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
@@ -16,12 +18,17 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import me.newbieeming.component.uiString
+import me.newbieeming.theme.LocalDesktopTokens
 
 @Composable
 internal fun TaskDialog(
@@ -30,11 +37,13 @@ internal fun TaskDialog(
     onInstall: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val tokens = LocalDesktopTokens.current
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier.widthIn(max = 560.dp).fillMaxWidth(0.9f).heightIn(max = 620.dp),
-            shape = MaterialTheme.shapes.extraLarge,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh
+            shape = RoundedCornerShape(tokens.surfaceRadius + 4.dp),
+            color = tokens.panel,
+            border = BorderStroke(1.dp, tokens.rule)
         ) {
             TaskPanel(tasks, canInstall, onInstall, onDismiss, pane = false)
         }
@@ -52,40 +61,90 @@ internal fun TaskPanel(
 ) {
     val running = tasks.filter { it.status.active }
     val finished = tasks.filterNot { it.status.active }
-    val colors = MaterialTheme.colorScheme
+    val tokens = LocalDesktopTokens.current
+
     Surface(
         modifier = modifier,
-        color = if (pane) colors.surfaceContainerLow else colors.surfaceContainerHigh
+        color = tokens.panel
     ) {
-        Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp)) {
+        Column(Modifier.padding(horizontal = 18.dp, vertical = 12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(uiString("tasks.title"), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, uiString("action.close")) }
+                Text(
+                    text = uiString("tasks.title"),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = tokens.ink,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = onDismiss, modifier = Modifier.size(30.dp)) {
+                    Icon(Icons.Default.Close, uiString("action.close"), tint = tokens.muted, modifier = Modifier.size(16.dp))
+                }
             }
-            HorizontalDivider(color = colors.outlineVariant)
+            Spacer(Modifier.height(6.dp))
+            HorizontalDivider(thickness = 1.dp, color = tokens.rule)
+
             if (tasks.isEmpty()) {
                 Box(
                     Modifier.fillMaxWidth().then(if (pane) Modifier.weight(1f) else Modifier.heightIn(min = 112.dp)),
                     contentAlignment = Alignment.CenterStart
                 ) {
-                    Text(uiString("tasks.empty"), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                    Text(uiString("tasks.empty"), style = MaterialTheme.typography.bodyMedium, color = tokens.muted)
                 }
             } else {
                 LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = pane)) {
                     if (running.isNotEmpty()) {
                         item { TaskSection(uiString("task.running"), running.size) }
-                        items(running, key = { it.id }) { TaskEntry(it) }
+                        items(running, key = { it.id }) { entry ->
+                            TaskEntry(entry)
+                            HorizontalDivider(thickness = 1.dp, color = tokens.rule.copy(alpha = 0.5f))
+                        }
                     }
                     if (finished.isNotEmpty()) {
                         item { TaskSection(uiString("tasks.finished"), finished.size) }
-                        items(finished, key = { it.id }) { TaskEntry(it) }
+                        items(finished, key = { it.id }) { entry ->
+                            TaskEntry(entry)
+                            HorizontalDivider(thickness = 1.dp, color = tokens.rule.copy(alpha = 0.5f))
+                        }
                     }
                 }
             }
-            HorizontalDivider(color = colors.outlineVariant)
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.End) {
-                if (finished.isNotEmpty()) TextButton(onClick = AdbTasks::clearFinished) { Text(uiString("tasks.clear")) }
-                FilledTonalButton(onClick = onInstall, enabled = canInstall) { Text(uiString("task.install")) }
+
+            HorizontalDivider(thickness = 1.dp, color = tokens.rule)
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (finished.isNotEmpty()) {
+                    OutlinedButton(
+                        onClick = AdbTasks::clearFinished,
+                        shape = RoundedCornerShape(tokens.controlRadius),
+                        border = BorderStroke(1.dp, tokens.rule),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = tokens.card,
+                            contentColor = tokens.ink
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.height(32.dp).pointerHoverIcon(PointerIcon.Hand)
+                    ) {
+                        Text(uiString("tasks.clear"), fontSize = 12.sp)
+                    }
+                }
+                Button(
+                    onClick = onInstall,
+                    enabled = canInstall,
+                    shape = RoundedCornerShape(tokens.controlRadius),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = tokens.accent,
+                        contentColor = tokens.onAccent,
+                        disabledContainerColor = tokens.controlFill,
+                        disabledContentColor = tokens.muted.copy(alpha = 0.5f)
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    modifier = Modifier.height(32.dp).then(if (canInstall) Modifier.pointerHoverIcon(PointerIcon.Hand) else Modifier)
+                ) {
+                    Text(uiString("task.install"), fontSize = 12.sp)
+                }
             }
         }
     }
@@ -93,18 +152,20 @@ internal fun TaskPanel(
 
 @Composable
 private fun TaskSection(label: String, count: Int) {
+    val tokens = LocalDesktopTokens.current
     Row(
-        Modifier.fillMaxWidth().padding(top = 14.dp, bottom = 2.dp),
-        horizontalArrangement = Arrangement.SpaceBetween
+        Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
-        Text(count.toString(), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+        Text(label, color = tokens.accent, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+        Text(count.toString(), color = tokens.muted, style = MaterialTheme.typography.labelSmall)
     }
 }
 
 @Composable
 private fun TaskEntry(task: AdbTask) {
-    val colors = MaterialTheme.colorScheme
+    val tokens = LocalDesktopTokens.current
     var detailsVisible by remember(task.id) { mutableStateOf(false) }
     val icon = when (task.status) {
         TaskStatus.Completed -> Icons.Default.CheckCircle
@@ -116,24 +177,36 @@ private fun TaskEntry(task: AdbTask) {
             TaskType.Install -> Icons.Default.InstallDesktop
         }
     }
-    val statusColor = if (task.status == TaskStatus.Failed) colors.error else colors.onSurfaceVariant
+    val statusColor = when (task.status) {
+        TaskStatus.Completed -> tokens.statusOnline
+        TaskStatus.Failed -> tokens.statusDanger
+        TaskStatus.Running, TaskStatus.Cancelling -> tokens.accent
+        TaskStatus.Cancelled -> tokens.muted
+    }
+    val subtitleColor = if (task.status == TaskStatus.Failed) tokens.statusDanger else tokens.muted
     val progress = task.progress
-    Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Icon(icon, contentDescription = null, tint = statusColor, modifier = Modifier.padding(top = 2.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+
+    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Icon(icon, contentDescription = null, tint = statusColor, modifier = Modifier.padding(top = 2.dp).size(18.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(
                 progress?.filename ?: task.filename,
                 style = MaterialTheme.typography.titleSmall,
+                color = tokens.ink,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
                 "${uiString(task.type.labelKey)} · ${uiString(task.status.labelKey)} · ${task.serial}",
-                style = MaterialTheme.typography.bodySmall, color = statusColor
+                style = MaterialTheme.typography.bodySmall,
+                color = subtitleColor
             )
             Text(
-                task.target, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
-                maxLines = 2, overflow = TextOverflow.Ellipsis
+                task.target,
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.muted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
             if (task.status == TaskStatus.Running) {
                 val bytes = progress?.bytesTransferred
@@ -142,34 +215,72 @@ private fun TaskEntry(task: AdbTask) {
                     (bytes.toDouble() / total).toFloat().coerceIn(0f, 1f)
                 } else null
                 val bar = Modifier.fillMaxWidth().padding(top = 6.dp)
-                if (fraction != null) LinearProgressIndicator(progress = { fraction }, modifier = bar)
-                else LinearProgressIndicator(modifier = bar)
+                if (fraction != null) {
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        modifier = bar,
+                        color = tokens.accent,
+                        trackColor = tokens.rule
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        modifier = bar,
+                        color = tokens.accent,
+                        trackColor = tokens.rule
+                    )
+                }
                 val line = buildList {
                     if (task.itemCount > 1) add("${progress?.item ?: 1} / ${task.itemCount}")
                     if (bytes != null) add(if (total != null) "${fileSize(bytes)} / ${fileSize(total)}" else fileSize(bytes))
                     if (fraction != null) add("${(fraction * 100).toInt()}%")
                     progress?.bytesPerSecond?.let { add(uiString("units.speed", fileSize(it))) }
                 }.joinToString(" · ")
-                if (line.isNotEmpty()) Text(line, style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-                TextButton(onClick = { AdbTasks.cancel(task.id) }) {
-                    Text(uiString("button.cancel"))
+                if (line.isNotEmpty()) Text(line, style = MaterialTheme.typography.labelMedium, color = tokens.muted)
+                TextButton(
+                    onClick = { AdbTasks.cancel(task.id) },
+                    shape = RoundedCornerShape(tokens.controlRadius),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.height(28.dp)
+                ) {
+                    Text(uiString("button.cancel"), fontSize = 12.sp, color = tokens.statusDanger)
                 }
             } else if (task.status == TaskStatus.Cancelling) {
-                LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 6.dp))
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                    color = tokens.accent,
+                    trackColor = tokens.rule
+                )
             } else if (task.status == TaskStatus.Cancelled && task.type == TaskType.Install) {
-                Text(uiString("task.installCancelledHint"), style = MaterialTheme.typography.bodySmall)
+                Text(uiString("task.installCancelledHint"), style = MaterialTheme.typography.bodySmall, color = tokens.muted)
             } else if (!task.details.isNullOrBlank()) {
-                TextButton(onClick = { detailsVisible = !detailsVisible }) {
-                    Text(uiString(if (detailsVisible) "task.hideDetails" else "task.details"))
+                TextButton(
+                    onClick = { detailsVisible = !detailsVisible },
+                    shape = RoundedCornerShape(tokens.controlRadius),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.height(28.dp)
+                ) {
+                    Text(
+                        uiString(if (detailsVisible) "task.hideDetails" else "task.details"),
+                        fontSize = 12.sp,
+                        color = tokens.accent
+                    )
                 }
                 if (detailsVisible) {
-                    SelectionContainer {
-                        Text(
-                            task.details,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace,
-                            color = statusColor
-                        )
+                    Surface(
+                        shape = RoundedCornerShape(tokens.controlRadius),
+                        color = tokens.card,
+                        border = BorderStroke(1.dp, tokens.rule),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        SelectionContainer {
+                            Text(
+                                task.details,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = subtitleColor,
+                                modifier = Modifier.padding(8.dp)
+                            )
+                        }
                     }
                 }
             }

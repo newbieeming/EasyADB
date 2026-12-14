@@ -91,10 +91,10 @@ internal class LogcatViewModel : BaseViewModel<LogcatUiState>() {
         if (shouldRun) {
             if (streamJob?.isActive != true) {
                 _uiState.update { it.copy(entries = emptyList()) }
-                streamJob = viewModelScope.launch(Dispatchers.IO) { streamLogcat(device!!) }
+                streamJob = viewModelScope.launch(Dispatchers.IO) { streamLogcat(device) }
             }
             if (psJob?.isActive != true) {
-                psJob = viewModelScope.launch(Dispatchers.IO) { pollProcesses(device!!) }
+                psJob = viewModelScope.launch(Dispatchers.IO) { pollProcesses(device) }
             }
         } else {
             stopStreamJobs()

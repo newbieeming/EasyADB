@@ -36,6 +36,21 @@ object PreferencesUtil {
     const val PREFERENCES_THEME = "settings.theme"
 
     /**
+     * 主题方案（PrecisionRuled / ObsidianBlue / TransitIndigo）
+     */
+    const val PREFERENCES_THEME_PRESET = "settings.theme.preset"
+
+    /**
+     * 明暗外观模式（System / Light / Dark）
+     */
+    const val PREFERENCES_APPEARANCE_MODE = "settings.theme.appearance_mode"
+
+    /**
+     * 导航菜单栏位置（Left / Top）
+     */
+    const val PREFERENCES_NAV_BAR_POSITION = "settings.nav.position"
+
+    /**
      * 标题栏透明度（0.0f ~ 1.0f）
      */
     const val PREFERENCES_TITLE_BAR_ALPHA = "settings.title_bar_alpha"

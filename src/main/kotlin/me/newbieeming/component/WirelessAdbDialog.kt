@@ -399,35 +399,34 @@ private fun DirectConnectTab(busy: Boolean, onConnect: (String) -> Unit) {
                 ) {
                     candidates.forEachIndexed { index, candidate ->
                         if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 12.dp))
-                        ListItem(
-                            headlineContent = { Text(candidate.address, style = MaterialTheme.typography.bodyMedium) },
-                            supportingContent = {
-                                val tag = if (candidate.viaMdns) "mDNS" else "TCP 5555"
-                                val desc = if (candidate.label != candidate.address && candidate.label.isNotBlank()) {
-                                    "${candidate.label} · $tag"
-                                } else {
-                                    tag
-                                }
-                                Text(desc, style = MaterialTheme.typography.bodySmall)
-                            },
-                            leadingContent = {
-                                Icon(Icons.Outlined.Phonelink, null, modifier = Modifier.size(20.dp))
-                            },
-                            trailingContent = {
-                                FilledTonalButton(
-                                    onClick = {
-                                        address = candidate.address
-                                        onConnect(candidate.address)
-                                    },
-                                    enabled = !busy,
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                    modifier = Modifier.height(32.dp)
-                                ) {
-                                    Text(uiString("wireless.connect.use"))
-                                }
-                            },
-                            colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-                        )
+                        val tag = if (candidate.viaMdns) "mDNS" else "TCP 5555"
+                        val desc = if (candidate.label != candidate.address && candidate.label.isNotBlank()) {
+                            "${candidate.label} · $tag"
+                        } else {
+                            tag
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(Icons.Outlined.Phonelink, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(candidate.address, style = MaterialTheme.typography.bodyMedium)
+                                Text(desc, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                            }
+                            FilledTonalButton(
+                                onClick = {
+                                    address = candidate.address
+                                    onConnect(candidate.address)
+                                },
+                                enabled = !busy,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                modifier = Modifier.height(32.dp)
+                            ) {
+                                Text(uiString("wireless.connect.use"))
+                            }
+                        }
                     }
                 }
             }
