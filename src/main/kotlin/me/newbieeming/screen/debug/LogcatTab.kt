@@ -109,7 +109,15 @@ internal fun LogcatTab(viewModel: LogcatViewModel = viewModel()) {
     val scope = rememberCoroutineScope()
 
     var findOpen by remember { mutableStateOf(false) }
-    var findOptions by remember { mutableStateOf(LogcatFindOptions()) }
+    var findQuery by remember { mutableStateOf("") }
+    val findOptions = remember(findQuery, state.findMatchCase, state.findRegex, state.findWholeWord) {
+        LogcatFindOptions(
+            query = findQuery,
+            matchCase = state.findMatchCase,
+            regex = state.findRegex,
+            wholeWord = state.findWholeWord
+        )
+    }
     val findRegex = remember(findOptions) { buildFindRegex(findOptions) }
     val matchedIndices = remember(filtered, findRegex) { findMatchingEntryIndices(filtered, findRegex) }
     var activeMatchPos by remember { mutableStateOf(0) }
@@ -335,8 +343,8 @@ internal fun LogcatTab(viewModel: LogcatViewModel = viewModel()) {
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         OutlinedTextField(
-                            value = findOptions.query,
-                            onValueChange = { findOptions = findOptions.copy(query = it) },
+                            value = findQuery,
+                            onValueChange = { findQuery = it },
                             placeholder = { Text(uiString("logcat.find.hint"), maxLines = 1) },
                             leadingIcon = { Icon(Icons.Outlined.Search, null, modifier = Modifier.size(18.dp)) },
                             trailingIcon = {
@@ -347,18 +355,18 @@ internal fun LogcatTab(viewModel: LogcatViewModel = viewModel()) {
                                 ) {
                                     FindOptionToggle(
                                         label = "Cc",
-                                        selected = findOptions.matchCase,
-                                        onClick = { findOptions = findOptions.copy(matchCase = !findOptions.matchCase) }
+                                        selected = state.findMatchCase,
+                                        onClick = viewModel::toggleFindMatchCase
                                     )
                                     FindOptionToggle(
                                         label = "W",
-                                        selected = findOptions.wholeWord,
-                                        onClick = { findOptions = findOptions.copy(wholeWord = !findOptions.wholeWord) }
+                                        selected = state.findWholeWord,
+                                        onClick = viewModel::toggleFindWholeWord
                                     )
                                     FindOptionToggle(
                                         label = ".*",
-                                        selected = findOptions.regex,
-                                        onClick = { findOptions = findOptions.copy(regex = !findOptions.regex) }
+                                        selected = state.findRegex,
+                                        onClick = viewModel::toggleFindRegex
                                     )
                                 }
                             },
