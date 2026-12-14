@@ -9,9 +9,9 @@ plugins {
 }
 
 group = "me.newbieeming"
-version = "2.0.2"
+version = "2.0.3"
 val appName by extra("EasyADB")
-val appVersion by extra("2.0.2")
+val appVersion by extra("2.0.3")
 
 repositories {
     mavenLocal()

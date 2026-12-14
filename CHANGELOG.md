@@ -2,6 +2,26 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.0.3] - 2026-12-14
+
+### Added
+- **应用管理增强**：新增提取安装包（APK）功能，以及应用权限列表解析展示与单条授权（`pm grant`）/ 取消授权（`pm revoke`）操作。
+- **系统托盘黑白图标开关与角标升级**：
+  - 在「设置 → 窗口与行为」新增「托盘图标黑白显示」开关（默认开启），支持黑白剪影与原版彩色图标实时切换。
+  - 托盘数字角标改为「图标 + 右侧数字」并排样式；macOS 通过 `BaseMultiResolutionImage` 自适应变宽渲染以保持 Retina 清晰度与比例，Windows/Linux 保持正方形适配。
+  - 新增 Windows 任务栏注册表 `SystemUsesLightTheme` 检测，独立适配任务栏深浅色模式。
+- **托盘卡片增强**：托盘快捷卡片补充设备内存容量信息展示，并支持详情面板垂直滚动条（文件详情与 APK 详情同步补充）。
+
+### Changed
+- **托盘交互逻辑调整与失焦自动隐藏**：改为左键单击弹出托盘快捷卡片（再次左键可收起）、右键唤起主窗口；弹出时主动激活卡片窗口并监听失焦、切后台事件，点击桌面或其他窗口空白区域可自动隐藏。
+- **国际化资源整理**：优化托盘快捷按钮文案并排序清理中英文冗余字符串键。
+
+### Fixed
+- 修复 `ddmlib:31.3.1` 在 JDK 21 下因缺少 `colorProfiles/*.icc` 资源导致截图抛出 `NullPointerException` 的问题（兼容转换 `RawImage` 为 `BufferedImage`）。
+- 为应用更新检查增加 GitHub Releases 网页端无限流兜底通道，规避 API 限流导致检查失败。
+
+---
+
 ## [2.0.2] - 2026-12-13
 
 ### Added
