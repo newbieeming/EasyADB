@@ -2,11 +2,13 @@ package me.newbieeming.ddmlib
 
 import com.android.ddmlib.IDevice
 import com.android.ddmlib.IShellOutputReceiver
+import com.android.ddmlib.RawImage
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import java.awt.image.BufferedImage
 import java.io.IOException
 import java.lang.reflect.Proxy
 import java.util.concurrent.TimeUnit
@@ -14,6 +16,7 @@ import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DeviceOperateTest {
@@ -152,6 +155,74 @@ class DeviceOperateTest {
         assertContentEquals(content, DeviceOperate.readShellBytes(device, "unzip -p", 4))
         assertFailsWith<IOException> { DeviceOperate.readShellBytes(device, "unzip -p", 3) }
     }
+
+    @Test
+    fun screenshotHandlesColorSpacesWithoutBundledIccProfiles() {
+        for (colorSpace in listOf(
+            RawImage.COLOR_SPACE_UNKNOWN,
+            RawImage.COLOR_SPACE_SRGB,
+            RawImage.COLOR_SPACE_DISPLAY_P3
+        )) {
+            val rawImage = RawImage().apply {
+                version = 2
+                bpp = 32
+                this.colorSpace = colorSpace
+                width = 2
+                height = 1
+                size = 8
+                red_offset = 0
+                red_length = 8
+                green_offset = 8
+                green_length = 8
+                blue_offset = 16
+                blue_length = 8
+                alpha_offset = 24
+                alpha_length = 8
+                data = byteArrayOf(
+                    0x11, 0x22, 0x33, 0xFF.toByte(),
+                    0x44, 0x55, 0x66, 0x80.toByte()
+                )
+            }
+            val device = screenshotDevice(rawImage)
+            val image = DeviceOperate.screenshot(device) as BufferedImage
+            assertEquals(2, image.width)
+            assertEquals(1, image.height)
+            assertEquals(0xFF112233.toInt(), image.getRGB(0, 0))
+            assertEquals(0x80445566.toInt(), image.getRGB(1, 0))
+        }
+
+        val rgb565 = RawImage().apply {
+            version = 16
+            bpp = 16
+            colorSpace = RawImage.COLOR_SPACE_SRGB
+            width = 1
+            height = 1
+            size = 2
+            red_offset = 11
+            red_length = 5
+            green_offset = 5
+            green_length = 6
+            blue_offset = 0
+            blue_length = 5
+            alpha_offset = 0
+            alpha_length = 0
+            // Pure red in RGB565: 0xF800 (little endian: 0x00, 0xF8)
+            data = byteArrayOf(0x00, 0xF8.toByte())
+        }
+        val rgb565Image = DeviceOperate.screenshot(screenshotDevice(rgb565)) as BufferedImage
+        assertEquals(0xFFFF0000.toInt(), rgb565Image.getRGB(0, 0))
+
+        assertNull(DeviceOperate.screenshot(screenshotDevice(null)))
+        assertNull(DeviceOperate.screenshot(null))
+    }
+
+    private fun screenshotDevice(rawImage: RawImage?): IDevice = Proxy.newProxyInstance(
+        IDevice::class.java.classLoader,
+        arrayOf(IDevice::class.java)
+    ) { _, method, _ ->
+        check(method.name == "getScreenshot") { "Unexpected device call: ${method.name}" }
+        rawImage
+    } as IDevice
 
     private fun shellDevice(
         execute: (String, IShellOutputReceiver, Long) -> Unit

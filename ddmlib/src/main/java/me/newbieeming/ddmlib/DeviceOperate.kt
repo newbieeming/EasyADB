@@ -2,12 +2,18 @@ package me.newbieeming.ddmlib
 
 import com.android.ddmlib.IDevice
 import com.android.ddmlib.IShellOutputReceiver
+import com.android.ddmlib.RawImage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
 import java.awt.Image
+import java.awt.color.ICC_ColorSpace
+import java.awt.color.ICC_Profile
+import java.awt.image.BufferedImage
+import java.awt.image.DataBuffer
+import java.awt.image.DirectColorModel
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
@@ -133,7 +139,53 @@ object DeviceOperate {
      * 截图
      */
     fun screenshot(target: IDevice? = device): Image? {
-        return target?.screenshot?.asBufferedImage()
+        val rawImage = target?.screenshot ?: return null
+        return toBufferedImage(rawImage)
+    }
+
+    /**
+     * 兼容转换 RawImage 为 BufferedImage，避免 ddmlib 在缺失 colorProfiles icc 资源时于 JDK 17+ 抛出 NPE
+     */
+    internal fun toBufferedImage(rawImage: RawImage): BufferedImage {
+        val image = createBufferedImage(rawImage)
+        val bytesPerPixel = rawImage.bpp / 8
+        for (y in 0 until rawImage.height) {
+            for (x in 0 until rawImage.width) {
+                val argb = rawImage.getARGB((x + y * rawImage.width) * bytesPerPixel)
+                image.setRGB(x, y, argb)
+            }
+        }
+        return image
+    }
+
+    private fun createBufferedImage(rawImage: RawImage): BufferedImage {
+        val profileName = rawImage.profileName
+        if (profileName != null) {
+            val profile = loadIccProfile(profileName)
+            if (profile != null) {
+                val colorModel = DirectColorModel(
+                    ICC_ColorSpace(profile),
+                    32,
+                    0x00ff0000,
+                    0x0000ff00,
+                    0x000000ff,
+                    0xff000000.toInt(),
+                    false,
+                    DataBuffer.TYPE_INT
+                )
+                val raster = colorModel.createCompatibleWritableRaster(rawImage.width, rawImage.height)
+                return BufferedImage(colorModel, raster, colorModel.isAlphaPremultiplied, null)
+            }
+        }
+        return BufferedImage(rawImage.width, rawImage.height, BufferedImage.TYPE_INT_ARGB)
+    }
+
+    private fun loadIccProfile(profileName: String): ICC_Profile? {
+        val stream = RawImage::class.java.classLoader?.getResourceAsStream("colorProfiles/$profileName")
+            ?: return null
+        return stream.use { input ->
+            runCatching { ICC_Profile.getInstance(input) }.getOrNull()
+        }
     }
 
     suspend fun findCurrentActivity(target: IDevice? = device): String {
