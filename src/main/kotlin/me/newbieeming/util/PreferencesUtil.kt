@@ -61,6 +61,12 @@ object PreferencesUtil {
     const val PREFERENCES_TRAY_MONOCHROME_ENABLED = "settings.tray.monochrome_enabled"
 
     /**
+     * scrcpy 来源模式（System / Managed / Custom）与自定义路径
+     */
+    const val PREFERENCES_SCRCPY_SOURCE = "settings.scrcpy.source"
+    const val PREFERENCES_SCRCPY_CUSTOM_PATH = "settings.scrcpy.custom_path"
+
+    /**
      * 调试页默认打开的 Tab（Shortcuts / Logcat / Scrcpy）
      */
     const val PREFERENCES_DEBUG_DEFAULT_TAB = "settings.debug.default_tab"

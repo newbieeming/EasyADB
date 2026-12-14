@@ -11,7 +11,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.PhoneAndroid
@@ -21,6 +20,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.DpSize
@@ -177,7 +177,6 @@ internal fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
 private fun AdbSettings(state: SettingsUiState, onEvent: (SettingsUiEvent) -> Unit) {
     var showLicense by remember { mutableStateOf(false) }
     val busy = state.switchingAdb || state.toolDownload != null
-    val colors = MaterialTheme.colorScheme
     val uriHandler = LocalUriHandler.current
     val snackbar = LocalSnackbarHostState.current
     val scope = rememberCoroutineScope()
@@ -192,99 +191,82 @@ private fun AdbSettings(state: SettingsUiState, onEvent: (SettingsUiEvent) -> Un
     }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(24.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            EnvironmentHeading(uiString("settings.adb.section"))
-            Surface(shape = MaterialTheme.shapes.large, color = colors.surfaceContainerLow) {
-                Column {
-                    ListItem(
-                        headlineContent = { Text(uiString("settings.adb.executable")) },
-                        supportingContent = {
-                            SelectionContainer {
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(state.adbExecutable ?: uiString("settings.adb.notFound"))
-                                    state.adbVersion?.let { Text(uiString("settings.adb.version", it)) }
-                                }
-                            }
-                        },
-                        leadingContent = { Icon(Icons.Outlined.Terminal, contentDescription = null) },
-                        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
-                    )
-                    HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                    Column(
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(uiString("settings.adb.source"), style = MaterialTheme.typography.labelLarge)
-                        SingleChoiceSegmentedButtonRow {
-                            Environment.entries.forEachIndexed { index, option ->
-                                SegmentedButton(
-                                    selected = option == state.adbEnvironment,
-                                    enabled = !busy && (option != Environment.Managed ||
-                                        state.installedTools[ManagedTool.PlatformTools] != null),
-                                    onClick = { onEvent(SettingsUiEvent.AdbSettings.UpdateAdbEnv(option)) },
-                                    shape = SegmentedButtonDefaults.itemShape(index, Environment.entries.size)
-                                ) { Text(uiString(option.labelKey)) }
-                            }
-                        }
-                        val hint = when {
-                            state.adbExecutable != null -> "settings.adb.remembered"
-                            state.adbEnvironment == Environment.Custom -> "settings.adb.customMissing"
-                            state.adbEnvironment == Environment.Managed -> "settings.adb.managedMissing"
-                            else -> "settings.adb.systemMissing"
-                        }
-                        Text(
-                            uiString(hint), style = MaterialTheme.typography.bodySmall,
-                            color = colors.onSurfaceVariant
-                        )
-                        if (state.switchingAdb) LinearProgressIndicator(Modifier.fillMaxWidth())
-                        state.adbError?.let {
-                            Text(it, style = MaterialTheme.typography.bodySmall, color = colors.error)
-                        }
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedButton(
-                                onClick = { onEvent(SettingsUiEvent.AdbSettings.Check) }, enabled = !busy
-                            ) { Text(uiString("settings.adb.check")) }
-                            if (state.adbEnvironment == Environment.Custom) {
-                                TextButton(
-                                    onClick = { onEvent(SettingsUiEvent.AdbSettings.UpdateCustomerAdb) }, enabled = !busy
-                                ) { Text(uiString("settings.adb.selectExecutable")) }
-                            }
-                        }
-                    }
-                }
-            }
+        val adbManagedPath = state.installedTools[ManagedTool.PlatformTools]
+        val adbHint = when {
+            state.adbExecutable != null -> "settings.adb.remembered"
+            state.adbEnvironment == Environment.Custom -> "settings.adb.customMissing"
+            state.adbEnvironment == Environment.Managed -> "settings.adb.managedMissing"
+            else -> "settings.adb.systemMissing"
         }
+        val adbDownloadProgress = state.toolDownload?.takeIf { it.first == ManagedTool.PlatformTools }?.second
+        val adbDownloadError = state.toolError?.takeIf { it.first == ManagedTool.PlatformTools }?.second
 
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            EnvironmentHeading(uiString("settings.tools.title"))
-            Surface(shape = MaterialTheme.shapes.large, color = colors.surfaceContainerLow) {
-                Column {
-                    ManagedTool.entries.forEachIndexed { index, tool ->
-                        if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp))
-                        ToolInstallRow(
-                            tool, state,
-                            onDownload = {
-                                if (tool == ManagedTool.PlatformTools &&
-                                    !PreferencesUtil.get(PREFERENCES_PLATFORM_TOOLS_LICENSE, false)
-                                ) {
-                                    showLicense = true
-                                } else {
-                                    onEvent(SettingsUiEvent.DownloadTool(tool))
-                                }
-                            },
-                            onCancel = { onEvent(SettingsUiEvent.CancelToolDownload) },
-                            onSelectFolder = { onEvent(SettingsUiEvent.SelectToolFolder(tool)) },
-                            onHelp = {
-                                openLink(
-                                    if (tool == ManagedTool.Scrcpy) "https://github.com/Genymobile/scrcpy" else
-                                        "https://developer.android.com/tools/releases/platform-tools#downloads"
-                                )
-                            }
-                        )
-                    }
+        ToolEnvironmentCard(
+            sectionTitle = uiString("settings.adb.section"),
+            icon = Icons.Outlined.Terminal,
+            headline = uiString("settings.adb.executable"),
+            activePath = state.adbExecutable,
+            missingText = uiString("settings.adb.notFound"),
+            versionText = state.adbVersion?.let { uiString("settings.adb.version", it) },
+            environment = state.adbEnvironment,
+            managedInstalled = adbManagedPath != null,
+            hint = uiString(adbHint),
+            switching = state.switchingAdb,
+            progress = adbDownloadProgress,
+            error = state.adbError ?: adbDownloadError,
+            busy = busy,
+            customActionLabel = uiString("settings.adb.selectExecutable"),
+            downloadActionLabel = uiString("settings.adb.downloadManaged"),
+            downloadAvailable = ManagedTools.archive(ManagedTool.PlatformTools) != null,
+            onSelectEnvironment = { onEvent(SettingsUiEvent.AdbSettings.UpdateAdbEnv(it)) },
+            onSelectCustomPath = { onEvent(SettingsUiEvent.AdbSettings.UpdateCustomerAdb) },
+            onDownload = {
+                if (!PreferencesUtil.get(PREFERENCES_PLATFORM_TOOLS_LICENSE, false)) {
+                    showLicense = true
+                } else {
+                    onEvent(SettingsUiEvent.DownloadTool(ManagedTool.PlatformTools))
                 }
+            },
+            onCancelDownload = { onEvent(SettingsUiEvent.CancelToolDownload) },
+            onHelp = { openLink("https://developer.android.com/tools/releases/platform-tools#downloads") },
+            primaryAction = {
+                OutlinedButton(
+                    onClick = { onEvent(SettingsUiEvent.AdbSettings.Check) },
+                    enabled = !busy
+                ) { Text(uiString("settings.adb.check")) }
             }
+        )
+
+        val scrcpyPath = state.installedTools[ManagedTool.Scrcpy]
+        val scrcpyHint = when {
+            scrcpyPath != null -> "settings.adb.remembered"
+            state.scrcpyEnvironment == Environment.Custom -> "settings.tools.scrcpyCustomMissing"
+            else -> "settings.tools.scrcpySystemMissing"
         }
+        val scrcpyProgress = state.toolDownload?.takeIf { it.first == ManagedTool.Scrcpy }?.second
+        val scrcpyError = state.toolError?.takeIf { it.first == ManagedTool.Scrcpy }?.second
+
+        ToolEnvironmentCard(
+            sectionTitle = uiString("settings.scrcpy.section"),
+            icon = Icons.Outlined.PhoneAndroid,
+            headline = uiString("settings.tools.scrcpyExecutable"),
+            activePath = scrcpyPath,
+            missingText = uiString("settings.tools.scrcpyNotFound"),
+            environment = state.scrcpyEnvironment,
+            managedInstalled = state.scrcpyManagedPath != null,
+            hint = uiString(scrcpyHint),
+            progress = scrcpyProgress,
+            error = scrcpyError,
+            busy = busy,
+            customActionLabel = uiString("settings.tools.selectFolder"),
+            downloadActionLabel = uiString("settings.tools.downloadScrcpy"),
+            downloadAvailable = ManagedTools.archive(ManagedTool.Scrcpy) != null,
+            onSelectEnvironment = { onEvent(SettingsUiEvent.UpdateScrcpyEnv(it)) },
+            onSelectCustomPath = { onEvent(SettingsUiEvent.SelectToolFolder(ManagedTool.Scrcpy)) },
+            onDownload = { onEvent(SettingsUiEvent.DownloadTool(ManagedTool.Scrcpy)) },
+            onCancelDownload = { onEvent(SettingsUiEvent.CancelToolDownload) },
+            onHelp = { openLink("https://github.com/Genymobile/scrcpy") }
+        )
     }
 
     if (showLicense) {
@@ -328,94 +310,166 @@ private fun EnvironmentHeading(label: String) {
     )
 }
 
+/**
+ * Shared Material 3 card layout for configurable CLI tool environments (ADB and scrcpy).
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ToolInstallRow(
-    tool: ManagedTool,
-    state: SettingsUiState,
+private fun ToolEnvironmentCard(
+    sectionTitle: String,
+    icon: ImageVector,
+    headline: String,
+    activePath: String?,
+    missingText: String,
+    versionText: String? = null,
+    environment: Environment,
+    managedInstalled: Boolean,
+    hint: String,
+    switching: Boolean = false,
+    progress: ToolInstallProgress? = null,
+    error: String? = null,
+    busy: Boolean,
+    customActionLabel: String,
+    downloadActionLabel: String,
+    downloadAvailable: Boolean,
+    onSelectEnvironment: (Environment) -> Unit,
+    onSelectCustomPath: () -> Unit,
     onDownload: () -> Unit,
-    onCancel: () -> Unit,
-    onSelectFolder: () -> Unit,
-    onHelp: () -> Unit
+    onCancelDownload: () -> Unit,
+    onHelp: () -> Unit,
+    primaryAction: (@Composable () -> Unit)? = null
 ) {
-    val progress = state.toolDownload?.takeIf { it.first == tool }?.second
-    val installed = state.installedTools[tool]
-    val available = ManagedTools.archive(tool) != null
-    val error = state.toolError?.takeIf { it.first == tool }?.second
-    val details = when {
-        progress is ToolInstallProgress.Downloading -> uiString("settings.tools.downloading")
-        progress == ToolInstallProgress.Extracting -> uiString("settings.tools.extracting")
-        installed != null -> installed
-        !available -> uiString("settings.tools.unsupported")
-        tool == ManagedTool.PlatformTools -> uiString("settings.tools.platformToolsHint")
-        else -> uiString("settings.tools.scrcpyHint")
-    }
-
-    Column {
+    val colors = MaterialTheme.colorScheme
+    SettingsSection(sectionTitle) {
         ListItem(
-            headlineContent = { Text(tool.title) },
-            supportingContent = { SelectionContainer { Text(details) } },
-            leadingContent = {
-                Icon(
-                    if (tool == ManagedTool.PlatformTools) Icons.Outlined.Build else Icons.Outlined.PhoneAndroid,
-                    contentDescription = null
-                )
+            headlineContent = { Text(headline) },
+            supportingContent = {
+                SelectionContainer {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(activePath ?: missingText, color = colors.onSurfaceVariant)
+                        versionText?.let { Text(it, color = colors.onSurfaceVariant) }
+                    }
+                }
             },
+            leadingContent = { Icon(icon, contentDescription = null) },
             trailingContent = {
-                val busy = state.toolDownload != null || state.switchingAdb
-                when {
-                    progress != null -> TextButton(onClick = onCancel) { Text(uiString("button.cancel")) }
-                    installed != null -> Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (tool == ManagedTool.Scrcpy) {
-                            TextButton(onClick = onSelectFolder, enabled = !busy) {
-                                Icon(Icons.Outlined.FolderOpen, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(uiString("settings.tools.selectFolder"))
-                            }
-                        }
-                        Text(
-                            uiString("settings.tools.installed"),
-                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    else -> Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (tool == ManagedTool.Scrcpy) {
-                            TextButton(onClick = onSelectFolder, enabled = !busy) {
-                                Icon(Icons.Outlined.FolderOpen, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(uiString("settings.tools.selectFolder"))
-                            }
-                        }
-                        if (available) {
-                            FilledTonalButton(onClick = onDownload, enabled = !busy) {
-                                Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(uiString("settings.tools.download"))
-                            }
-                        } else {
-                            TextButton(onClick = onHelp) { Text(uiString("settings.tools.help")) }
-                        }
-                    }
+                if (progress != null) {
+                    TextButton(onClick = onCancelDownload) { Text(uiString("button.cancel")) }
+                } else {
+                    ToolStatusBadge(active = activePath != null, environment = environment)
                 }
             },
             colors = ListItemDefaults.colors(containerColor = Color.Transparent)
         )
-        if (progress != null) {
-            val fraction = (progress as? ToolInstallProgress.Downloading)?.fraction
-            val modifier = Modifier.fillMaxWidth().padding(start = 56.dp, end = 16.dp, bottom = 12.dp)
-            if (fraction == null) LinearProgressIndicator(modifier) else LinearProgressIndicator({ fraction }, modifier)
+        HorizontalDivider(Modifier.padding(horizontal = 16.dp))
+        Column(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    uiString("settings.adb.source"),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.onSurfaceVariant
+                )
+                SingleChoiceSegmentedButtonRow {
+                    Environment.entries.forEachIndexed { index, option ->
+                        SegmentedButton(
+                            selected = option == environment,
+                            enabled = !busy && (option != Environment.Managed || managedInstalled),
+                            onClick = { onSelectEnvironment(option) },
+                            shape = SegmentedButtonDefaults.itemShape(index, Environment.entries.size)
+                        ) { Text(uiString(option.labelKey)) }
+                    }
+                }
+            }
+            Text(hint, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            if (switching) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (progress != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val progressKey = if (progress == ToolInstallProgress.Extracting) {
+                        "settings.tools.extracting"
+                    } else {
+                        "settings.tools.downloading"
+                    }
+                    Text(
+                        uiString(progressKey),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant
+                    )
+                    val fraction = (progress as? ToolInstallProgress.Downloading)?.fraction
+                    if (fraction == null) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                    } else {
+                        LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            }
+            error?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall, color = colors.error)
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                primaryAction?.invoke()
+                if (environment == Environment.Custom) {
+                    OutlinedButton(onClick = onSelectCustomPath, enabled = !busy) {
+                        Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(customActionLabel)
+                    }
+                }
+                if (!managedInstalled && progress == null) {
+                    if (downloadAvailable) {
+                        ToolDownloadButton(
+                            label = downloadActionLabel,
+                            emphasized = activePath == null,
+                            enabled = !busy,
+                            onClick = onDownload
+                        )
+                    } else {
+                        TextButton(onClick = onHelp) { Text(uiString("settings.tools.help")) }
+                    }
+                }
+            }
         }
-        error?.let {
-            Text(
-                it, Modifier.padding(start = 56.dp, end = 16.dp, bottom = 12.dp),
-                color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall
-            )
-        }
+    }
+}
+
+@Composable
+private fun ToolStatusBadge(active: Boolean, environment: Environment) {
+    val colors = MaterialTheme.colorScheme
+    val labelKey = when {
+        !active -> "settings.tools.unavailable"
+        environment == Environment.System -> "settings.tools.autoDetected"
+        environment == Environment.Managed -> "settings.tools.installed"
+        else -> "settings.tools.customBadge"
+    }
+    Surface(
+        shape = CircleShape,
+        color = if (active) colors.secondaryContainer else colors.errorContainer
+    ) {
+        Text(
+            uiString(labelKey),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.labelMedium,
+            color = if (active) colors.onSecondaryContainer else colors.onErrorContainer
+        )
+    }
+}
+
+@Composable
+private fun ToolDownloadButton(label: String, emphasized: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    val content: @Composable RowScope.() -> Unit = {
+        Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text(label)
+    }
+    if (emphasized) {
+        FilledTonalButton(onClick = onClick, enabled = enabled, content = content)
+    } else {
+        OutlinedButton(onClick = onClick, enabled = enabled, content = content)
     }
 }
 
