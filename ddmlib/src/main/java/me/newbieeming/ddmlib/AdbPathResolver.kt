@@ -1,61 +1,118 @@
 package me.newbieeming.ddmlib
 
+import org.jetbrains.skiko.OS
 import org.jetbrains.skiko.hostOs
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.Path
 
 internal object AdbPathResolver {
     fun resolveConfiguredAdb(
         configuredPath: String,
         cachedSystemPath: String?,
         getEnvironment: (String) -> String? = System::getenv,
-        homeDirectory: File = File(System.getProperty("user.home"))
+        homeDirectory: File = File(System.getProperty("user.home")),
+        os: OS = hostOs,
+        extraSearchDirs: List<Path> = defaultSystemAdbDirs(getEnvironment, homeDirectory.toPath(), os)
     ): String? {
-        val cached = cachedSystemPath?.let(::File)
-        if (configuredPath == "adb" && cached != null && cached.isAbsolute && isUsableExecutable(cached)) {
-            return cached.absolutePath
-        }
-        return resolveAdbPath(configuredPath, getEnvironment, homeDirectory)
+        val live = resolveAdbPath(configuredPath, getEnvironment, homeDirectory, os, extraSearchDirs)
+        if (live != null) return live
+
+        val trimmed = configuredPath.trim().removeSurrounding("\"")
+        if (!isSystemAdbToken(trimmed, os)) return null
+
+        val cached = cachedSystemPath?.trim()?.removeSurrounding("\"")?.takeIf(String::isNotEmpty) ?: return null
+        val cachedPath = runCatching { Path.of(cached) }.getOrNull() ?: return null
+        if (!cachedPath.isAbsolute) return null
+        return resolveUsableAdb(cachedPath, os)
     }
 
     fun resolveAdbPath(
         configuredPath: String,
         getEnvironment: (String) -> String? = System::getenv,
-        homeDirectory: File = File(System.getProperty("user.home"))
+        homeDirectory: File = File(System.getProperty("user.home")),
+        os: OS = hostOs,
+        extraSearchDirs: List<Path> = defaultSystemAdbDirs(getEnvironment, homeDirectory.toPath(), os)
     ): String? {
         val path = configuredPath.trim().removeSurrounding("\"")
-        val executableName = if (hostOs.isWindows) "adb.exe" else "adb"
-        if (!path.equals("adb", ignoreCase = true) && !path.equals(executableName, ignoreCase = true)) {
-            return File(path).takeIf(::isUsableExecutable)?.absolutePath
+        if (path.isBlank()) return null
+
+        val executableName = executableName(os)
+        if (!isSystemAdbToken(path, os)) {
+            val explicit = runCatching { Path.of(path) }.getOrNull() ?: return null
+            return resolveUsableAdb(explicit, os)
         }
 
         val fromPath = getEnvironment("PATH").orEmpty().splitToSequence(File.pathSeparatorChar)
             .map { it.trim().removeSurrounding("\"") }
             .filter(String::isNotEmpty)
-            .map { File(it, executableName) }
+            .map { Path.of(it, executableName) }
         val sdkRoots = sequenceOf(
             getEnvironment("ANDROID_HOME"),
-            getEnvironment("ANDROID_SDK_ROOT"),
-            defaultSdkDirectory(getEnvironment, homeDirectory)?.path
+            getEnvironment("ANDROID_SDK_ROOT")
         )
             .filterNotNull()
             .map { it.trim().removeSurrounding("\"") }
             .filter(String::isNotEmpty)
-            .map(::File)
-        val fromSdk = sdkRoots.map { File(File(it, "platform-tools"), executableName) }
-        return (fromPath + fromSdk).firstOrNull(::isUsableExecutable)?.absolutePath
+            .map { Path.of(it, "platform-tools", executableName) }
+        val fromKnownDirs = extraSearchDirs.asSequence().map { it.resolve(executableName) }
+
+        return (fromPath + sdkRoots + fromKnownDirs)
+            .firstNotNullOfOrNull { resolveUsableAdb(it, os) }
     }
 
-    private fun defaultSdkDirectory(getEnvironment: (String) -> String?, homeDirectory: File): File? = when {
-        hostOs.isWindows -> {
-            val localAppData = getEnvironment("LOCALAPPDATA")?.takeIf(String::isNotBlank)?.let(::File)
-                ?: File(homeDirectory, "AppData/Local")
-            File(localAppData, "Android/Sdk")
+    internal fun defaultSystemAdbDirs(
+        getEnvironment: (String) -> String? = System::getenv,
+        homeDirectory: Path = Path.of(System.getProperty("user.home")),
+        os: OS = hostOs
+    ): List<Path> = when {
+        os.isMacOS -> listOf(
+            Path.of("/opt/homebrew/bin"),
+            Path.of("/usr/local/bin"),
+            Path.of("/opt/local/bin"),
+            homeDirectory.resolve("bin"),
+            homeDirectory.resolve(".local/bin"),
+            homeDirectory.resolve("Library/Android/sdk/platform-tools")
+        )
+        os.isWindows -> {
+            val localAppData = getEnvironment("LOCALAPPDATA")?.takeIf(String::isNotBlank)?.let(Path::of)
+                ?: homeDirectory.resolve("AppData/Local")
+            val programData = getEnvironment("ProgramData")?.takeIf(String::isNotBlank)?.let(Path::of)
+                ?: Path.of("C:\\ProgramData")
+            listOf(
+                homeDirectory.resolve("scoop/shims"),
+                homeDirectory.resolve("scoop/apps/adb/current"),
+                localAppData.resolve("Microsoft/WinGet/Links"),
+                programData.resolve("chocolatey/bin"),
+                localAppData.resolve("Android/Sdk/platform-tools")
+            )
         }
-        hostOs.isMacOS -> File(homeDirectory, "Library/Android/sdk")
-        hostOs.isLinux -> File(homeDirectory, "Android/Sdk")
-        else -> null
+        os.isLinux -> listOf(
+            Path.of("/usr/local/bin"),
+            Path.of("/usr/bin"),
+            Path.of("/snap/bin"),
+            Path.of("/home/linuxbrew/.linuxbrew/bin"),
+            homeDirectory.resolve(".local/bin"),
+            homeDirectory.resolve("bin"),
+            homeDirectory.resolve("Android/Sdk/platform-tools")
+        )
+        else -> emptyList()
     }
 
-    private fun isUsableExecutable(file: File): Boolean =
-        file.isFile && (hostOs.isWindows || file.canExecute())
+    private fun isSystemAdbToken(token: String, os: OS): Boolean =
+        token.equals("adb", ignoreCase = true) || token.equals(executableName(os), ignoreCase = true)
+
+    private fun executableName(os: OS): String = if (os.isWindows) "adb.exe" else "adb"
+
+    private fun resolveUsableAdb(path: Path, os: OS): String? {
+        val executableName = executableName(os)
+        return runCatching {
+            if (!Files.isRegularFile(path) || (!os.isWindows && !Files.isExecutable(path))) return null
+            val real = runCatching { path.toRealPath() }.getOrElse { path.toAbsolutePath().normalize() }
+            val expectedNameMatches = listOfNotNull(path.fileName?.toString(), real.fileName?.toString())
+                .any { it.equals(executableName, ignoreCase = os.isWindows) }
+            if (!expectedNameMatches) return null
+            real.toString()
+        }.getOrNull()
+    }
 }

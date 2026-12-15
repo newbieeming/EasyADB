@@ -5,24 +5,35 @@ import me.newbieeming.appStorageAbsolutePath
 import me.newbieeming.model.Environment
 import me.newbieeming.util.PreferencesUtil
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_ADB_PATH
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_ADB_SOURCE
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_CUSTOMER_ADB_PATH
 import org.jetbrains.skiko.hostOs
 import java.io.File
 
 object InitModule {
     fun init() {
-        val appDirectory = File(appStorageAbsolutePath)
-        val savedPath = PreferencesUtil.get(PREFERENCES_ADB_PATH, Environment.SYSTEM_ADB)
-        val path = migrateAdbPath(savedPath, appDirectory)
-        if (path != savedPath) PreferencesUtil.set(PREFERENCES_ADB_PATH, path)
-
-        val customPath = PreferencesUtil.get(PREFERENCES_CUSTOMER_ADB_PATH, "")
-        if (customPath.isNotEmpty() && migrateAdbPath(customPath, appDirectory) == Environment.SYSTEM_ADB) {
-            PreferencesUtil.set(PREFERENCES_CUSTOMER_ADB_PATH, "")
-        }
-
-        AdbConfiguration.initialize(path)
+        migrateLegacyAdbPreferences(File(appStorageAbsolutePath))
+        AdbConfiguration.initialize()
         FileKit.init("EasyADB")
+    }
+}
+
+internal fun migrateLegacyAdbPreferences(appDirectory: File) {
+    val customPath = PreferencesUtil.get(PREFERENCES_CUSTOMER_ADB_PATH, "")
+    if (customPath.isNotEmpty() && migrateAdbPath(customPath, appDirectory) == Environment.SYSTEM_ADB) {
+        PreferencesUtil.set(PREFERENCES_CUSTOMER_ADB_PATH, "")
+    }
+
+    if (PreferencesUtil.get(PREFERENCES_ADB_SOURCE, "").isBlank()) {
+        val savedPath = PreferencesUtil.get(PREFERENCES_ADB_PATH, Environment.SYSTEM_ADB)
+        val migrated = migrateAdbPath(savedPath, appDirectory)
+        if (migrated != savedPath) PreferencesUtil.set(PREFERENCES_ADB_PATH, migrated)
+
+        val env = Environment.fromPreference(migrated)
+        PreferencesUtil.set(PREFERENCES_ADB_SOURCE, env.name)
+        if (env == Environment.Custom && PreferencesUtil.get(PREFERENCES_CUSTOMER_ADB_PATH, "").isBlank()) {
+            PreferencesUtil.set(PREFERENCES_CUSTOMER_ADB_PATH, migrated)
+        }
     }
 }
 

@@ -3,10 +3,15 @@ package me.newbieeming.module
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import me.newbieeming.appStorageAbsolutePath
+import me.newbieeming.model.Environment
 import me.newbieeming.util.PreferencesUtil
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_SCRCPY_CUSTOM_PATH
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_SCRCPY_SOURCE
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.archivers.zip.ZipFile
+import org.jetbrains.skiko.OS
 import org.jetbrains.skiko.hostOs
+import java.io.File
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -41,33 +46,166 @@ internal object ManagedTools {
     private val root get() = Path.of(appStorageAbsolutePath, "tools").toAbsolutePath().normalize()
 
     fun installedPath(tool: ManagedTool): String? {
-        val saved = PreferencesUtil.get(tool.preferenceKey, "")
+        if (tool == ManagedTool.Scrcpy) {
+            return when (scrcpyEnvironment()) {
+                Environment.System -> resolveSystemToolPath(tool)
+                Environment.Managed -> scrcpyManagedPath()
+                Environment.Custom -> scrcpyCustomPath()
+            }
+        }
+        return validateSavedExecutable(PreferencesUtil.get(tool.preferenceKey, ""), tool.executableName)
+    }
+
+    fun scrcpyEnvironment(): Environment {
+        ensureScrcpyMigrated()
+        val name = PreferencesUtil.get(PREFERENCES_SCRCPY_SOURCE, Environment.System.name)
+        return Environment.entries.firstOrNull { it.name == name } ?: Environment.System
+    }
+
+    fun selectScrcpyEnvironment(environment: Environment) {
+        ensureScrcpyMigrated()
+        PreferencesUtil.set(PREFERENCES_SCRCPY_SOURCE, environment.name)
+    }
+
+    fun scrcpyManagedPath(): String? {
+        ensureScrcpyMigrated()
+        return validateSavedExecutable(
+            PreferencesUtil.get(ManagedTool.Scrcpy.preferenceKey, ""),
+            ManagedTool.Scrcpy.executableName
+        )
+    }
+
+    fun scrcpyCustomPath(): String? {
+        ensureScrcpyMigrated()
+        return validateSavedExecutable(
+            PreferencesUtil.get(PREFERENCES_SCRCPY_CUSTOM_PATH, ""),
+            ManagedTool.Scrcpy.executableName
+        )
+    }
+
+    internal fun clearScrcpyPreferences() {
+        PreferencesUtil.set(PREFERENCES_SCRCPY_SOURCE, "")
+        PreferencesUtil.set(ManagedTool.Scrcpy.preferenceKey, "")
+        PreferencesUtil.set(PREFERENCES_SCRCPY_CUSTOM_PATH, "")
+    }
+
+    private fun ensureScrcpyMigrated() {
+        if (PreferencesUtil.get(PREFERENCES_SCRCPY_SOURCE, "").isNotBlank()) return
+        val legacySaved = PreferencesUtil.get(ManagedTool.Scrcpy.preferenceKey, "")
+        val resolvedLegacy = validateSavedExecutable(legacySaved, ManagedTool.Scrcpy.executableName)
+        if (resolvedLegacy == null) {
+            PreferencesUtil.set(PREFERENCES_SCRCPY_SOURCE, Environment.System.name)
+            return
+        }
+        val underManagedRoot = runCatching { Path.of(resolvedLegacy).startsWith(root) }.getOrDefault(false)
+        if (underManagedRoot) {
+            PreferencesUtil.set(PREFERENCES_SCRCPY_SOURCE, Environment.Managed.name)
+        } else {
+            PreferencesUtil.set(PREFERENCES_SCRCPY_CUSTOM_PATH, resolvedLegacy)
+            PreferencesUtil.set(ManagedTool.Scrcpy.preferenceKey, "")
+            PreferencesUtil.set(PREFERENCES_SCRCPY_SOURCE, Environment.Custom.name)
+        }
+    }
+
+    private fun validateSavedExecutable(saved: String, executableName: String): String? {
         if (saved.isBlank()) return null
         return runCatching {
             val path = Path.of(saved)
-            if (path.fileName.toString() != tool.executableName || !Files.isRegularFile(path, NOFOLLOW_LINKS) ||
-                !hostOs.isWindows && !Files.isExecutable(path)
-            ) return null
-            path.toRealPath().toString()
+            if (path.fileName?.toString() != executableName || !isUsableExecutable(path, hostOs)) {
+                null
+            } else {
+                path.toRealPath().toString()
+            }
         }.getOrNull()
     }
 
+    fun resolveSystemToolPath(
+        tool: ManagedTool,
+        getEnvironment: (String) -> String? = System::getenv,
+        homeDirectory: Path = Path.of(System.getProperty("user.home")),
+        os: OS = hostOs,
+        extraSearchDirs: List<Path> = defaultSystemSearchDirs(tool, getEnvironment, homeDirectory, os)
+    ): String? {
+        val executableName = if (os.isWindows) "${tool.command}.exe" else tool.command
+        val fromPath = getEnvironment("PATH").orEmpty()
+            .splitToSequence(File.pathSeparatorChar)
+            .map { it.trim().removeSurrounding("\"") }
+            .filter(String::isNotEmpty)
+            .map { Path.of(it, executableName) }
+        val fromKnownDirs = extraSearchDirs.asSequence().map { it.resolve(executableName) }
+        return (fromPath + fromKnownDirs)
+            .firstOrNull { isUsableExecutable(it, os) }
+            ?.let { runCatching { it.toRealPath().toString() }.getOrElse { _ -> it.toAbsolutePath().normalize().toString() } }
+    }
+
+    internal fun defaultSystemSearchDirs(
+        tool: ManagedTool,
+        getEnvironment: (String) -> String? = System::getenv,
+        homeDirectory: Path = Path.of(System.getProperty("user.home")),
+        os: OS = hostOs
+    ): List<Path> = when {
+        os.isMacOS -> listOf(
+            Path.of("/opt/homebrew/bin"),
+            Path.of("/usr/local/bin"),
+            Path.of("/opt/local/bin"),
+            homeDirectory.resolve("bin"),
+            homeDirectory.resolve(".local/bin")
+        )
+        os.isWindows -> {
+            val localAppData = getEnvironment("LOCALAPPDATA")?.takeIf(String::isNotBlank)?.let(Path::of)
+                ?: homeDirectory.resolve("AppData/Local")
+            val programData = getEnvironment("ProgramData")?.takeIf(String::isNotBlank)?.let(Path::of)
+                ?: Path.of("C:\\ProgramData")
+            val programFiles = getEnvironment("ProgramFiles")?.takeIf(String::isNotBlank)?.let(Path::of)
+                ?: Path.of("C:\\Program Files")
+            val programFilesX86 = getEnvironment("ProgramFiles(x86)")?.takeIf(String::isNotBlank)?.let(Path::of)
+                ?: Path.of("C:\\Program Files (x86)")
+            listOf(
+                homeDirectory.resolve("scoop/shims"),
+                homeDirectory.resolve("scoop/apps/${tool.folder}/current"),
+                localAppData.resolve("Microsoft/WinGet/Links"),
+                programData.resolve("chocolatey/bin"),
+                programFiles.resolve(tool.folder),
+                programFilesX86.resolve(tool.folder),
+                localAppData.resolve(tool.folder)
+            )
+        }
+        os.isLinux -> listOf(
+            Path.of("/usr/local/bin"),
+            Path.of("/usr/bin"),
+            Path.of("/snap/bin"),
+            Path.of("/home/linuxbrew/.linuxbrew/bin"),
+            homeDirectory.resolve(".local/bin"),
+            homeDirectory.resolve("bin")
+        )
+        else -> emptyList()
+    }
+
+    private fun isUsableExecutable(path: Path, os: OS): Boolean =
+        runCatching {
+            Files.isRegularFile(path) && (os.isWindows || Files.isExecutable(path))
+        }.getOrDefault(false)
+
     fun selectLocalFolder(tool: ManagedTool, directory: Path): String {
         val dir = directory.toAbsolutePath().normalize()
-        if (!Files.isDirectory(dir, NOFOLLOW_LINKS)) {
+        if (!Files.isDirectory(dir)) {
             throw IOException("Selected path is not a directory")
         }
         val executable = Files.walk(dir, 2).use { paths ->
             paths.filter { path ->
-                path.fileName.toString() == tool.executableName &&
-                    Files.isRegularFile(path, NOFOLLOW_LINKS) &&
-                    (hostOs.isWindows || Files.isExecutable(path))
+                path.fileName?.toString() == tool.executableName && isUsableExecutable(path, hostOs)
             }.findFirst().orElseThrow {
                 IOException("${tool.executableName} was not found in the selected folder")
             }
         }
         return executable.toRealPath().toString().also { path ->
-            PreferencesUtil.set(tool.preferenceKey, path)
+            if (tool == ManagedTool.Scrcpy) {
+                ensureScrcpyMigrated()
+                PreferencesUtil.set(PREFERENCES_SCRCPY_CUSTOM_PATH, path)
+                PreferencesUtil.set(PREFERENCES_SCRCPY_SOURCE, Environment.Custom.name)
+            } else {
+                PreferencesUtil.set(tool.preferenceKey, path)
+            }
         }
     }
 
@@ -125,6 +263,9 @@ internal object ManagedTools {
                 if (Thread.currentThread().isInterrupted) throw InterruptedException()
                 installExtractedTool(payload, toolsRoot, tool.folder, executable, staging).toString().also { path ->
                     PreferencesUtil.set(tool.preferenceKey, path)
+                    if (tool == ManagedTool.Scrcpy) {
+                        PreferencesUtil.set(PREFERENCES_SCRCPY_SOURCE, Environment.Managed.name)
+                    }
                 }
             } finally {
                 staging.toFile().deleteRecursively()

@@ -131,4 +131,42 @@ class AppInfoTest {
         assertEquals(AppPermissionInfo("android.permission.INTERNET", granted = true, runtime = false), byName["android.permission.INTERNET"])
         assertEquals(AppPermissionInfo("android.permission.ACCESS_FINE_LOCATION", granted = false, runtime = false), byName["android.permission.ACCESS_FINE_LOCATION"])
     }
+
+    @Test
+    fun `parsePackageDetails merges appops modes for special permissions`() {
+        val dump = """
+            Packages:
+              Package [com.example.devkit] (ab12):
+                requested permissions:
+                  android.permission.MANAGE_EXTERNAL_STORAGE
+                  android.permission.SYSTEM_ALERT_WINDOW
+                  android.permission.WRITE_SETTINGS
+                  android.permission.PACKAGE_USAGE_STATS
+        """.trimIndent()
+        val appOps = """
+            Uid mode: MANAGE_EXTERNAL_STORAGE: allow; time=+2d3h ago
+            SYSTEM_ALERT_WINDOW: allow; time=+5m2s ago; duration=+1m10s
+            WRITE_SETTINGS: ignore
+            GET_USAGE_STATS: default
+        """.trimIndent()
+
+        val (_, _, perms) = parsePackageDetails(dump, "com.example.devkit", appOps)
+        val byName = perms.associateBy { it.name }
+        assertEquals(
+            AppPermissionInfo("android.permission.MANAGE_EXTERNAL_STORAGE", granted = true, runtime = false, appOp = "MANAGE_EXTERNAL_STORAGE"),
+            byName["android.permission.MANAGE_EXTERNAL_STORAGE"]
+        )
+        assertEquals(
+            AppPermissionInfo("android.permission.SYSTEM_ALERT_WINDOW", granted = true, runtime = false, appOp = "SYSTEM_ALERT_WINDOW"),
+            byName["android.permission.SYSTEM_ALERT_WINDOW"]
+        )
+        assertEquals(
+            AppPermissionInfo("android.permission.WRITE_SETTINGS", granted = false, runtime = false, appOp = "WRITE_SETTINGS"),
+            byName["android.permission.WRITE_SETTINGS"]
+        )
+        assertEquals(
+            AppPermissionInfo("android.permission.PACKAGE_USAGE_STATS", granted = false, runtime = false, appOp = "GET_USAGE_STATS"),
+            byName["android.permission.PACKAGE_USAGE_STATS"]
+        )
+    }
 }

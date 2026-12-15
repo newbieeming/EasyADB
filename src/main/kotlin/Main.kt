@@ -353,8 +353,12 @@ fun main() {
             onSelectDevice = { DeviceManager.changeDevice(it) },
             onRefreshDevices = { DeviceManager.refreshDevices() },
             onOpenShell = { serial ->
-                val adb = DeviceManager.adbExecutablePath.value ?: "adb"
-                runCatching { launchAdbShellTerminal(adb, serial) }
+                val adb = DeviceManager.adbExecutablePath.value
+                if (adb != null) {
+                    runCatching { launchAdbShellTerminal(adb, serial) }
+                } else {
+                    restoreWindow(SettingsRoute)
+                }
             },
             onToggleScrcpy = { serial ->
                 if (serial in mirroringSerials) {

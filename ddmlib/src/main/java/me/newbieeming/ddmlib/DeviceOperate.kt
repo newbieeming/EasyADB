@@ -446,7 +446,13 @@ object DeviceOperate {
 
     suspend fun grantPermission(packageName: String, permission: String, target: IDevice? = device) {
         val device = target ?: return
-        val result = queryShell("pm grant ${quoteShellArgument(packageName)} ${quoteShellArgument(permission)}", device).trim()
+        val appOp = appOpForPermission(permission)
+        val command = if (appOp != null) {
+            "appops set ${quoteShellArgument(packageName)} ${quoteShellArgument(appOp)} allow"
+        } else {
+            "pm grant ${quoteShellArgument(packageName)} ${quoteShellArgument(permission)}"
+        }
+        val result = queryShell(command, device).trim()
         if (result.isNotBlank() && !result.equals("Success", ignoreCase = true)) {
             throw IOException(result)
         }
@@ -454,7 +460,13 @@ object DeviceOperate {
 
     suspend fun revokePermission(packageName: String, permission: String, target: IDevice? = device) {
         val device = target ?: return
-        val result = queryShell("pm revoke ${quoteShellArgument(packageName)} ${quoteShellArgument(permission)}", device).trim()
+        val appOp = appOpForPermission(permission)
+        val command = if (appOp != null) {
+            "appops set ${quoteShellArgument(packageName)} ${quoteShellArgument(appOp)} ignore"
+        } else {
+            "pm revoke ${quoteShellArgument(packageName)} ${quoteShellArgument(permission)}"
+        }
+        val result = queryShell(command, device).trim()
         if (result.isNotBlank() && !result.equals("Success", ignoreCase = true)) {
             throw IOException(result)
         }

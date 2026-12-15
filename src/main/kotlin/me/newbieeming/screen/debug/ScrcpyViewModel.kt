@@ -13,6 +13,24 @@ import me.newbieeming.ddmlib.DeviceOperate
 import me.newbieeming.module.ManagedTool
 import me.newbieeming.module.ManagedTools
 import me.newbieeming.module.ScrcpySessionManager
+import me.newbieeming.util.PreferencesUtil
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_SCRCPY_ALWAYS_ON_TOP
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_SCRCPY_AUDIO_CODEC
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_SCRCPY_BIT_RATE
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_SCRCPY_BORDERLESS
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_SCRCPY_CODEC
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_SCRCPY_EXTRA_ARGS
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_SCRCPY_FULLSCREEN
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_SCRCPY_MAX_FPS
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_SCRCPY_MAX_SIZE
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_SCRCPY_NO_AUDIO
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_SCRCPY_ORIENTATION
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_SCRCPY_POWER_OFF_ON_CLOSE
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_SCRCPY_READ_ONLY
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_SCRCPY_SHOW_TOUCHES
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_SCRCPY_STAY_AWAKE
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_SCRCPY_TURN_SCREEN_OFF
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_SCRCPY_WINDOW_TITLE
 import kotlinx.coroutines.Dispatchers
 
 internal data class ScrcpyUiState(
@@ -39,8 +57,45 @@ internal data class ScrcpyUiState(
     val consoleLogs: List<String> = emptyList()
 )
 
+private val SCRCPY_BIT_RATES = setOf("2M", "4M", "8M", "16M", "24M")
+private val SCRCPY_CODECS = setOf("h264", "h265", "av1")
+private val SCRCPY_ORIENTATIONS = setOf("0", "90", "180", "270")
+private val SCRCPY_AUDIO_CODECS = setOf("opus", "aac", "flac")
+private val SCRCPY_MAX_SIZES = setOf(1920, 1280, 1024, 800)
+private val SCRCPY_MAX_FPS = setOf(30, 60, 90, 120)
+
+internal fun loadInitialScrcpyState(): ScrcpyUiState {
+    val maxSize = PreferencesUtil.get(PREFERENCES_SCRCPY_MAX_SIZE, 1280).takeIf { it in SCRCPY_MAX_SIZES }
+    val maxFps = PreferencesUtil.get(PREFERENCES_SCRCPY_MAX_FPS, 60).takeIf { it in SCRCPY_MAX_FPS }
+    val bitRate = PreferencesUtil.get(PREFERENCES_SCRCPY_BIT_RATE, "8M").takeIf { it in SCRCPY_BIT_RATES } ?: "8M"
+    val codec = PreferencesUtil.get(PREFERENCES_SCRCPY_CODEC, "h264").takeIf { it in SCRCPY_CODECS } ?: "h264"
+    val orientation = PreferencesUtil.get(PREFERENCES_SCRCPY_ORIENTATION, "").takeIf { it in SCRCPY_ORIENTATIONS }
+    val audioCodec = PreferencesUtil.get(PREFERENCES_SCRCPY_AUDIO_CODEC, "opus")
+        .takeIf { it in SCRCPY_AUDIO_CODECS } ?: "opus"
+
+    return ScrcpyUiState(
+        maxSize = maxSize,
+        bitRate = bitRate,
+        maxFps = maxFps,
+        codec = codec,
+        orientation = orientation,
+        audioCodec = audioCodec,
+        turnScreenOff = PreferencesUtil.get(PREFERENCES_SCRCPY_TURN_SCREEN_OFF, false),
+        stayAwake = PreferencesUtil.get(PREFERENCES_SCRCPY_STAY_AWAKE, true),
+        alwaysOnTop = PreferencesUtil.get(PREFERENCES_SCRCPY_ALWAYS_ON_TOP, false),
+        borderless = PreferencesUtil.get(PREFERENCES_SCRCPY_BORDERLESS, false),
+        fullscreen = PreferencesUtil.get(PREFERENCES_SCRCPY_FULLSCREEN, false),
+        showTouches = PreferencesUtil.get(PREFERENCES_SCRCPY_SHOW_TOUCHES, false),
+        readOnly = PreferencesUtil.get(PREFERENCES_SCRCPY_READ_ONLY, false),
+        noAudio = PreferencesUtil.get(PREFERENCES_SCRCPY_NO_AUDIO, false),
+        powerOffOnClose = PreferencesUtil.get(PREFERENCES_SCRCPY_POWER_OFF_ON_CLOSE, false),
+        windowTitle = PreferencesUtil.get(PREFERENCES_SCRCPY_WINDOW_TITLE, ""),
+        extraArgs = PreferencesUtil.get(PREFERENCES_SCRCPY_EXTRA_ARGS, "")
+    )
+}
+
 internal class ScrcpyViewModel : BaseViewModel<ScrcpyUiState>() {
-    override val _uiState = MutableStateFlow(ScrcpyUiState())
+    override val _uiState = MutableStateFlow(loadInitialScrcpyState())
 
     init {
         viewModelScope.launch {
@@ -67,23 +122,30 @@ internal class ScrcpyViewModel : BaseViewModel<ScrcpyUiState>() {
         _uiState.update { it.copy(scrcpyPath = ManagedTools.installedPath(ManagedTool.Scrcpy)) }
     }
 
-    fun setMaxSize(size: Int?) = _uiState.update { it.copy(maxSize = size) }
-    fun setBitRate(rate: String) = _uiState.update { it.copy(bitRate = rate) }
-    fun setMaxFps(fps: Int?) = _uiState.update { it.copy(maxFps = fps) }
-    fun setCodec(codec: String) = _uiState.update { it.copy(codec = codec) }
-    fun setOrientation(orientation: String?) = _uiState.update { it.copy(orientation = orientation) }
-    fun setAudioCodec(codec: String) = _uiState.update { it.copy(audioCodec = codec) }
-    fun setTurnScreenOff(v: Boolean) = _uiState.update { it.copy(turnScreenOff = v) }
-    fun setStayAwake(v: Boolean) = _uiState.update { it.copy(stayAwake = v) }
-    fun setAlwaysOnTop(v: Boolean) = _uiState.update { it.copy(alwaysOnTop = v) }
-    fun setBorderless(v: Boolean) = _uiState.update { it.copy(borderless = v) }
-    fun setFullscreen(v: Boolean) = _uiState.update { it.copy(fullscreen = v) }
-    fun setShowTouches(v: Boolean) = _uiState.update { it.copy(showTouches = v) }
-    fun setReadOnly(v: Boolean) = _uiState.update { it.copy(readOnly = v) }
-    fun setNoAudio(v: Boolean) = _uiState.update { it.copy(noAudio = v) }
-    fun setPowerOffOnClose(v: Boolean) = _uiState.update { it.copy(powerOffOnClose = v) }
-    fun setWindowTitle(v: String) = _uiState.update { it.copy(windowTitle = v) }
-    fun setExtraArgs(v: String) = _uiState.update { it.copy(extraArgs = v) }
+    private inline fun updatePref(key: String, value: Any, crossinline update: (ScrcpyUiState) -> ScrcpyUiState) {
+        PreferencesUtil.set(key, value)
+        _uiState.update { update(it) }
+    }
+
+    fun setMaxSize(size: Int?) = updatePref(PREFERENCES_SCRCPY_MAX_SIZE, size ?: -1) { it.copy(maxSize = size) }
+    fun setBitRate(rate: String) = updatePref(PREFERENCES_SCRCPY_BIT_RATE, rate) { it.copy(bitRate = rate) }
+    fun setMaxFps(fps: Int?) = updatePref(PREFERENCES_SCRCPY_MAX_FPS, fps ?: -1) { it.copy(maxFps = fps) }
+    fun setCodec(codec: String) = updatePref(PREFERENCES_SCRCPY_CODEC, codec) { it.copy(codec = codec) }
+    fun setOrientation(orientation: String?) =
+        updatePref(PREFERENCES_SCRCPY_ORIENTATION, orientation.orEmpty()) { it.copy(orientation = orientation) }
+    fun setAudioCodec(codec: String) = updatePref(PREFERENCES_SCRCPY_AUDIO_CODEC, codec) { it.copy(audioCodec = codec) }
+    fun setTurnScreenOff(v: Boolean) = updatePref(PREFERENCES_SCRCPY_TURN_SCREEN_OFF, v) { it.copy(turnScreenOff = v) }
+    fun setStayAwake(v: Boolean) = updatePref(PREFERENCES_SCRCPY_STAY_AWAKE, v) { it.copy(stayAwake = v) }
+    fun setAlwaysOnTop(v: Boolean) = updatePref(PREFERENCES_SCRCPY_ALWAYS_ON_TOP, v) { it.copy(alwaysOnTop = v) }
+    fun setBorderless(v: Boolean) = updatePref(PREFERENCES_SCRCPY_BORDERLESS, v) { it.copy(borderless = v) }
+    fun setFullscreen(v: Boolean) = updatePref(PREFERENCES_SCRCPY_FULLSCREEN, v) { it.copy(fullscreen = v) }
+    fun setShowTouches(v: Boolean) = updatePref(PREFERENCES_SCRCPY_SHOW_TOUCHES, v) { it.copy(showTouches = v) }
+    fun setReadOnly(v: Boolean) = updatePref(PREFERENCES_SCRCPY_READ_ONLY, v) { it.copy(readOnly = v) }
+    fun setNoAudio(v: Boolean) = updatePref(PREFERENCES_SCRCPY_NO_AUDIO, v) { it.copy(noAudio = v) }
+    fun setPowerOffOnClose(v: Boolean) =
+        updatePref(PREFERENCES_SCRCPY_POWER_OFF_ON_CLOSE, v) { it.copy(powerOffOnClose = v) }
+    fun setWindowTitle(v: String) = updatePref(PREFERENCES_SCRCPY_WINDOW_TITLE, v) { it.copy(windowTitle = v) }
+    fun setExtraArgs(v: String) = updatePref(PREFERENCES_SCRCPY_EXTRA_ARGS, v) { it.copy(extraArgs = v) }
 
     fun sendKey(keyCode: Int) {
         val device = _uiState.value.device ?: return

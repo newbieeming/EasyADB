@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -584,7 +585,7 @@ private fun AppDetails(
             }
         }
         HorizontalDivider(thickness = 1.dp, color = tokens.rule)
-        AppManifestMetaData(archive?.manifestMetaData, loadingManifest)
+        AppManifestMetaData(archive?.manifestMetaData, loadingManifest, onCopy)
         HorizontalDivider(thickness = 1.dp, color = tokens.rule)
         AppPermissionsSection(
             permissions = detail?.permissions.orEmpty(),
@@ -636,16 +637,27 @@ private fun CompactOutlineAction(
 }
 
 @Composable
-private fun AppManifestMetaData(entries: List<ManifestMetaData>?, loading: Boolean) {
+private fun AppManifestMetaData(
+    entries: List<ManifestMetaData>?,
+    loading: Boolean,
+    onCopy: (String) -> Unit
+) {
     val tokens = LocalDesktopTokens.current
-    Text(uiString("app.manifestMetaData"), style = MaterialTheme.typography.titleSmall, color = tokens.ink)
-    val visibleEntries = remember(entries) {
-        entries?.mapNotNull { entry ->
-            val isStartupInitializer = entry.element == "provider" &&
-                entry.componentName == "androidx.startup.InitializationProvider" &&
-                entry.value == "androidx.startup"
-            val value = entry.value ?: entry.resource
-            if (isStartupInitializer || value == null) null else entry.name to value
+    val visibleEntries = remember(entries) { entries?.let(::formatDeveloperMetaData) }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(uiString("app.manifestMetaData"), style = MaterialTheme.typography.titleSmall, color = tokens.ink)
+        if (!visibleEntries.isNullOrEmpty()) {
+            Text(
+                visibleEntries.size.toString(),
+                fontFamily = FontFamily.Monospace,
+                fontSize = 11.sp,
+                color = tokens.muted
+            )
         }
     }
     if (visibleEntries.isNullOrEmpty()) {
@@ -660,15 +672,84 @@ private fun AppManifestMetaData(entries: List<ManifestMetaData>?, loading: Boole
         )
         return
     }
-    SelectionContainer {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            visibleEntries.forEach { (name, value) ->
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(uiString("app.manifestMetaData.key", name), style = MaterialTheme.typography.labelLarge, color = tokens.ink)
-                    Text(uiString("app.manifestMetaData.value", value), style = MaterialTheme.typography.bodySmall, color = tokens.muted)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        visibleEntries.forEach { item ->
+            Surface(
+                shape = RoundedCornerShape(tokens.controlRadius),
+                color = tokens.card,
+                border = BorderStroke(1.dp, tokens.rule),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            itemVerticalAlignment = Alignment.CenterVertically
+                        ) {
+                            SelectionContainer {
+                                Text(
+                                    text = item.name,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = tokens.ink
+                                )
+                            }
+                            if (item.isResource) {
+                                MetaDataBadge(uiString("app.manifestMetaData.resource"))
+                            }
+                            item.scopeLabel?.let { scope ->
+                                MetaDataBadge(scope)
+                            }
+                        }
+                        SelectionContainer {
+                            Text(
+                                text = item.content.ifBlank { "—" },
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                color = tokens.muted
+                            )
+                        }
+                    }
+                    if (item.content.isNotBlank()) {
+                        TooltipIconButton(
+                            tooltip = uiString("app.manifestMetaData.copy"),
+                            onClick = { onCopy(item.content) },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(
+                                Icons.Outlined.ContentCopy,
+                                uiString("app.manifestMetaData.copy"),
+                                modifier = Modifier.size(15.dp),
+                                tint = tokens.muted
+                            )
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun MetaDataBadge(text: String) {
+    val tokens = LocalDesktopTokens.current
+    Surface(
+        shape = RoundedCornerShape(tokens.controlRadius),
+        color = tokens.controlFill,
+        border = BorderStroke(1.dp, tokens.rule)
+    ) {
+        Text(
+            text = text,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+            fontSize = 10.sp,
+            color = tokens.muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
@@ -710,6 +791,7 @@ private fun AppPermissionsSection(
         )
         return
     }
+    val relevantPermissions = remember(permissions) { filterDeveloperPermissions(permissions) }
     if (permissions.isEmpty()) {
         Text(
             uiString("app.permissions.empty"),
@@ -718,11 +800,19 @@ private fun AppPermissionsSection(
         )
         return
     }
+    if (relevantPermissions.isEmpty()) {
+        Text(
+            uiString("app.permissions.noneRelevant"),
+            style = MaterialTheme.typography.bodySmall,
+            color = tokens.muted
+        )
+        return
+    }
 
-    val runtimePerms = remember(permissions) { permissions.filter { it.runtime } }
-    val grantedCount = remember(permissions) { permissions.count { it.granted } }
+    val runtimePerms = remember(relevantPermissions) { relevantPermissions.filter { it.runtime } }
+    val grantedCount = remember(relevantPermissions) { relevantPermissions.count { it.granted } }
     Text(
-        uiString("app.permissions.summary", permissions.size, grantedCount, runtimePerms.size),
+        uiString("app.permissions.summary", relevantPermissions.size, grantedCount, runtimePerms.size),
         style = MaterialTheme.typography.bodySmall,
         color = tokens.muted
     )
@@ -800,11 +890,11 @@ private fun AppPermissionsSection(
         }
     }
 
-    val visible = remember(permissions, filter) {
+    val visible = remember(relevantPermissions, filter) {
         when (filter) {
-            PermissionFilter.All -> permissions
-            PermissionFilter.Runtime -> permissions.filter { it.runtime }
-            PermissionFilter.Granted -> permissions.filter { it.granted }
+            PermissionFilter.All -> relevantPermissions
+            PermissionFilter.Runtime -> relevantPermissions.filter { it.runtime }
+            PermissionFilter.Granted -> relevantPermissions.filter { it.granted }
         }
     }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -838,8 +928,8 @@ private fun AppPermissionsSection(
                         )
                     }
                     val statusText = when {
-                        perm.runtime && perm.granted -> uiString("app.permissions.granted")
-                        perm.runtime -> uiString("app.permissions.denied")
+                        (perm.runtime || perm.appOp != null) && perm.granted -> uiString("app.permissions.granted")
+                        perm.runtime || perm.appOp != null -> uiString("app.permissions.denied")
                         perm.granted -> uiString("app.permissions.installTime")
                         else -> uiString("app.permissions.denied")
                     }
@@ -848,7 +938,7 @@ private fun AppPermissionsSection(
                         style = MaterialTheme.typography.labelSmall,
                         color = if (perm.granted) tokens.statusOnline else tokens.muted
                     )
-                    if (perm.runtime) {
+                    if (perm.runtime || perm.appOp != null) {
                         Switch(
                             checked = perm.granted,
                             onCheckedChange = { checked ->

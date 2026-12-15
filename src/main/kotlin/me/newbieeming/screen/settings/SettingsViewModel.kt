@@ -51,6 +51,9 @@ internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
             themePreset = Config.themePreset.value,
             appearanceMode = Config.appearanceMode.value,
             navBarPosition = Config.navBarPosition.value,
+            scrcpyEnvironment = ManagedTools.scrcpyEnvironment(),
+            scrcpyManagedPath = ManagedTools.scrcpyManagedPath(),
+            scrcpyCustomPath = ManagedTools.scrcpyCustomPath(),
             screenshotSaveEnabled = PreferencesUtil.get(PREFERENCES_SCREENSHOT_SAVE_ENABLED, false),
             screenshotSavePath = screenshotSaveAbsolutePath,
             titleBarAlpha = Config.titleBarAlpha.value,
@@ -92,6 +95,7 @@ internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
                 is SettingsUiEvent.AdbSettings -> changeAdb(event)
                 is SettingsUiEvent.DownloadTool -> installTool(event.tool)
                 is SettingsUiEvent.SelectToolFolder -> selectToolFolder(event.tool)
+                is SettingsUiEvent.UpdateScrcpyEnv -> updateScrcpyEnv(event.environment)
                 SettingsUiEvent.CancelToolDownload -> downloadJob?.cancel()
                 is SettingsUiEvent.ScreenshotSettings.UpdateScreenshotSaveEnabled -> {
                     PreferencesUtil.set(PREFERENCES_SCREENSHOT_SAVE_ENABLED, event.enabled)
@@ -153,19 +157,21 @@ internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
         if (uiState.value.switchingAdb || uiState.value.toolDownload != null) return
         _uiState.update { it.copy(switchingAdb = true, adbError = null, adbVersion = null) }
         try {
-            val path = when (event) {
-                SettingsUiEvent.AdbSettings.Check -> AdbConfiguration.selectedPath
-                SettingsUiEvent.AdbSettings.UpdateCustomerAdb -> pickAdb() ?: return
-                is SettingsUiEvent.AdbSettings.UpdateAdbEnv -> when (event.environment) {
-                    Environment.Custom -> customerAdbAbsolutePath.ifEmpty { pickAdb() ?: return }
-                    Environment.System -> Environment.SYSTEM_ADB
-                    Environment.Managed -> Environment.MANAGED_ADB
-                }
+            val targetEnv = when (event) {
+                SettingsUiEvent.AdbSettings.Check -> AdbConfiguration.environment
+                SettingsUiEvent.AdbSettings.UpdateCustomerAdb -> Environment.Custom
+                is SettingsUiEvent.AdbSettings.UpdateAdbEnv -> event.environment
+            }
+            val customPath = when {
+                event == SettingsUiEvent.AdbSettings.UpdateCustomerAdb -> pickAdb() ?: return
+                event is SettingsUiEvent.AdbSettings.UpdateAdbEnv && event.environment == Environment.Custom ->
+                    customerAdbAbsolutePath.ifEmpty { pickAdb() ?: return }
+                else -> null
             }
             val checking = event == SettingsUiEvent.AdbSettings.Check
             val started = withContext(Dispatchers.IO) {
-                if (checking) AdbConfiguration.initialize(path, reuseSystemPath = false)
-                else AdbConfiguration.select(path)
+                if (checking) AdbConfiguration.initialize(targetEnv, reuseSystemPath = false)
+                else AdbConfiguration.select(targetEnv, customPath)
             }
             val executable = DeviceManager.adbExecutablePath.value
             val version = if (checking && executable != null) {
@@ -179,7 +185,7 @@ internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
                     adbExecutable = executable,
                     adbEnvironment = AdbConfiguration.environment,
                     adbVersion = version,
-                    adbError = if (!started && (executable != null || path != Environment.SYSTEM_ADB) ||
+                    adbError = if (!started && (executable != null || AdbConfiguration.environment != Environment.System) ||
                         checking && executable != null && version.isNullOrBlank()
                     ) {
                         getString("settings.adb.checkFailed")
@@ -205,9 +211,10 @@ internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
                 _uiState.update { it.copy(toolDownload = tool to progress) }
             }
             if (tool == ManagedTool.PlatformTools && DeviceManager.adbExecutablePath.value == null) {
-                val started = withContext(Dispatchers.IO) { AdbConfiguration.select(Environment.MANAGED_ADB) }
+                val started = withContext(Dispatchers.IO) { AdbConfiguration.select(Environment.Managed) }
                 _uiState.update {
                     it.copy(
+                        adbExecutable = DeviceManager.adbExecutablePath.value,
                         adbEnvironment = AdbConfiguration.environment,
                         adbError = if (started) null else getString("settings.adb.checkFailed")
                     )
@@ -221,7 +228,15 @@ internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
         } finally {
             downloadJob = null
             val installed = ManagedTools.installedPath(tool)
-            _uiState.update { it.copy(toolDownload = null, installedTools = it.installedTools + (tool to installed)) }
+            _uiState.update {
+                it.copy(
+                    toolDownload = null,
+                    installedTools = it.installedTools + (tool to installed),
+                    scrcpyEnvironment = ManagedTools.scrcpyEnvironment(),
+                    scrcpyManagedPath = ManagedTools.scrcpyManagedPath(),
+                    scrcpyCustomPath = ManagedTools.scrcpyCustomPath()
+                )
+            }
         }
     }
 
@@ -233,12 +248,38 @@ internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
             val selectedPath = withContext(Dispatchers.IO) {
                 ManagedTools.selectLocalFolder(tool, Path.of(directory.path))
             }
-            _uiState.update { it.copy(installedTools = it.installedTools + (tool to selectedPath)) }
+            _uiState.update {
+                it.copy(
+                    installedTools = it.installedTools + (tool to selectedPath),
+                    scrcpyEnvironment = ManagedTools.scrcpyEnvironment(),
+                    scrcpyManagedPath = ManagedTools.scrcpyManagedPath(),
+                    scrcpyCustomPath = ManagedTools.scrcpyCustomPath()
+                )
+            }
         } catch (exception: CancellationException) {
             throw exception
         } catch (exception: Exception) {
             val message = getString("settings.tools.selectFolderFailed", exception.message.orEmpty())
             _uiState.update { it.copy(toolError = tool to message) }
+        }
+    }
+
+    private suspend fun updateScrcpyEnv(environment: Environment) {
+        if (uiState.value.switchingAdb || downloadJob?.isActive == true) return
+        if (environment == Environment.Custom && ManagedTools.scrcpyCustomPath() == null) {
+            selectToolFolder(ManagedTool.Scrcpy)
+            return
+        }
+        ManagedTools.selectScrcpyEnvironment(environment)
+        val installed = ManagedTools.installedPath(ManagedTool.Scrcpy)
+        _uiState.update {
+            it.copy(
+                toolError = null,
+                installedTools = it.installedTools + (ManagedTool.Scrcpy to installed),
+                scrcpyEnvironment = ManagedTools.scrcpyEnvironment(),
+                scrcpyManagedPath = ManagedTools.scrcpyManagedPath(),
+                scrcpyCustomPath = ManagedTools.scrcpyCustomPath()
+            )
         }
     }
 

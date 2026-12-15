@@ -216,6 +216,28 @@ class DeviceOperateTest {
         assertNull(DeviceOperate.screenshot(null))
     }
 
+    @Test
+    fun grantAndRevokePermissionDispatchToAppOpsForSpecialPermissions() = runBlocking {
+        val commands = mutableListOf<String>()
+        val device = shellDevice { command, receiver, _ ->
+            commands.add(command.substringBefore("; printf"))
+            respond(command, receiver, "", 0)
+        }
+
+        DeviceOperate.grantPermission("com.example.app", "android.permission.MANAGE_EXTERNAL_STORAGE", device)
+        DeviceOperate.revokePermission("com.example.app", "android.permission.SYSTEM_ALERT_WINDOW", device)
+        DeviceOperate.grantPermission("com.example.app", "android.permission.CAMERA", device)
+
+        assertEquals(
+            listOf(
+                "appops set 'com.example.app' 'MANAGE_EXTERNAL_STORAGE' allow",
+                "appops set 'com.example.app' 'SYSTEM_ALERT_WINDOW' ignore",
+                "pm grant 'com.example.app' 'android.permission.CAMERA'"
+            ),
+            commands
+        )
+    }
+
     private fun screenshotDevice(rawImage: RawImage?): IDevice = Proxy.newProxyInstance(
         IDevice::class.java.classLoader,
         arrayOf(IDevice::class.java)

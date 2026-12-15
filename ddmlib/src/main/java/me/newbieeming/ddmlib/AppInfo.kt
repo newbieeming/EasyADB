@@ -15,7 +15,8 @@ suspend fun AppInfo.loadApkMetadata(
 data class AppPermissionInfo(
     val name: String,
     val granted: Boolean,
-    val runtime: Boolean
+    val runtime: Boolean,
+    val appOp: String? = null
 )
 
 data class AppPackageDetails(
@@ -38,9 +39,12 @@ data class PackageMetadata(
 )
 
 suspend fun AppInfo.loadInfo(device: IDevice): AppPackageDetails = supervisorScope {
+    val appOps = async {
+        DeviceOperate.queryShell("appops get ${quoteShellArgument(packageName)}", device)
+    }
     val parsed = async {
-        DeviceOperate.queryShell("dumpsys package ${quoteShellArgument(packageName)}", device)
-            .let { parsePackageDetails(it, packageName) }
+        val packageDump = DeviceOperate.queryShell("dumpsys package ${quoteShellArgument(packageName)}", device)
+        parsePackageDetails(packageDump, packageName, appOps.awaitOr(""))
     }
     val paths = async { DeviceOperate.packagePaths(packageName, device) }
     val apkPaths = paths.awaitOr(emptyList()).ifEmpty { listOf(path).filter(String::isNotBlank) }
@@ -63,9 +67,51 @@ internal fun parsePackageMetadata(output: String, packageName: String): Pair<Pac
     return installed to factory
 }
 
+private val PERMISSION_TO_APP_OP = mapOf(
+    "android.permission.SYSTEM_ALERT_WINDOW" to "SYSTEM_ALERT_WINDOW",
+    "android.permission.MANAGE_EXTERNAL_STORAGE" to "MANAGE_EXTERNAL_STORAGE",
+    "android.permission.WRITE_SETTINGS" to "WRITE_SETTINGS",
+    "android.permission.REQUEST_INSTALL_PACKAGES" to "REQUEST_INSTALL_PACKAGES",
+    "android.permission.PACKAGE_USAGE_STATS" to "GET_USAGE_STATS",
+    "android.permission.SCHEDULE_EXACT_ALARM" to "SCHEDULE_EXACT_ALARM",
+    "android.permission.MANAGE_MEDIA" to "MANAGE_MEDIA",
+    "android.permission.LOADER_USAGE_STATS" to "LOADER_USAGE_STATS",
+    "android.permission.USE_FULL_SCREEN_INTENT" to "USE_FULL_SCREEN_INTENT"
+)
+
+internal fun appOpForPermission(permission: String): String? = PERMISSION_TO_APP_OP[permission]
+
+internal fun parseAppOps(output: String): Map<String, String> {
+    val opLineRegex = Regex("""^([A-Z0-9_]+):\s*(allow|foreground|ignore|deny|default|errored)\b.*$""")
+    val uidModes = mutableMapOf<String, String>()
+    val packageModes = mutableMapOf<String, String>()
+    for (rawLine in output.lineSequence()) {
+        val trimmed = rawLine.trim()
+        if (trimmed.isEmpty() || trimmed.equals("No operations.", ignoreCase = true)) continue
+        val isUidMode = trimmed.startsWith("Uid mode:", ignoreCase = true)
+        val body = if (isUidMode) trimmed.substringAfter(':').trim() else trimmed
+        val match = opLineRegex.matchEntire(body) ?: continue
+        val op = match.groupValues[1]
+        val mode = match.groupValues[2].lowercase()
+        if (isUidMode) {
+            uidModes[op] = mode
+        } else {
+            packageModes[op] = mode
+        }
+    }
+    val merged = LinkedHashMap<String, String>(uidModes)
+    for ((op, mode) in packageModes) {
+        if (mode != "default" || op !in merged) {
+            merged[op] = mode
+        }
+    }
+    return merged
+}
+
 internal fun parsePackageDetails(
     output: String,
-    packageName: String
+    packageName: String,
+    appOpsOutput: String = ""
 ): Triple<PackageMetadata, PackageMetadata?, List<AppPermissionInfo>> {
     val installed = mutableMapOf<String, String>()
     val factory = mutableMapOf<String, String>()
@@ -157,13 +203,30 @@ internal fun parsePackageDetails(
         addAll(installPerms.keys)
         addAll(requestedPerms)
     }
+    val appOps = if (appOpsOutput.isBlank()) emptyMap() else parseAppOps(appOpsOutput)
     val permissions = allNames.map { name ->
+        val appOp = appOpForPermission(name)
+        val opMode = appOp?.let(appOps::get)
+        val appOpGranted = when (opMode) {
+            "allow", "foreground" -> true
+            "ignore", "deny", "errored" -> false
+            else -> null
+        }
         when {
             name in runtimePerms -> AppPermissionInfo(name, granted = runtimePerms[name] == true, runtime = true)
-            name in installPerms -> AppPermissionInfo(name, granted = installPerms[name] == true, runtime = false)
-            else -> AppPermissionInfo(name, granted = false, runtime = false)
+            name in installPerms -> AppPermissionInfo(
+                name,
+                granted = appOpGranted ?: (installPerms[name] == true),
+                runtime = false,
+                appOp = appOp
+            )
+            else -> AppPermissionInfo(name, granted = appOpGranted ?: false, runtime = false, appOp = appOp)
         }
-    }.sortedWith(compareByDescending<AppPermissionInfo> { it.runtime }.thenByDescending { it.granted }.thenBy { it.name })
+    }.sortedWith(
+        compareByDescending<AppPermissionInfo> { it.runtime || it.appOp != null }
+            .thenByDescending { it.granted }
+            .thenBy { it.name }
+    )
 
     return Triple(
         metadata(installed),
