@@ -8,7 +8,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -114,6 +114,16 @@ fun CustomerScreen(onOpenSettings: () -> Unit = {}) {
             WorkspaceEmpty(Icons.Outlined.Terminal, uiString("customer.empty"), modifier = Modifier.fillMaxSize())
         } else {
             val gridState = rememberLazyGridState()
+            val orderedConfigs = remember(state.configList) {
+                state.configList.sortedBy {
+                    when (it) {
+                        is ButtonGroupData -> 0
+                        is InputSendData -> 1
+                        is ShellSendData -> 2
+                        else -> 3
+                    }
+                }
+            }
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                 val columns = if (maxWidth >= 740.dp) 2 else 1
                 val dispatch: (CustomerUiEvent) -> Unit = { event ->
@@ -127,10 +137,11 @@ fun CustomerScreen(onOpenSettings: () -> Unit = {}) {
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    items(
-                        state.configList,
-                        span = { GridItemSpan(if (it is ButtonGroupData) 1 else maxLineSpan) }
-                    ) { config ->
+                    itemsIndexed(
+                        orderedConfigs,
+                        key = { index, cfg -> "${cfg.uuid}#$index" },
+                        span = { _, it -> GridItemSpan(if (it is ButtonGroupData) 1 else maxLineSpan) }
+                    ) { _, config ->
                         when (config) {
                             is InputSendData -> QuickActionGroup(config.title, Icons.Outlined.Keyboard) {
                                 InputSendWidget(config, state.inputValues[config.uuid].orEmpty(), dispatch)
