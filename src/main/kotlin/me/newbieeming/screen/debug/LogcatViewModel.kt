@@ -21,6 +21,15 @@ import me.newbieeming.base.BaseViewModel
 import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.ddmlib.DeviceOperate
 import me.newbieeming.defaultScreenshotSavePath
+import me.newbieeming.util.PreferencesUtil
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_LOGCAT_AUTO_SCROLL
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_LOGCAT_FIND_MATCH_CASE
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_LOGCAT_FIND_REGEX
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_LOGCAT_FIND_WHOLE_WORD
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_LOGCAT_MIN_LEVEL
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_LOGCAT_OUTPUT_DIR
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_LOGCAT_QUERY
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_LOGCAT_RECORD_WITH_LOG
 import me.newbieeming.util.ScreenshotHelper
 import java.io.BufferedWriter
 import java.io.File
@@ -43,14 +52,33 @@ internal data class LogcatUiState(
     val recordingSeconds: Int = 0,
     val recordWithLog: Boolean = true,
     val outputDir: String = defaultScreenshotSavePath,
+    val findMatchCase: Boolean = false,
+    val findWholeWord: Boolean = false,
+    val findRegex: Boolean = false,
     val message: String? = null
 )
+
+internal fun loadInitialLogcatState(): LogcatUiState {
+    val levelName = PreferencesUtil.get(PREFERENCES_LOGCAT_MIN_LEVEL, LogLevel.Verbose.name)
+    val minLevel = LogLevel.entries.firstOrNull { it.name == levelName } ?: LogLevel.Verbose
+    val outputDir = PreferencesUtil.get(PREFERENCES_LOGCAT_OUTPUT_DIR, "").ifBlank { defaultScreenshotSavePath }
+    return LogcatUiState(
+        minLevel = minLevel,
+        query = PreferencesUtil.get(PREFERENCES_LOGCAT_QUERY, ""),
+        autoScroll = PreferencesUtil.get(PREFERENCES_LOGCAT_AUTO_SCROLL, true),
+        recordWithLog = PreferencesUtil.get(PREFERENCES_LOGCAT_RECORD_WITH_LOG, true),
+        outputDir = outputDir,
+        findMatchCase = PreferencesUtil.get(PREFERENCES_LOGCAT_FIND_MATCH_CASE, false),
+        findWholeWord = PreferencesUtil.get(PREFERENCES_LOGCAT_FIND_WHOLE_WORD, false),
+        findRegex = PreferencesUtil.get(PREFERENCES_LOGCAT_FIND_REGEX, false)
+    )
+}
 
 private const val MAX_LOG_LINES = 2500
 private val FILE_TS_FORMAT = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")
 
 internal class LogcatViewModel : BaseViewModel<LogcatUiState>() {
-    override val _uiState = MutableStateFlow(LogcatUiState())
+    override val _uiState = MutableStateFlow(loadInitialLogcatState())
 
     private var streamJob: Job? = null
     private var psJob: Job? = null
@@ -190,15 +218,47 @@ internal class LogcatViewModel : BaseViewModel<LogcatUiState>() {
         }
     }
 
-    fun setQuery(query: String) = _uiState.update { it.copy(query = query) }
+    fun setQuery(query: String) {
+        PreferencesUtil.set(PREFERENCES_LOGCAT_QUERY, query)
+        _uiState.update { it.copy(query = query) }
+    }
 
-    fun setLevel(level: LogLevel) = _uiState.update { it.copy(minLevel = level) }
+    fun setLevel(level: LogLevel) {
+        PreferencesUtil.set(PREFERENCES_LOGCAT_MIN_LEVEL, level.name)
+        _uiState.update { it.copy(minLevel = level) }
+    }
 
     fun togglePause() = _uiState.update { it.copy(paused = !it.paused) }
 
-    fun toggleAutoScroll() = _uiState.update { it.copy(autoScroll = !it.autoScroll) }
+    fun toggleAutoScroll() = _uiState.update { state ->
+        val next = !state.autoScroll
+        PreferencesUtil.set(PREFERENCES_LOGCAT_AUTO_SCROLL, next)
+        state.copy(autoScroll = next)
+    }
 
-    fun toggleRecordWithLog() = _uiState.update { it.copy(recordWithLog = !it.recordWithLog) }
+    fun toggleRecordWithLog() = _uiState.update { state ->
+        val next = !state.recordWithLog
+        PreferencesUtil.set(PREFERENCES_LOGCAT_RECORD_WITH_LOG, next)
+        state.copy(recordWithLog = next)
+    }
+
+    fun toggleFindMatchCase() = _uiState.update { state ->
+        val next = !state.findMatchCase
+        PreferencesUtil.set(PREFERENCES_LOGCAT_FIND_MATCH_CASE, next)
+        state.copy(findMatchCase = next)
+    }
+
+    fun toggleFindWholeWord() = _uiState.update { state ->
+        val next = !state.findWholeWord
+        PreferencesUtil.set(PREFERENCES_LOGCAT_FIND_WHOLE_WORD, next)
+        state.copy(findWholeWord = next)
+    }
+
+    fun toggleFindRegex() = _uiState.update { state ->
+        val next = !state.findRegex
+        PreferencesUtil.set(PREFERENCES_LOGCAT_FIND_REGEX, next)
+        state.copy(findRegex = next)
+    }
 
     fun clearMessage() = _uiState.update { it.copy(message = null) }
 
@@ -226,6 +286,7 @@ internal class LogcatViewModel : BaseViewModel<LogcatUiState>() {
     fun pickOutputDir() {
         viewModelScope.launch {
             val dir = FileKit.openDirectoryPicker(title = getString("logcat.outputDir")) ?: return@launch
+            PreferencesUtil.set(PREFERENCES_LOGCAT_OUTPUT_DIR, dir.path)
             _uiState.update { it.copy(outputDir = dir.path) }
         }
     }

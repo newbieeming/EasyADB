@@ -20,6 +20,7 @@ internal sealed class SettingsUiEvent {
 
     data class DownloadTool(val tool: ManagedTool) : SettingsUiEvent()
     data class SelectToolFolder(val tool: ManagedTool) : SettingsUiEvent()
+    data class UpdateScrcpyEnv(val environment: Environment) : SettingsUiEvent()
     data object CancelToolDownload : SettingsUiEvent()
 
     // 截图设置相关事件

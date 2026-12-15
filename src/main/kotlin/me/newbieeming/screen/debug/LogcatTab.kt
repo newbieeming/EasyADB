@@ -126,7 +126,15 @@ internal fun LogcatTab(onOpenSettings: () -> Unit = {}, viewModel: LogcatViewMod
     val scope = rememberCoroutineScope()
 
     var findOpen by remember { mutableStateOf(false) }
-    var findOptions by remember { mutableStateOf(LogcatFindOptions()) }
+    var findQuery by remember { mutableStateOf("") }
+    val findOptions = remember(findQuery, state.findMatchCase, state.findRegex, state.findWholeWord) {
+        LogcatFindOptions(
+            query = findQuery,
+            matchCase = state.findMatchCase,
+            regex = state.findRegex,
+            wholeWord = state.findWholeWord
+        )
+    }
     val findRegex = remember(findOpen, findOptions) { if (findOpen) buildFindRegex(findOptions) else null }
     val matchedIndices = remember(filtered, findRegex) { findMatchingEntryIndices(filtered, findRegex) }
     var activeMatchPos by remember { mutableStateOf(0) }
@@ -402,7 +410,12 @@ internal fun LogcatTab(onOpenSettings: () -> Unit = {}, viewModel: LogcatViewMod
         if (findOpen) {
             LogcatFindBar(
                 options = findOptions,
-                onOptionsChange = { findOptions = it },
+                onOptionsChange = { next ->
+                    if (next.query != findQuery) findQuery = next.query
+                    if (next.matchCase != state.findMatchCase) viewModel.toggleFindMatchCase()
+                    if (next.wholeWord != state.findWholeWord) viewModel.toggleFindWholeWord()
+                    if (next.regex != state.findRegex) viewModel.toggleFindRegex()
+                },
                 matchCount = matchedIndices.size,
                 activeMatchPos = activeMatchPos,
                 focusRequester = findFocusRequester,

@@ -22,6 +22,8 @@ import me.newbieeming.ddmlib.DeviceOperate
 import me.newbieeming.ddmlib.Log
 import me.newbieeming.locale.PropertiesLocalization
 import me.newbieeming.screen.customer.entity.*
+import me.newbieeming.util.PreferencesUtil
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_DEBUG_SHORTCUT_INPUTS
 import java.io.File
 import java.util.Locale
 
@@ -49,6 +51,7 @@ class CustomerViewModel : BaseViewModel<CustomerUiState>() {
     }
 
     init {
+        _uiState.update { it.copy(inputValues = loadInputValues()) }
         loadConfig()
     }
 
@@ -117,9 +120,15 @@ class CustomerViewModel : BaseViewModel<CustomerUiState>() {
     private fun parseConfig(json: String): List<BaseFastBroadData> {
         val entries: List<Map<String, Any>> =
             gson.fromJson(json, object : TypeToken<List<Map<String, Any>>>() {}.type)
-        return entries.map {
-            val dataClass = requireNotNull(typeMap[it["type"]])
-            gson.fromJson(gson.toJson(it), dataClass)
+        return entries.mapIndexed { index, entry ->
+            val dataClass = requireNotNull(typeMap[entry["type"]])
+            gson.fromJson(gson.toJson(entry), dataClass).apply {
+                val rawUuid = entry["uuid"] as? String
+                if (rawUuid.isNullOrBlank()) {
+                    // Use index-based fallback ID so persisted input values survive app restarts.
+                    uuid = "${type}-$index"
+                }
+            }
         }
     }
 
@@ -234,7 +243,22 @@ class CustomerViewModel : BaseViewModel<CustomerUiState>() {
     }
 
     private fun handleUpdateInputValue(uuid: String?, value: String) {
-        if (uuid != null) _uiState.update { it.copy(inputValues = it.inputValues + (uuid to value)) }
+        if (uuid == null) return
+        _uiState.update { state ->
+            val updated = if (value.isEmpty()) state.inputValues - uuid else state.inputValues + (uuid to value)
+            PreferencesUtil.set(PREFERENCES_DEBUG_SHORTCUT_INPUTS, gson.toJson(updated))
+            state.copy(inputValues = updated)
+        }
+    }
+
+    private fun loadInputValues(): Map<String, String> {
+        val raw = PreferencesUtil.get(PREFERENCES_DEBUG_SHORTCUT_INPUTS, "")
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            val parsed: Map<String, String> =
+                gson.fromJson(raw, object : TypeToken<Map<String, String>>() {}.type)
+            parsed.filterValues(String::isNotEmpty)
+        }.getOrDefault(emptyMap())
     }
 
     private fun handleToast(message: String) {
@@ -273,6 +297,8 @@ class CustomerViewModel : BaseViewModel<CustomerUiState>() {
                 hintText = text("customer.default.shell.hint"),
                 minHeight = 270
             )
-        )
+        ).onEachIndexed { index, item ->
+            item.uuid = "${item.type}-$index"
+        }
     }
 }

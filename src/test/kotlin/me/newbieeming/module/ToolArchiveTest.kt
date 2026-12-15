@@ -2,6 +2,8 @@ package me.newbieeming.module
 
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
+import org.jetbrains.skiko.OS
+import java.io.File
 import java.io.IOException
 import java.nio.file.Files
 import java.util.zip.GZIPOutputStream
@@ -12,6 +14,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class ToolArchiveTest {
     @Test
@@ -121,6 +125,15 @@ class ToolArchiveTest {
     @Test
     fun selectsLocalFolderContainingScrcpyExecutable() {
         val root = createTempDirectory("easyadb-tool-local-")
+        val prevSource = me.newbieeming.util.PreferencesUtil.get(
+            me.newbieeming.util.PreferencesUtil.PREFERENCES_SCRCPY_SOURCE,
+            ""
+        )
+        val prevManaged = me.newbieeming.util.PreferencesUtil.get(ManagedTool.Scrcpy.preferenceKey, "")
+        val prevCustom = me.newbieeming.util.PreferencesUtil.get(
+            me.newbieeming.util.PreferencesUtil.PREFERENCES_SCRCPY_CUSTOM_PATH,
+            ""
+        )
         try {
             val emptyDir = Files.createDirectory(root.resolve("empty"))
             assertFailsWith<IOException> {
@@ -133,7 +146,88 @@ class ToolArchiveTest {
 
             val selected = ManagedTools.selectLocalFolder(ManagedTool.Scrcpy, scrcpyDir)
             assertEquals(executable.toRealPath().toString(), selected)
+            assertEquals(me.newbieeming.model.Environment.Custom, ManagedTools.scrcpyEnvironment())
             assertEquals(selected, ManagedTools.installedPath(ManagedTool.Scrcpy))
+
+            // Switching back to System does not erase the saved custom path
+            ManagedTools.selectScrcpyEnvironment(me.newbieeming.model.Environment.System)
+            assertEquals(selected, ManagedTools.scrcpyCustomPath())
+            ManagedTools.selectScrcpyEnvironment(me.newbieeming.model.Environment.Custom)
+            assertEquals(selected, ManagedTools.installedPath(ManagedTool.Scrcpy))
+        } finally {
+            me.newbieeming.util.PreferencesUtil.set(
+                me.newbieeming.util.PreferencesUtil.PREFERENCES_SCRCPY_SOURCE,
+                prevSource
+            )
+            me.newbieeming.util.PreferencesUtil.set(ManagedTool.Scrcpy.preferenceKey, prevManaged)
+            me.newbieeming.util.PreferencesUtil.set(
+                me.newbieeming.util.PreferencesUtil.PREFERENCES_SCRCPY_CUSTOM_PATH,
+                prevCustom
+            )
+            root.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun resolvesSystemScrcpyFromPathAndKnownPackageManagerDirs() {
+        val root = createTempDirectory("easyadb-scrcpy-auto-")
+        try {
+            val pathDir = Files.createDirectory(root.resolve("path-bin"))
+            val brewCellar = Files.createDirectories(root.resolve("cellar/scrcpy/3.1/bin"))
+            val brewBin = Files.createDirectory(root.resolve("homebrew-bin"))
+            val cellarTarget = Files.writeString(brewCellar.resolve("scrcpy"), "cellar-scrcpy")
+            cellarTarget.toFile().setExecutable(true)
+            val brewSymlink = Files.createSymbolicLink(brewBin.resolve("scrcpy"), cellarTarget)
+
+            // Prefers PATH when available
+            val pathExe = Files.writeString(pathDir.resolve("scrcpy"), "path-scrcpy")
+            pathExe.toFile().setExecutable(true)
+            assertEquals(
+                pathExe.toRealPath().toString(),
+                ManagedTools.resolveSystemToolPath(
+                    tool = ManagedTool.Scrcpy,
+                    getEnvironment = mapOf("PATH" to pathDir.toString())::get,
+                    homeDirectory = root,
+                    os = OS.MacOS,
+                    extraSearchDirs = listOf(brewBin)
+                )
+            )
+
+            // Falls back to Homebrew symlink directory when PATH is minimal/empty (GUI app launch)
+            assertEquals(
+                brewSymlink.toRealPath().toString(),
+                ManagedTools.resolveSystemToolPath(
+                    tool = ManagedTool.Scrcpy,
+                    getEnvironment = { null },
+                    homeDirectory = root,
+                    os = OS.MacOS,
+                    extraSearchDirs = listOf(brewBin)
+                )
+            )
+
+            // Default search dirs include Homebrew on macOS and Scoop/WinGet on Windows
+            val macDirs = ManagedTools.defaultSystemSearchDirs(ManagedTool.Scrcpy, { null }, root, OS.MacOS)
+            assertTrue(macDirs.any { it.toString() == "/opt/homebrew/bin" })
+            assertTrue(macDirs.any { it.toString() == "/usr/local/bin" })
+
+            val winDirs = ManagedTools.defaultSystemSearchDirs(
+                ManagedTool.Scrcpy,
+                mapOf("LOCALAPPDATA" to root.resolve("Local").toString())::get,
+                root,
+                OS.Windows
+            )
+            assertTrue(winDirs.any { it.endsWith("scoop${File.separator}shims") || it.toString().endsWith("scoop/shims") })
+            assertTrue(winDirs.any { it.toString().contains("WinGet") })
+
+            assertNull(
+                ManagedTools.resolveSystemToolPath(
+                    tool = ManagedTool.Scrcpy,
+                    getEnvironment = { null },
+                    homeDirectory = root,
+                    os = OS.MacOS,
+                    extraSearchDirs = listOf(root.resolve("nonexistent"))
+                )
+            )
         } finally {
             root.toFile().deleteRecursively()
         }

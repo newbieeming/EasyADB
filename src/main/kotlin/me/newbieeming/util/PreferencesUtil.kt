@@ -76,9 +76,53 @@ object PreferencesUtil {
     const val PREFERENCES_TRAY_MONOCHROME_ENABLED = "settings.tray.monochrome_enabled"
 
     /**
+     * scrcpy 来源模式（System / Managed / Custom）与自定义路径
+     */
+    const val PREFERENCES_SCRCPY_SOURCE = "settings.scrcpy.source"
+    const val PREFERENCES_SCRCPY_CUSTOM_PATH = "settings.scrcpy.custom_path"
+
+    /**
      * 调试页默认打开的 Tab（Shortcuts / Logcat / Scrcpy）
      */
     const val PREFERENCES_DEBUG_DEFAULT_TAB = "settings.debug.default_tab"
+
+    /**
+     * 调试 - 快捷指令输入框内容（JSON Map<uuid, value>）
+     */
+    const val PREFERENCES_DEBUG_SHORTCUT_INPUTS = "debug.shortcuts.input_values"
+
+    /**
+     * 调试 - Logcat 过滤、滚动、录制与保存目录偏好
+     */
+    const val PREFERENCES_LOGCAT_MIN_LEVEL = "debug.logcat.min_level"
+    const val PREFERENCES_LOGCAT_QUERY = "debug.logcat.query"
+    const val PREFERENCES_LOGCAT_AUTO_SCROLL = "debug.logcat.auto_scroll"
+    const val PREFERENCES_LOGCAT_RECORD_WITH_LOG = "debug.logcat.record_with_log"
+    const val PREFERENCES_LOGCAT_OUTPUT_DIR = "debug.logcat.output_dir"
+    const val PREFERENCES_LOGCAT_FIND_MATCH_CASE = "debug.logcat.find.match_case"
+    const val PREFERENCES_LOGCAT_FIND_WHOLE_WORD = "debug.logcat.find.whole_word"
+    const val PREFERENCES_LOGCAT_FIND_REGEX = "debug.logcat.find.regex"
+
+    /**
+     * 调试 - scrcpy 投屏视频与行为配置
+     */
+    const val PREFERENCES_SCRCPY_MAX_SIZE = "debug.scrcpy.max_size"
+    const val PREFERENCES_SCRCPY_BIT_RATE = "debug.scrcpy.bit_rate"
+    const val PREFERENCES_SCRCPY_MAX_FPS = "debug.scrcpy.max_fps"
+    const val PREFERENCES_SCRCPY_CODEC = "debug.scrcpy.codec"
+    const val PREFERENCES_SCRCPY_ORIENTATION = "debug.scrcpy.orientation"
+    const val PREFERENCES_SCRCPY_AUDIO_CODEC = "debug.scrcpy.audio_codec"
+    const val PREFERENCES_SCRCPY_TURN_SCREEN_OFF = "debug.scrcpy.turn_screen_off"
+    const val PREFERENCES_SCRCPY_STAY_AWAKE = "debug.scrcpy.stay_awake"
+    const val PREFERENCES_SCRCPY_ALWAYS_ON_TOP = "debug.scrcpy.always_on_top"
+    const val PREFERENCES_SCRCPY_BORDERLESS = "debug.scrcpy.borderless"
+    const val PREFERENCES_SCRCPY_FULLSCREEN = "debug.scrcpy.fullscreen"
+    const val PREFERENCES_SCRCPY_SHOW_TOUCHES = "debug.scrcpy.show_touches"
+    const val PREFERENCES_SCRCPY_READ_ONLY = "debug.scrcpy.read_only"
+    const val PREFERENCES_SCRCPY_NO_AUDIO = "debug.scrcpy.no_audio"
+    const val PREFERENCES_SCRCPY_POWER_OFF_ON_CLOSE = "debug.scrcpy.power_off_on_close"
+    const val PREFERENCES_SCRCPY_WINDOW_TITLE = "debug.scrcpy.window_title"
+    const val PREFERENCES_SCRCPY_EXTRA_ARGS = "debug.scrcpy.extra_args"
 
     /**
      * 启动时自动检查更新

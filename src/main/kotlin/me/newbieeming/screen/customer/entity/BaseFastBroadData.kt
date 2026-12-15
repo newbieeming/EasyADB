@@ -4,5 +4,5 @@ import java.util.*
 
 open class BaseFastBroadData(
     val type: String,
-    val uuid: String = "uuid-${UUID.randomUUID()}"
+    var uuid: String = "uuid-${UUID.randomUUID()}"
 )
