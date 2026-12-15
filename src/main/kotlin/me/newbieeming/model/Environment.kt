@@ -14,5 +14,8 @@ enum class Environment(val labelKey: String) {
             MANAGED_ADB -> Managed
             else -> Custom
         }
+
+        fun fromSourceName(name: String?): Environment =
+            entries.firstOrNull { it.name.equals(name, ignoreCase = true) } ?: System
     }
 }

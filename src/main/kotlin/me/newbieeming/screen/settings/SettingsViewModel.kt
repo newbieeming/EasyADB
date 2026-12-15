@@ -157,19 +157,21 @@ internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
         if (uiState.value.switchingAdb || uiState.value.toolDownload != null) return
         _uiState.update { it.copy(switchingAdb = true, adbError = null, adbVersion = null) }
         try {
-            val path = when (event) {
-                SettingsUiEvent.AdbSettings.Check -> AdbConfiguration.selectedPath
-                SettingsUiEvent.AdbSettings.UpdateCustomerAdb -> pickAdb() ?: return
-                is SettingsUiEvent.AdbSettings.UpdateAdbEnv -> when (event.environment) {
-                    Environment.Custom -> customerAdbAbsolutePath.ifEmpty { pickAdb() ?: return }
-                    Environment.System -> Environment.SYSTEM_ADB
-                    Environment.Managed -> Environment.MANAGED_ADB
-                }
+            val targetEnv = when (event) {
+                SettingsUiEvent.AdbSettings.Check -> AdbConfiguration.environment
+                SettingsUiEvent.AdbSettings.UpdateCustomerAdb -> Environment.Custom
+                is SettingsUiEvent.AdbSettings.UpdateAdbEnv -> event.environment
+            }
+            val customPath = when {
+                event == SettingsUiEvent.AdbSettings.UpdateCustomerAdb -> pickAdb() ?: return
+                event is SettingsUiEvent.AdbSettings.UpdateAdbEnv && event.environment == Environment.Custom ->
+                    customerAdbAbsolutePath.ifEmpty { pickAdb() ?: return }
+                else -> null
             }
             val checking = event == SettingsUiEvent.AdbSettings.Check
             val started = withContext(Dispatchers.IO) {
-                if (checking) AdbConfiguration.initialize(path, reuseSystemPath = false)
-                else AdbConfiguration.select(path)
+                if (checking) AdbConfiguration.initialize(targetEnv, reuseSystemPath = false)
+                else AdbConfiguration.select(targetEnv, customPath)
             }
             val executable = DeviceManager.adbExecutablePath.value
             val version = if (checking && executable != null) {
@@ -183,7 +185,7 @@ internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
                     adbExecutable = executable,
                     adbEnvironment = AdbConfiguration.environment,
                     adbVersion = version,
-                    adbError = if (!started && (executable != null || path != Environment.SYSTEM_ADB) ||
+                    adbError = if (!started && (executable != null || AdbConfiguration.environment != Environment.System) ||
                         checking && executable != null && version.isNullOrBlank()
                     ) {
                         getString("settings.adb.checkFailed")
@@ -209,9 +211,10 @@ internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
                 _uiState.update { it.copy(toolDownload = tool to progress) }
             }
             if (tool == ManagedTool.PlatformTools && DeviceManager.adbExecutablePath.value == null) {
-                val started = withContext(Dispatchers.IO) { AdbConfiguration.select(Environment.MANAGED_ADB) }
+                val started = withContext(Dispatchers.IO) { AdbConfiguration.select(Environment.Managed) }
                 _uiState.update {
                     it.copy(
+                        adbExecutable = DeviceManager.adbExecutablePath.value,
                         adbEnvironment = AdbConfiguration.environment,
                         adbError = if (started) null else getString("settings.adb.checkFailed")
                     )

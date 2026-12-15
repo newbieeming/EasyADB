@@ -46,8 +46,6 @@ data class AdbServerStatus(
 object DeviceManager {
     private const val TAG = "DeviceManager"
     private const val SERVER_STATUS_INTERVAL_MS = 1_000L
-    private val _adbPath = MutableStateFlow("adb")
-    val adbPath = _adbPath.asStateFlow()
     private val _adbExecutablePath = MutableStateFlow<String?>(null)
     val adbExecutablePath = _adbExecutablePath.asStateFlow()
     private val coroutineScope =
@@ -125,10 +123,9 @@ object DeviceManager {
      * @param path adb 路径
      */
     @Synchronized
-    fun initialize(path: String, cachedSystemPath: String? = null): Boolean {
-        val safePath = path.trim().removeSurrounding("\"")
+    fun initialize(path: String?, cachedSystemPath: String? = null): Boolean {
+        val safePath = path.orEmpty().trim().removeSurrounding("\"")
         val executablePath = AdbPathResolver.resolveConfiguredAdb(safePath, cachedSystemPath)
-        _adbPath.value = safePath
         if (executablePath != null && executablePath == _adbExecutablePath.value && AndroidDebugBridge.getBridge() != null) {
             return true
         }

@@ -8,8 +8,9 @@ object PreferencesUtil {
     private val settings = PreferencesSettings(Preferences.userRoot().node(nodeName))
 
     /**
-     * 选中的adb路径
+     * ADB 来源模式（System / Managed / Custom）、旧版兼容路径与缓存的系统全路径
      */
+    const val PREFERENCES_ADB_SOURCE = "settings.adb.source"
     const val PREFERENCES_ADB_PATH = "settings.adb_path"
     const val PREFERENCES_SYSTEM_ADB_EXECUTABLE = "settings.system_adb_executable"
     const val PREFERENCES_PLATFORM_TOOLS_LICENSE = "settings.tools.platform_tools.license"
