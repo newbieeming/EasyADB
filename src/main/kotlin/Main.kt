@@ -421,6 +421,7 @@ fun main() {
                 if (hostOs.isMacOS) {
                     window.rootPane.putClientProperty("apple.awt.fullWindowContent", true)
                     window.rootPane.putClientProperty("apple.awt.transparentTitleBar", true)
+                    window.rootPane.putClientProperty("apple.awt.windowTitleVisible", false)
                 }
             },
         ) {
