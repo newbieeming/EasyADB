@@ -140,7 +140,15 @@ internal data class UpdateDownloadProgress(
 
 internal sealed interface InstallOutcome {
     data object Restarting : InstallOutcome
+    data object ExitToInstall : InstallOutcome
     data class OpenedExternal(val file: Path) : InstallOutcome
+}
+
+internal enum class InstallAction {
+    SelfUpdateAndRestart,
+    LaunchInstallerAndExit,
+    OpenExternalInstaller,
+    OpenDownloadedFile
 }
 
 internal object AppUpdater {
@@ -317,16 +325,131 @@ internal object AppUpdater {
         }
     }
 
+    internal fun resolveDownloadPath(asset: GitHubAsset, baseDir: Path = updatesDir): Path {
+        val safeName = Path.of(asset.name).fileName.toString()
+        return baseDir.resolve(safeName).normalize()
+    }
+
+    internal fun computeSha256(file: Path): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        Files.newInputStream(file).use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val read = input.read(buffer)
+                if (read < 0) break
+                digest.update(buffer, 0, read)
+            }
+        }
+        return HexFormat.of().formatHex(digest.digest()).lowercase()
+    }
+
+    internal fun findCachedDownload(info: UpdateInfo, baseDir: Path = updatesDir): Path? {
+        val asset = info.asset ?: return null
+        val candidate = resolveDownloadPath(asset, baseDir)
+        if (!Files.isRegularFile(candidate, NOFOLLOW_LINKS)) return null
+
+        val actualSize = runCatching { Files.size(candidate) }.getOrDefault(-1L)
+        if (actualSize <= 0L) {
+            runCatching { Files.deleteIfExists(candidate) }
+            return null
+        }
+        if (asset.size > 0L && actualSize != asset.size) {
+            runCatching { Files.deleteIfExists(candidate) }
+            return null
+        }
+        val expectedHash = info.sha256
+        if (!expectedHash.isNullOrBlank()) {
+            val actualHash = runCatching { computeSha256(candidate) }.getOrNull()
+            if (actualHash == null || !actualHash.equals(expectedHash, ignoreCase = true)) {
+                runCatching { Files.deleteIfExists(candidate) }
+                return null
+            }
+        }
+        return candidate
+    }
+
+    suspend fun findVerifiedCachedDownload(info: UpdateInfo): Path? = runInterruptible(Dispatchers.IO) {
+        findCachedDownload(info)
+    }
+
+    internal fun resolveMacAppBundle(executablePath: Path?): Path? {
+        var current = executablePath?.toAbsolutePath()?.normalize() ?: return null
+        while (true) {
+            val name = current.fileName?.toString()
+            if (name != null && name.endsWith(".app", ignoreCase = true)) {
+                return current
+            }
+            current = current.parent ?: return null
+        }
+    }
+
+    internal fun canSelfReplaceMacApp(
+        appBundle: Path?,
+        existsCheck: (Path) -> Boolean = { Files.exists(it, NOFOLLOW_LINKS) },
+        isWritableCheck: (Path) -> Boolean = { Files.isWritable(it) }
+    ): Boolean {
+        if (appBundle == null) return false
+        val parent = appBundle.parent ?: return false
+        if (!existsCheck(appBundle)) return false
+        return isWritableCheck(parent) && isWritableCheck(appBundle)
+    }
+
+    internal fun preferredInstallAction(
+        info: UpdateInfo,
+        os: OS = hostOs,
+        executablePath: Path? = currentExecutablePath(),
+        existsCheck: (Path) -> Boolean = { Files.exists(it, NOFOLLOW_LINKS) },
+        isWritableCheck: (Path) -> Boolean = { Files.isWritable(it) }
+    ): InstallAction {
+        val nameLower = info.asset?.name?.lowercase().orEmpty()
+        if (nameLower.isEmpty()) return InstallAction.OpenDownloadedFile
+        return when {
+            info.installKind == InstallKind.WindowsPortable && nameLower.endsWith(".zip") ->
+                InstallAction.SelfUpdateAndRestart
+            os.isWindows && nameLower.endsWith(".msi") ->
+                InstallAction.LaunchInstallerAndExit
+            os.isMacOS && info.installKind != InstallKind.DevOrUnknown &&
+                (nameLower.endsWith(".dmg") || nameLower.endsWith(".zip")) -> {
+                val appBundle = resolveMacAppBundle(executablePath)
+                when {
+                    canSelfReplaceMacApp(appBundle, existsCheck, isWritableCheck) ->
+                        InstallAction.SelfUpdateAndRestart
+                    nameLower.endsWith(".dmg") ->
+                        InstallAction.LaunchInstallerAndExit
+                    else ->
+                        InstallAction.OpenDownloadedFile
+                }
+            }
+            os.isMacOS && nameLower.endsWith(".dmg") ->
+                InstallAction.OpenExternalInstaller
+            os.isLinux && nameLower.endsWith(".deb") ->
+                InstallAction.OpenExternalInstaller
+            else ->
+                InstallAction.OpenDownloadedFile
+        }
+    }
+
+    fun openDownloadedFileLocation(file: Path) {
+        openInFileManager(file.toAbsolutePath().normalize())
+    }
+
     suspend fun downloadUpdate(
         info: UpdateInfo,
         currentVersion: String,
+        forceRedownload: Boolean = false,
         onProgress: (UpdateDownloadProgress) -> Unit
     ): Path = runInterruptible(Dispatchers.IO) {
         val asset = info.asset ?: throw IOException("No compatible release asset found for this platform")
+        if (!forceRedownload) {
+            findCachedDownload(info)?.let { cached ->
+                val size = runCatching { Files.size(cached) }.getOrDefault(asset.size)
+                onProgress(UpdateDownloadProgress(size, size))
+                return@runInterruptible cached
+            }
+        }
         Files.createDirectories(updatesDir)
-        val safeName = Path.of(asset.name).fileName.toString()
-        val finalFile = updatesDir.resolve(safeName).normalize()
-        val partFile = updatesDir.resolve("$safeName.part").normalize()
+        val finalFile = resolveDownloadPath(asset)
+        val partFile = updatesDir.resolve("${finalFile.fileName}.part").normalize()
         Files.deleteIfExists(partFile)
 
         var succeeded = false
@@ -336,6 +459,7 @@ internal object AppUpdater {
             openWithRedirects(asset.browserDownloadUrl, currentVersion, accept = "application/octet-stream").use { stream, totalFromHeader ->
                 val expectedTotal = if (asset.size > 0L) asset.size else totalFromHeader
                 onProgress(UpdateDownloadProgress(0L, expectedTotal))
+                var lastReportNs = System.nanoTime()
                 Files.newOutputStream(partFile, CREATE, TRUNCATE_EXISTING, WRITE).use { out ->
                     val buffer = ByteArray(64 * 1024)
                     while (true) {
@@ -345,9 +469,14 @@ internal object AppUpdater {
                         out.write(buffer, 0, read)
                         digest.update(buffer, 0, read)
                         downloaded += read
-                        onProgress(UpdateDownloadProgress(downloaded, expectedTotal))
+                        val now = System.nanoTime()
+                        if (now - lastReportNs >= 50_000_000L || (expectedTotal > 0L && downloaded >= expectedTotal)) {
+                            lastReportNs = now
+                            onProgress(UpdateDownloadProgress(downloaded, expectedTotal))
+                        }
                     }
                 }
+                onProgress(UpdateDownloadProgress(downloaded, expectedTotal))
                 if (asset.size > 0L && downloaded != asset.size) {
                     throw IOException("Incomplete download: expected ${asset.size} bytes, got $downloaded bytes")
                 }
@@ -399,7 +528,31 @@ internal object AppUpdater {
 
             hostOs.isWindows && nameLower.endsWith(".msi") -> {
                 ProcessBuilder("msiexec", "/i", file.toString()).start()
-                InstallOutcome.Restarting
+                InstallOutcome.ExitToInstall
+            }
+
+            hostOs.isMacOS && installKind != InstallKind.DevOrUnknown &&
+                (nameLower.endsWith(".dmg") || nameLower.endsWith(".zip")) -> {
+                val appBundle = resolveMacAppBundle(currentExecutablePath())
+                if (canSelfReplaceMacApp(appBundle)) {
+                    val targetApp = appBundle!!
+                    val stagingDir = updatesDir.resolve("staging-${System.currentTimeMillis()}").normalize()
+                    launchMacSelfUpdater(
+                        pid = ProcessHandle.current().pid(),
+                        packageFile = file,
+                        targetApp = targetApp,
+                        stagingDir = stagingDir,
+                        isDmg = nameLower.endsWith(".dmg")
+                    )
+                    InstallOutcome.Restarting
+                } else if (nameLower.endsWith(".dmg")) {
+                    val proc = ProcessBuilder("open", file.toString()).start()
+                    runCatching { proc.waitFor(5, java.util.concurrent.TimeUnit.SECONDS) }
+                    InstallOutcome.ExitToInstall
+                } else {
+                    openInFileManager(file)
+                    InstallOutcome.OpenedExternal(file)
+                }
             }
 
             hostOs.isMacOS && nameLower.endsWith(".dmg") -> {
@@ -508,6 +661,155 @@ internal object AppUpdater {
             "-ExecutionPolicy", "Bypass",
             "-WindowStyle", "Hidden",
             "-File", scriptPath.toString()
+        ).start()
+    }
+
+    internal fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
+
+    internal fun buildMacSelfUpdateScript(
+        pid: Long,
+        packageFile: Path,
+        targetApp: Path,
+        stagingDir: Path,
+        scriptPath: Path,
+        logFile: Path,
+        isDmg: Boolean
+    ): String {
+        val targetDir = targetApp.parent
+            ?: throw IOException("Cannot locate parent directory for $targetApp")
+        val appName = targetApp.fileName.toString()
+        val isDmgFlag = if (isDmg) "1" else "0"
+        return """
+            #!/bin/sh
+            set -eu
+            PID=${shellQuote(pid.toString())}
+            PKG=${shellQuote(packageFile.toAbsolutePath().normalize().toString())}
+            TARGET_APP=${shellQuote(targetApp.toAbsolutePath().normalize().toString())}
+            TARGET_DIR=${shellQuote(targetDir.toAbsolutePath().normalize().toString())}
+            APP_NAME=${shellQuote(appName)}
+            STAGING_DIR=${shellQuote(stagingDir.toAbsolutePath().normalize().toString())}
+            SCRIPT_PATH=${shellQuote(scriptPath.toAbsolutePath().normalize().toString())}
+            LOG_FILE=${shellQuote(logFile.toAbsolutePath().normalize().toString())}
+
+            mkdir -p "$(dirname "${'$'}LOG_FILE")"
+            exec >>"${'$'}LOG_FILE" 2>&1
+            echo "[$(date '+%Y-%m-%d %H:%M:%S')] Starting macOS self-update for ${'$'}TARGET_APP from ${'$'}PKG"
+
+            MOUNT_DIR=""
+            NEW_APP=""
+            BACKUP_APP=""
+
+            cleanup() {
+              if [ -n "${'$'}MOUNT_DIR" ]; then
+                hdiutil detach "${'$'}MOUNT_DIR" -quiet || hdiutil detach "${'$'}MOUNT_DIR" -force -quiet || true
+              fi
+              if [ -n "${'$'}NEW_APP" ]; then
+                rm -rf "${'$'}NEW_APP" || true
+              fi
+              rm -rf "${'$'}STAGING_DIR" || true
+              rm -f "${'$'}SCRIPT_PATH" || true
+            }
+            trap cleanup EXIT
+
+            i=0
+            while [ "${'$'}i" -lt 60 ]; do
+              if ! kill -0 "${'$'}PID" 2>/dev/null; then
+                break
+              fi
+              sleep 0.5
+              i=$((i + 1))
+            done
+            if kill -0 "${'$'}PID" 2>/dev/null; then
+              echo "Timed out waiting for PID ${'$'}PID to exit"
+              exit 1
+            fi
+            sleep 0.4
+
+            mkdir -p "${'$'}STAGING_DIR"
+            SRC_APP=""
+            if [ "$isDmgFlag" = "1" ]; then
+              MOUNT_DIR="${'$'}STAGING_DIR/mount"
+              mkdir -p "${'$'}MOUNT_DIR"
+              hdiutil attach -nobrowse -readonly -mountpoint "${'$'}MOUNT_DIR" "${'$'}PKG" >/dev/null
+              if [ -d "${'$'}MOUNT_DIR/${'$'}APP_NAME" ]; then
+                SRC_APP="${'$'}MOUNT_DIR/${'$'}APP_NAME"
+              else
+                SRC_APP="$(find "${'$'}MOUNT_DIR" -maxdepth 2 -type d -name '*.app' | head -n 1)"
+              fi
+            else
+              EXTRACT_DIR="${'$'}STAGING_DIR/extract"
+              mkdir -p "${'$'}EXTRACT_DIR"
+              ditto -x -k "${'$'}PKG" "${'$'}EXTRACT_DIR"
+              if [ -d "${'$'}EXTRACT_DIR/${'$'}APP_NAME" ]; then
+                SRC_APP="${'$'}EXTRACT_DIR/${'$'}APP_NAME"
+              else
+                SRC_APP="$(find "${'$'}EXTRACT_DIR" -maxdepth 3 -type d -name '*.app' | head -n 1)"
+              fi
+            fi
+
+            if [ -z "${'$'}SRC_APP" ] || [ ! -d "${'$'}SRC_APP" ]; then
+              echo "Could not locate .app bundle inside ${'$'}PKG"
+              exit 1
+            fi
+
+            NEW_APP="${'$'}TARGET_DIR/.${'$'}{APP_NAME}.new.${'$'}${'$'}"
+            BACKUP_APP="${'$'}TARGET_DIR/.${'$'}{APP_NAME}.old.${'$'}${'$'}"
+            rm -rf "${'$'}NEW_APP" "${'$'}BACKUP_APP"
+
+            ditto "${'$'}SRC_APP" "${'$'}NEW_APP"
+            xattr -dr com.apple.quarantine "${'$'}NEW_APP" 2>/dev/null || true
+
+            if [ -e "${'$'}TARGET_APP" ]; then
+              mv "${'$'}TARGET_APP" "${'$'}BACKUP_APP"
+            fi
+
+            if mv "${'$'}NEW_APP" "${'$'}TARGET_APP"; then
+              NEW_APP=""
+              rm -rf "${'$'}BACKUP_APP" || true
+            else
+              echo "Failed to move updated app into place, rolling back"
+              if [ -e "${'$'}BACKUP_APP" ] && [ ! -e "${'$'}TARGET_APP" ]; then
+                mv "${'$'}BACKUP_APP" "${'$'}TARGET_APP" || true
+              fi
+              rm -rf "${'$'}NEW_APP" || true
+              exit 1
+            fi
+
+            if [ -n "${'$'}MOUNT_DIR" ]; then
+              hdiutil detach "${'$'}MOUNT_DIR" -quiet || hdiutil detach "${'$'}MOUNT_DIR" -force -quiet || true
+              MOUNT_DIR=""
+            fi
+
+            open -n "${'$'}TARGET_APP" || open "${'$'}TARGET_APP"
+            echo "[$(date '+%Y-%m-%d %H:%M:%S')] macOS self-update completed"
+        """.trimIndent() + "\n"
+    }
+
+    private fun launchMacSelfUpdater(
+        pid: Long,
+        packageFile: Path,
+        targetApp: Path,
+        stagingDir: Path,
+        isDmg: Boolean
+    ) {
+        Files.createDirectories(updatesDir)
+        val scriptPath = Files.createTempFile("easyadb-update-", ".sh")
+        val logFile = updatesDir.resolve("last-update.log").normalize()
+        val script = buildMacSelfUpdateScript(
+            pid = pid,
+            packageFile = packageFile,
+            targetApp = targetApp,
+            stagingDir = stagingDir,
+            scriptPath = scriptPath,
+            logFile = logFile,
+            isDmg = isDmg
+        )
+        Files.writeString(scriptPath, script)
+        scriptPath.toFile().setExecutable(true, true)
+        ProcessBuilder(
+            "/bin/sh",
+            "-c",
+            "nohup /bin/sh ${shellQuote(scriptPath.toAbsolutePath().normalize().toString())} >/dev/null 2>&1 </dev/null &"
         ).start()
     }
 

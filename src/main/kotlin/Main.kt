@@ -46,6 +46,7 @@ import kotlinx.coroutines.launch
 import me.newbieeming.Config
 import me.newbieeming.component.AppUpdateDialog
 import me.newbieeming.component.CloseConfirmDialog
+import me.newbieeming.component.LocalExitApplication
 import me.newbieeming.component.SystemTrayEffect
 import me.newbieeming.component.TrayDeviceDetails
 import me.newbieeming.component.launchAdbShellTerminal
@@ -61,6 +62,7 @@ import me.newbieeming.ddmlib.memorySize
 import me.newbieeming.ddmlib.wmSize
 import me.newbieeming.module.AppUpdater
 import me.newbieeming.module.InitModule
+import me.newbieeming.module.InstallKind
 import me.newbieeming.module.ManagedTool
 import me.newbieeming.module.ManagedTools
 import me.newbieeming.module.ScrcpySessionManager
@@ -96,7 +98,9 @@ import java.awt.Toolkit
 import java.awt.Window
 import java.awt.desktop.AppReopenedListener
 import javax.imageio.ImageIO
+import kotlin.concurrent.thread
 import kotlin.math.roundToInt
+import kotlin.system.exitProcess
 import kotlin.time.Duration.Companion.milliseconds
 
 @Composable
@@ -235,7 +239,10 @@ fun main() {
     Thread.setDefaultUncaughtExceptionHandler { _, throwable ->
         ErrorLogger.log(throwable)
     }
-    if (hostOs.isMacOS && Taskbar.isTaskbarSupported()) {
+    if (hostOs.isMacOS &&
+        Taskbar.isTaskbarSupported() &&
+        AppUpdater.detectInstallKind() == InstallKind.DevOrUnknown
+    ) {
         runCatching {
             val taskbar = Taskbar.getTaskbar()
             if (taskbar.isSupported(Taskbar.Feature.ICON_IMAGE)) {
@@ -493,8 +500,20 @@ fun main() {
                 }
             }
 
+            val exitForUpdate: () -> Unit = remember {
+                {
+                    runCatching { ScrcpySessionManager.stopAll() }
+                    exitApplication()
+                    thread(isDaemon = true, name = "update-exit-watchdog") {
+                        runCatching { Thread.sleep(1500) }
+                        exitProcess(0)
+                    }
+                }
+            }
+
             CompositionLocalProvider(
-                LocalViewModelStoreOwner provides viewModelStoreOwner
+                LocalViewModelStoreOwner provides viewModelStoreOwner,
+                LocalExitApplication provides exitForUpdate
             ) {
                 App(
                     showCloseDialog = showCloseDialog,

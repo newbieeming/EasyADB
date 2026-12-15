@@ -61,4 +61,9 @@ internal object ScrcpySessionManager {
         processes.remove(serial)?.let { if (it.isAlive) it.destroy() }
         _mirroringSerials.update { it - serial }
     }
+
+    fun stopAll() {
+        val serials = (jobs.keys + processes.keys).toSet()
+        serials.forEach { stop(it) }
+    }
 }

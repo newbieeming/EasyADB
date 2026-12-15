@@ -1,9 +1,11 @@
 package me.newbieeming.module
 
 import org.jetbrains.skiko.OS
+import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -124,5 +126,138 @@ class AppUpdaterTest {
         val notes = AppUpdater.extractChangelogNotes(md, "2.0.2")
         assertTrue(notes.contains("Tray badge & quick card"))
         assertTrue(!notes.contains("Updater"))
+    }
+
+    @Test
+    fun `findCachedDownload reuses verified package and deletes corrupted cache`() {
+        val dir = Files.createTempDirectory("easyadb-updater-cache-test")
+        try {
+            val payload = "easyadb-dmg-payload-2.0.4".toByteArray()
+            val file = dir.resolve("EasyADB-2.0.4.dmg")
+            Files.write(file, payload)
+            val hash = AppUpdater.computeSha256(file)
+
+            val validInfo = UpdateInfo(
+                version = "2.0.4",
+                tagName = "2.0.4",
+                title = "2.0.4",
+                releaseNotes = "",
+                htmlUrl = "",
+                publishedAt = "",
+                prerelease = false,
+                asset = GitHubAsset(name = "EasyADB-2.0.4.dmg", size = payload.size.toLong()),
+                sha256 = hash,
+                installKind = InstallKind.MacOsDmg
+            )
+            assertEquals(file.normalize(), AppUpdater.findCachedDownload(validInfo, dir))
+
+            val wrongSizeInfo = validInfo.copy(
+                asset = GitHubAsset(name = "EasyADB-2.0.4.dmg", size = payload.size.toLong() + 10L)
+            )
+            assertNull(AppUpdater.findCachedDownload(wrongSizeInfo, dir))
+            assertFalse(Files.exists(file))
+
+            Files.write(file, payload)
+            val wrongHashInfo = validInfo.copy(sha256 = "0".repeat(64))
+            assertNull(AppUpdater.findCachedDownload(wrongHashInfo, dir))
+            assertFalse(Files.exists(file))
+        } finally {
+            dir.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `resolveMacAppBundle and preferredInstallAction cover macOS self-update and fallback`() {
+        val appExe = Path.of("/Applications/EasyADB.app/Contents/MacOS/EasyADB")
+        val bundle = AppUpdater.resolveMacAppBundle(appExe)
+        assertEquals(Path.of("/Applications/EasyADB.app"), bundle)
+        assertNull(AppUpdater.resolveMacAppBundle(Path.of("/Users/dev/.jdks/jdk-17/bin/java")))
+
+        val macDmgInfo = UpdateInfo(
+            version = "2.0.4",
+            tagName = "2.0.4",
+            title = "2.0.4",
+            releaseNotes = "",
+            htmlUrl = "",
+            publishedAt = "",
+            prerelease = false,
+            asset = GitHubAsset(name = "EasyADB-2.0.4.dmg"),
+            sha256 = null,
+            installKind = InstallKind.MacOsDmg
+        )
+
+        assertEquals(
+            InstallAction.SelfUpdateAndRestart,
+            AppUpdater.preferredInstallAction(
+                info = macDmgInfo,
+                os = OS.MacOS,
+                executablePath = appExe,
+                existsCheck = { true },
+                isWritableCheck = { true }
+            )
+        )
+        assertEquals(
+            InstallAction.LaunchInstallerAndExit,
+            AppUpdater.preferredInstallAction(
+                info = macDmgInfo,
+                os = OS.MacOS,
+                executablePath = appExe,
+                existsCheck = { true },
+                isWritableCheck = { false }
+            )
+        )
+        assertEquals(
+            InstallAction.OpenExternalInstaller,
+            AppUpdater.preferredInstallAction(
+                info = macDmgInfo.copy(installKind = InstallKind.DevOrUnknown),
+                os = OS.MacOS,
+                executablePath = Path.of("/Users/dev/.jdks/jdk-17/bin/java")
+            )
+        )
+
+        val macPortableInfo = macDmgInfo.copy(
+            asset = GitHubAsset(name = "EasyADB-2.0.4-macos-arm64-portable.zip"),
+            installKind = InstallKind.MacOsPortable
+        )
+        assertEquals(
+            InstallAction.SelfUpdateAndRestart,
+            AppUpdater.preferredInstallAction(
+                info = macPortableInfo,
+                os = OS.MacOS,
+                executablePath = Path.of("/Users/test/Apps/EasyADB.app/Contents/MacOS/EasyADB"),
+                existsCheck = { true },
+                isWritableCheck = { true }
+            )
+        )
+    }
+
+    @Test
+    fun `buildMacSelfUpdateScript quotes paths and includes dmg mount, rollback and relaunch`() {
+        val script = AppUpdater.buildMacSelfUpdateScript(
+            pid = 4242L,
+            packageFile = Path.of("/Users/cheng/App's Dir/EasyADB-2.0.4.dmg"),
+            targetApp = Path.of("/Applications/EasyADB.app"),
+            stagingDir = Path.of("/tmp/easyadb staging"),
+            scriptPath = Path.of("/tmp/easyadb-update.sh"),
+            logFile = Path.of("/tmp/updates/last-update.log"),
+            isDmg = true
+        )
+        assertTrue(script.contains("PID='4242'"))
+        assertTrue(script.contains("'/Users/cheng/App'\\''s Dir/EasyADB-2.0.4.dmg'"))
+        assertTrue(script.contains("hdiutil attach -nobrowse -readonly -mountpoint"))
+        assertTrue(script.contains("ditto \"\$SRC_APP\" \"\$NEW_APP\""))
+        assertTrue(script.contains("mv \"\$BACKUP_APP\" \"\$TARGET_APP\""))
+        assertTrue(script.contains("rm -rf \"\$NEW_APP\""))
+        assertTrue(script.contains("open -n \"\$TARGET_APP\""))
+        if (org.jetbrains.skiko.hostOs.isMacOS) {
+            val tmp = Files.createTempFile("easyadb-script-syntax-", ".sh")
+            try {
+                Files.writeString(tmp, script)
+                val rc = ProcessBuilder("/bin/sh", "-n", tmp.toString()).start().waitFor()
+                assertEquals(0, rc, "Generated macOS update script failed /bin/sh -n syntax check")
+            } finally {
+                Files.deleteIfExists(tmp)
+            }
+        }
     }
 }
