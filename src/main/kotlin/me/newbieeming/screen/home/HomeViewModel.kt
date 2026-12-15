@@ -127,12 +127,43 @@ class HomeViewModel : BaseViewModel<HomeUiState>() {
         )
     )
 
+    private val pointerSettingSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private val showTouchesSettingSeq = java.util.concurrent.atomic.AtomicLong(0L)
+
     init {
         viewModelScope.launch(Dispatchers.IO) {
+            DeviceManager.connections.collect { connections ->
+                val active = DeviceManager.device.value ?: return@collect
+                val wireless = connections.firstOrNull { it.device === active }?.wireless == true
+                _uiState.update { current ->
+                    if (current.device === active && current.isWireless != wireless) {
+                        current.copy(isWireless = wireless)
+                    } else {
+                        current
+                    }
+                }
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
             DeviceManager.device.collectLatest { device ->
+                val initialPointerSeq = pointerSettingSeq.incrementAndGet()
+                val initialTouchesSeq = showTouchesSettingSeq.incrementAndGet()
+                val wireless = device != null &&
+                    DeviceManager.connections.value.firstOrNull { it.device === device }?.wireless == true
                 _uiState.update {
-                    it.copy(device = device, details = null, wmSize = null, ipAddress = null,
-                        memory = null, batteryLevel = null, storage = null, currentActivity = null)
+                    it.copy(
+                        device = device,
+                        details = null,
+                        wmSize = null,
+                        ipAddress = null,
+                        memory = null,
+                        batteryLevel = null,
+                        storage = null,
+                        currentActivity = null,
+                        isWireless = wireless,
+                        pointerLocation = false,
+                        showTouches = false
+                    )
                 }
                 if (device == null) return@collectLatest
                 try {
@@ -151,13 +182,38 @@ class HomeViewModel : BaseViewModel<HomeUiState>() {
                         .firstOrNull { it.toIntOrNull()?.let { level -> level in 0..100 } == true }
                     if (DeviceManager.device.value === device) {
                         _uiState.update {
-                            it.copy(details = overview, wmSize = screen, ipAddress = ip,
-                                memory = memory, batteryLevel = battery)
+                            it.copy(
+                                details = overview,
+                                wmSize = screen,
+                                ipAddress = ip,
+                                memory = memory,
+                                batteryLevel = battery
+                            )
                         }
                     }
                     val storage = parseHomeStorage(DeviceOperate.queryShell("df -k /data", device))
                     if (DeviceManager.device.value === device) {
                         _uiState.update { it.copy(storage = storage) }
+                    }
+                    val pointerLocation =
+                        DeviceOperate.queryShell("settings get system pointer_location", device).trim() == "1"
+                    val showTouches =
+                        DeviceOperate.queryShell("settings get system show_touches", device).trim() == "1"
+                    if (DeviceManager.device.value === device) {
+                        _uiState.update { current ->
+                            current.copy(
+                                pointerLocation = if (pointerSettingSeq.get() == initialPointerSeq) {
+                                    pointerLocation
+                                } else {
+                                    current.pointerLocation
+                                },
+                                showTouches = if (showTouchesSettingSeq.get() == initialTouchesSeq) {
+                                    showTouches
+                                } else {
+                                    current.showTouches
+                                }
+                            )
+                        }
                     }
                 } catch (exception: CancellationException) {
                     throw exception
@@ -175,6 +231,28 @@ class HomeViewModel : BaseViewModel<HomeUiState>() {
             return
         }
         val target = uiState.value.device ?: return
+        var settingSeq = 0L
+        if (event is HomeUiEvent.Action.ExecuteAction && DeviceManager.device.value === target) {
+            when (event.action) {
+                HomeAction.POINTER_LOCATION_ON -> {
+                    settingSeq = pointerSettingSeq.incrementAndGet()
+                    _uiState.update { it.copy(pointerLocation = true) }
+                }
+                HomeAction.POINTER_LOCATION_OFF -> {
+                    settingSeq = pointerSettingSeq.incrementAndGet()
+                    _uiState.update { it.copy(pointerLocation = false) }
+                }
+                HomeAction.SHOW_TOUCHES_ON -> {
+                    settingSeq = showTouchesSettingSeq.incrementAndGet()
+                    _uiState.update { it.copy(showTouches = true) }
+                }
+                HomeAction.SHOW_TOUCHES_OFF -> {
+                    settingSeq = showTouchesSettingSeq.incrementAndGet()
+                    _uiState.update { it.copy(showTouches = false) }
+                }
+                else -> Unit
+            }
+        }
         viewModelScope.launch(Dispatchers.IO) {
             if (DeviceManager.device.value !== target) return@launch
             try {
@@ -183,12 +261,15 @@ class HomeViewModel : BaseViewModel<HomeUiState>() {
                     HomeUiEvent.AppOperation.FindCurrentActivity -> handleFindCurrentActivity(target)
                     HomeUiEvent.AppOperation.ClearCurrentActivity -> Unit
                     is HomeUiEvent.SystemFeature -> handleSystemFeatureEvent(event, target)
-                    is HomeUiEvent.Action.ExecuteAction -> handleAction(event.action, target)
+                    is HomeUiEvent.Action.ExecuteAction -> handleAction(event.action, target, settingSeq)
                 }
             } catch (exception: CancellationException) {
                 throw exception
             } catch (exception: Exception) {
                 Log.e(TAG, "Could not execute device action", exception)
+                if (event is HomeUiEvent.Action.ExecuteAction) {
+                    reconcileTouchSetting(event.action, target, settingSeq)
+                }
             }
         }
     }
@@ -210,7 +291,7 @@ class HomeViewModel : BaseViewModel<HomeUiState>() {
         }
     }
 
-    private suspend fun handleAction(action: HomeAction, target: IDevice) {
+    private suspend fun handleAction(action: HomeAction, target: IDevice, settingSeq: Long) {
         when (action) {
             HomeAction.CURRENT_ACTIVITY -> handleFindCurrentActivity(target)
             HomeAction.REBOOT -> DeviceOperate.reboot(target)
@@ -224,14 +305,55 @@ class HomeViewModel : BaseViewModel<HomeUiState>() {
                 DeviceOperate.shell("am start -a android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS", target)
             HomeAction.ACCESSIBILITY_SETTINGS ->
                 DeviceOperate.shell("am start -a android.settings.ACCESSIBILITY_SETTINGS", target)
-            HomeAction.POINTER_LOCATION_ON ->
+            HomeAction.POINTER_LOCATION_ON -> {
                 DeviceOperate.shell("settings put system pointer_location 1", target)
-            HomeAction.POINTER_LOCATION_OFF ->
+                reconcileTouchSetting(action, target, settingSeq)
+            }
+            HomeAction.POINTER_LOCATION_OFF -> {
                 DeviceOperate.shell("settings put system pointer_location 0", target)
-            HomeAction.SHOW_TOUCHES_ON ->
+                reconcileTouchSetting(action, target, settingSeq)
+            }
+            HomeAction.SHOW_TOUCHES_ON -> {
                 DeviceOperate.shell("settings put system show_touches 1", target)
-            HomeAction.SHOW_TOUCHES_OFF ->
+                reconcileTouchSetting(action, target, settingSeq)
+            }
+            HomeAction.SHOW_TOUCHES_OFF -> {
                 DeviceOperate.shell("settings put system show_touches 0", target)
+                reconcileTouchSetting(action, target, settingSeq)
+            }
+        }
+    }
+
+    private suspend fun reconcileTouchSetting(action: HomeAction, target: IDevice, settingSeq: Long) {
+        if (DeviceManager.device.value !== target) return
+        when (action) {
+            HomeAction.POINTER_LOCATION_ON, HomeAction.POINTER_LOCATION_OFF -> {
+                if (pointerSettingSeq.get() != settingSeq) return
+                val actual = try {
+                    DeviceOperate.queryShell("settings get system pointer_location", target).trim() == "1"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    return
+                }
+                if (DeviceManager.device.value === target && pointerSettingSeq.get() == settingSeq) {
+                    _uiState.update { it.copy(pointerLocation = actual) }
+                }
+            }
+            HomeAction.SHOW_TOUCHES_ON, HomeAction.SHOW_TOUCHES_OFF -> {
+                if (showTouchesSettingSeq.get() != settingSeq) return
+                val actual = try {
+                    DeviceOperate.queryShell("settings get system show_touches", target).trim() == "1"
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    return
+                }
+                if (DeviceManager.device.value === target && showTouchesSettingSeq.get() == settingSeq) {
+                    _uiState.update { it.copy(showTouches = actual) }
+                }
+            }
+            else -> Unit
         }
     }
 

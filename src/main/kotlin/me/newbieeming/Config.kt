@@ -9,22 +9,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import me.newbieeming.locale.PropertiesLocalization
-import me.newbieeming.model.Theme
-import me.newbieeming.theme.blue
-import me.newbieeming.theme.brown
-import me.newbieeming.theme.cyan
-import me.newbieeming.theme.gray
-import me.newbieeming.theme.green
-import me.newbieeming.theme.orange
-import me.newbieeming.theme.pink
-import me.newbieeming.theme.purple
-import me.newbieeming.theme.red
-import me.newbieeming.theme.yellow
 import me.newbieeming.util.PreferencesUtil
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_APPEARANCE_MODE
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_AUTO_CHECK_UPDATES
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_CLOSE_BEHAVIOR
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_DEBUG_DEFAULT_TAB
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_NAV_BAR_POSITION
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_THEME
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_THEME_PRESET
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_TITLE_BAR_ALPHA
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_TRAY_BADGE_ENABLED
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_TRAY_MONOCHROME_ENABLED
@@ -59,27 +51,48 @@ object Config {
         Scrcpy("debug.tab.scrcpy")
     }
 
+    enum class ThemePreset(
+        val titleKey: String,
+        val descKey: String,
+        val badgeKey: String? = null
+    ) {
+        PrecisionRuled(
+            "theme.preset.precisionRuled",
+            "theme.preset.precisionRuled.desc",
+            "theme.preset.badge.default"
+        ),
+        ObsidianBlue(
+            "theme.preset.obsidianBlue",
+            "theme.preset.obsidianBlue.desc"
+        ),
+        TransitIndigo(
+            "theme.preset.transitIndigo",
+            "theme.preset.transitIndigo.desc"
+        )
+    }
+
+    enum class AppearanceMode(val titleKey: String) {
+        System("theme.system"),
+        Light("theme.light"),
+        Dark("theme.night")
+    }
+
+    enum class NavBarPosition(val titleKey: String) {
+        Left("settings.nav.left"),
+        Top("settings.nav.top")
+    }
+
     val locale: Locale = Locale.getDefault(Locale.Category.DISPLAY)
 
     private val strings = PropertiesLocalization.create(STRINGS_NAME)
 
-    val themeList = listOf(
-        Theme.System,
-        Theme.Light,
-        Theme.Night,
-        Theme.Other("theme.red", red),
-        Theme.Other("theme.orange", orange),
-        Theme.Other("theme.yellow", yellow),
-        Theme.Other("theme.green", green),
-        Theme.Other("theme.cyan", cyan),
-        Theme.Other("theme.blue", blue),
-        Theme.Other("theme.purple", purple),
-        Theme.Other("theme.pink", pink),
-        Theme.Other("theme.brown", brown),
-        Theme.Other("theme.gray", gray)
-    )
-
     val defaultWindowSizeDp = DpSize(1280.dp, 720.dp)
+    val minWindowSizeDp = DpSize(900.dp, 600.dp)
+
+    fun clampWindowSize(size: DpSize): DpSize = DpSize(
+        width = size.width.coerceAtLeast(minWindowSizeDp.width),
+        height = size.height.coerceAtLeast(minWindowSizeDp.height)
+    )
 
     private val _windowState = MutableStateFlow(
         WindowState(
@@ -90,29 +103,52 @@ object Config {
 
     val windowState = _windowState.asStateFlow()
 
-    private val currentTheme = loadTheme()
+    private val _themePreset = MutableStateFlow(loadThemePreset())
+    val themePreset = _themePreset.asStateFlow()
 
-    private fun loadTheme(): Theme {
-        val saved = PreferencesUtil.get(PREFERENCES_THEME, Theme.System.key)
-        themeList.firstOrNull { it.key == saved }?.let { return it }
-        val legacyBundles = listOf(Locale.SIMPLIFIED_CHINESE, Locale.ENGLISH).map {
-            PropertiesLocalization.create(STRINGS_NAME, it)
-        }
-        return themeList.firstOrNull { theme -> legacyBundles.any { it.get(theme.key) == saved } }
-            ?.also { PreferencesUtil.set(PREFERENCES_THEME, it.key) } ?: Theme.System
+    private fun loadThemePreset(): ThemePreset {
+        val name = PreferencesUtil.get(PREFERENCES_THEME_PRESET, ThemePreset.PrecisionRuled.name)
+        return ThemePreset.entries.firstOrNull { it.name == name } ?: ThemePreset.PrecisionRuled
     }
 
-    private val _theme = MutableStateFlow(currentTheme)
+    fun setThemePreset(preset: ThemePreset) {
+        PreferencesUtil.set(PREFERENCES_THEME_PRESET, preset.name)
+        _themePreset.update { preset }
+    }
 
-    val theme = _theme.asStateFlow()
+    private val _appearanceMode = MutableStateFlow(loadAppearanceMode())
+    val appearanceMode = _appearanceMode.asStateFlow()
 
-    fun changeTheme(newTheme: Theme) {
-        PreferencesUtil.set(PREFERENCES_THEME, newTheme.key)
-        _theme.update { newTheme }
+    private fun loadAppearanceMode(): AppearanceMode {
+        val saved = PreferencesUtil.get(PREFERENCES_APPEARANCE_MODE, "")
+        AppearanceMode.entries.firstOrNull { it.name == saved }?.let { return it }
+        return when (PreferencesUtil.get(PREFERENCES_THEME, "")) {
+            "theme.light", "浅色", "浅色模式", "Light Mode", "Light" -> AppearanceMode.Light
+            "theme.night", "深色", "深色模式", "Dark Mode", "Dark" -> AppearanceMode.Dark
+            else -> AppearanceMode.System
+        }
+    }
+
+    fun setAppearanceMode(mode: AppearanceMode) {
+        PreferencesUtil.set(PREFERENCES_APPEARANCE_MODE, mode.name)
+        _appearanceMode.update { mode }
+    }
+
+    private val _navBarPosition = MutableStateFlow(loadNavBarPosition())
+    val navBarPosition = _navBarPosition.asStateFlow()
+
+    private fun loadNavBarPosition(): NavBarPosition {
+        val name = PreferencesUtil.get(PREFERENCES_NAV_BAR_POSITION, NavBarPosition.Top.name)
+        return NavBarPosition.entries.firstOrNull { it.name == name } ?: NavBarPosition.Top
+    }
+
+    fun setNavBarPosition(position: NavBarPosition) {
+        PreferencesUtil.set(PREFERENCES_NAV_BAR_POSITION, position.name)
+        _navBarPosition.update { position }
     }
 
     private val _titleBarAlpha = MutableStateFlow(
-        PreferencesUtil.get(PREFERENCES_TITLE_BAR_ALPHA, 0.8f)
+        PreferencesUtil.get(PREFERENCES_TITLE_BAR_ALPHA, 1.0f)
     )
 
     val titleBarAlpha = _titleBarAlpha.asStateFlow()
@@ -189,12 +225,13 @@ object Config {
             PreferencesUtil.get(PREFERENCES_WINDOW_WIDTH_DP, defaultWindowSizeDp.width.value)
         val height =
             PreferencesUtil.get(PREFERENCES_WINDOW_HEIGHT_DP, defaultWindowSizeDp.height.value)
-        return DpSize(width.dp, height.dp)
+        return clampWindowSize(DpSize(width.dp, height.dp))
     }
 
     fun saveCustomWindowSizeDp(size: DpSize) {
-        PreferencesUtil.set(PREFERENCES_WINDOW_WIDTH_DP, size.width.value.roundToInt())
-        PreferencesUtil.set(PREFERENCES_WINDOW_HEIGHT_DP, size.height.value.roundToInt())
+        val clamped = clampWindowSize(size)
+        PreferencesUtil.set(PREFERENCES_WINDOW_WIDTH_DP, clamped.width.value.roundToInt())
+        PreferencesUtil.set(PREFERENCES_WINDOW_HEIGHT_DP, clamped.height.value.roundToInt())
     }
 
     private fun getRememberWindowSizeDp(): DpSize {
@@ -202,23 +239,26 @@ object Config {
             PreferencesUtil.get(PREFERENCES_WINDOW_REMEMBER_WIDTH_DP, defaultWindowSizeDp.width.value)
         val height =
             PreferencesUtil.get(PREFERENCES_WINDOW_REMEMBER_HEIGHT_DP, defaultWindowSizeDp.height.value)
-        return DpSize(width.dp, height.dp)
+        return clampWindowSize(DpSize(width.dp, height.dp))
     }
 
     fun saveRememberWindowSizeDp(size: DpSize) {
-        PreferencesUtil.set(PREFERENCES_WINDOW_REMEMBER_WIDTH_DP, size.width.value.roundToInt())
-        PreferencesUtil.set(PREFERENCES_WINDOW_REMEMBER_HEIGHT_DP, size.height.value.roundToInt())
+        val clamped = clampWindowSize(size)
+        PreferencesUtil.set(PREFERENCES_WINDOW_REMEMBER_WIDTH_DP, clamped.width.value.roundToInt())
+        PreferencesUtil.set(PREFERENCES_WINDOW_REMEMBER_HEIGHT_DP, clamped.height.value.roundToInt())
     }
 
     private fun resolveWindowSizeDp(): DpSize {
-        return when (getWindowSizeMode()) {
-            WindowSizeMode.Follow -> defaultWindowSizeDp
-            WindowSizeMode.Remember -> getRememberWindowSizeDp()
-            WindowSizeMode.Custom -> getCustomWindowSizeDp()
-        }
+        return clampWindowSize(
+            when (getWindowSizeMode()) {
+                WindowSizeMode.Follow -> defaultWindowSizeDp
+                WindowSizeMode.Remember -> getRememberWindowSizeDp()
+                WindowSizeMode.Custom -> getCustomWindowSizeDp()
+            }
+        )
     }
 
     fun updateWindowSize(size: DpSize) {
-        _windowState.value.size = size
+        _windowState.value.size = clampWindowSize(size)
     }
 }

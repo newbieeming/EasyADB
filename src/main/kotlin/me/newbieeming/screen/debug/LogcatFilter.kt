@@ -282,11 +282,20 @@ internal fun buildFindRegex(options: LogcatFindOptions): Regex? {
     return runCatching { Regex(pattern, regexOptions) }.getOrNull()
 }
 
+internal val LOGCAT_TIMESTAMP_REGEX = Regex("""^(\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}\.\d+)""")
+
+internal fun extractLogcatTimestamp(entry: LogcatEntry): String =
+    if (entry.pid.isEmpty()) "" else LOGCAT_TIMESTAMP_REGEX.find(entry.raw)?.groupValues?.getOrNull(1).orEmpty()
+
 internal fun findMatchingEntryIndices(entries: List<LogcatEntry>, findRegex: Regex?): List<Int> {
     if (findRegex == null) return emptyList()
     val indices = ArrayList<Int>()
     entries.forEachIndexed { index, entry ->
-        if (findRegex.containsMatchIn(entry.raw)) indices.add(index)
+        val matched = findRegex.containsMatchIn(entry.message) ||
+            findRegex.containsMatchIn(entry.tag) ||
+            findRegex.containsMatchIn(entry.pid) ||
+            findRegex.containsMatchIn(extractLogcatTimestamp(entry))
+        if (matched) indices.add(index)
     }
     return indices
 }

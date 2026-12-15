@@ -1,31 +1,50 @@
 package me.newbieeming.screen.navigation
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Assignment
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.LinkOff
-import androidx.compose.material.icons.outlined.Phonelink
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
@@ -37,21 +56,23 @@ import io.github.vinceglb.filekit.dialogs.openFilePicker
 import io.github.vinceglb.filekit.path
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
+import me.newbieeming.Config
 import me.newbieeming.LocalDialogState
 import me.newbieeming.LocalSnackbarHostState
+import me.newbieeming.component.DesktopTooltip
 import me.newbieeming.component.GlobalDialog
 import me.newbieeming.component.WirelessAdbDialog
 import me.newbieeming.component.uiString
 import me.newbieeming.ddmlib.AdbServerConnection
 import me.newbieeming.ddmlib.ApkInstallOptions
 import me.newbieeming.ddmlib.DeviceConnection
-import me.newbieeming.module.ScrcpySessionManager
 import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.model.DialogState
+import me.newbieeming.module.ScrcpySessionManager
 import me.newbieeming.screen.app.AppScreen
 import me.newbieeming.screen.debug.DebugScreen
-import me.newbieeming.screen.file.FilePathRequest
 import me.newbieeming.screen.file.FileKeyboard
+import me.newbieeming.screen.file.FilePathRequest
 import me.newbieeming.screen.file.FileScreen
 import me.newbieeming.screen.file.acceptsFileDrop
 import me.newbieeming.screen.file.extractFilesFromEvent
@@ -63,14 +84,32 @@ import me.newbieeming.screen.tasks.ApkActionRequest
 import me.newbieeming.screen.tasks.TaskDialog
 import me.newbieeming.screen.tasks.TaskPanel
 import me.newbieeming.screen.tasks.TaskStatus
+import me.newbieeming.screen.theme.ThemeScreen
+import me.newbieeming.theme.LocalDesktopTokens
+import org.jetbrains.skiko.hostOs
+
+private val topBarHeight = 44.dp
+private val leftRailWidth = 68.dp
+
+data class WindowChromeActions(
+    val isMaximized: Boolean,
+    val onMinimize: () -> Unit,
+    val onToggleMaximize: () -> Unit,
+    val onClose: () -> Unit
+)
 
 @Composable
 fun NaviScreen(
     requestedRoute: NaviRoute? = null,
     onRouteHandled: () -> Unit = {},
+    titleBarAlpha: Float = 1f,
+    windowChrome: WindowChromeActions? = null,
+    draggableTopBar: @Composable (@Composable () -> Unit) -> Unit = { it() },
     viewModel: NaviViewModule = viewModel()
 ) {
     val state by viewModel.uiState.collectAsState()
+    val navPosition by Config.navBarPosition.collectAsState()
+    val tokens = LocalDesktopTokens.current
     LaunchedEffect(requestedRoute) {
         if (requestedRoute != null) {
             viewModel.onEvent(NaviUiEvent.Navigation.SelectDestination(requestedRoute))
@@ -151,60 +190,83 @@ fun NaviScreen(
         ) {
             val availableWidth = maxWidth
             val showTaskPane = availableWidth >= 1150.dp
-            val destination = viewModel.destinations.first { it.route == state.currentRoute }
-            Row(Modifier.fillMaxSize()) {
-                DesktopNavigation(
-                    destinations = viewModel.destinations,
-                    route = state.currentRoute,
-                    onSelect = { viewModel.onEvent(NaviUiEvent.Navigation.SelectDestination(it)) }
-                )
-                Scaffold(
-                    modifier = Modifier.weight(1f).fillMaxHeight(),
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    topBar = {
-                        WorkspaceBar(
-                            title = destination.name,
+            val taskPaneVisible = showTaskPane && tasksOpen
+            val compactTop = availableWidth < 860.dp
+
+            Scaffold(
+                modifier = Modifier.fillMaxSize(),
+                containerColor = tokens.canvas,
+                snackbarHost = { DesktopToastHost(snackbar) }
+            ) { padding ->
+                Column(Modifier.fillMaxSize().padding(padding)) {
+                    draggableTopBar {
+                        SlimWorkspaceTopBar(
+                            destinations = viewModel.destinations,
+                            currentRoute = state.currentRoute,
+                            showTopNav = navPosition == Config.NavBarPosition.Top,
                             state = state,
-                            compact = availableWidth < 800.dp,
+                            compact = compactTop,
+                            titleBarAlpha = titleBarAlpha,
                             activeTasks = tasks.count { it.status.active },
                             hasFailure = tasks.any { it.status == TaskStatus.Failed },
                             tasksOpen = tasksOpen,
+                            windowChrome = windowChrome,
+                            onToggleNavPosition = {
+                                val next = if (navPosition == Config.NavBarPosition.Top) {
+                                    Config.NavBarPosition.Left
+                                } else {
+                                    Config.NavBarPosition.Top
+                                }
+                                Config.setNavBarPosition(next)
+                            },
+                            onSelectRoute = { viewModel.onEvent(NaviUiEvent.Navigation.SelectDestination(it)) },
                             onEvent = viewModel::onEvent,
                             onDisconnect = { disconnectTarget = it },
                             onTasks = { tasksOpen = !tasksOpen }
                         )
-                    },
-                    snackbarHost = { SnackbarHost(snackbar) }
-                ) { padding ->
-                    Column(Modifier.fillMaxSize().padding(padding)) {
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                        Row(Modifier.weight(1f).fillMaxWidth()) {
-                            NavigationContent(
-                                Modifier.fillMaxHeight().weight(1f), state.currentRoute,
-                                fileKeyboard = fileKeyboard,
-                                filePathRequest = filePathRequest,
-                                onApkDrop = { apkRequest = it },
-                                onFilePathHandled = { request ->
-                                    if (filePathRequest === request) filePathRequest = null
-                                },
-                                onOpenFileLocation = { target, path ->
-                                    if (DeviceManager.device.value === target) {
-                                        filePathRequest = FilePathRequest(target, path)
-                                        viewModel.onEvent(NaviUiEvent.Navigation.SelectDestination(FileRoute))
-                                    }
-                                },
-                                onOpenFiles = { viewModel.onEvent(NaviUiEvent.Navigation.SelectDestination(FileRoute)) },
-                                onOpenTasks = { tasksOpen = true },
-                                onOpenSettings = { viewModel.onEvent(NaviUiEvent.Navigation.SelectDestination(SettingsRoute)) }
+                    }
+                    HorizontalDivider(thickness = 1.dp, color = tokens.rule)
+
+                    Row(Modifier.weight(1f).fillMaxWidth()) {
+                        if (navPosition == Config.NavBarPosition.Left) {
+                            LeftNavigationRail(
+                                destinations = viewModel.destinations,
+                                route = state.currentRoute,
+                                onSelect = { viewModel.onEvent(NaviUiEvent.Navigation.SelectDestination(it)) }
                             )
-                            if (showTaskPane && tasksOpen) {
-                                VerticalDivider()
-                                TaskPanel(
-                                    tasks = tasks, canInstall = state.device != null,
-                                    onInstall = selectApk, onDismiss = { tasksOpen = false },
-                                    modifier = Modifier.width(336.dp).fillMaxHeight()
-                                )
-                            }
+                            VerticalDivider(thickness = 1.dp, color = tokens.rule)
+                        }
+                        NavigationContent(
+                            modifier = Modifier.fillMaxHeight().weight(1f),
+                            route = state.currentRoute,
+                            fileKeyboard = fileKeyboard,
+                            filePathRequest = filePathRequest,
+                            taskPaneOpen = taskPaneVisible,
+                            onCloseTaskPane = { tasksOpen = false },
+                            onApkDrop = { apkRequest = it },
+                            onFilePathHandled = { request ->
+                                if (filePathRequest === request) filePathRequest = null
+                            },
+                            onOpenFileLocation = { target, path ->
+                                if (DeviceManager.device.value === target) {
+                                    filePathRequest = FilePathRequest(target, path)
+                                    viewModel.onEvent(NaviUiEvent.Navigation.SelectDestination(FileRoute))
+                                }
+                            },
+                            onOpenFiles = { viewModel.onEvent(NaviUiEvent.Navigation.SelectDestination(FileRoute)) },
+                            onOpenTasks = { tasksOpen = true },
+                            onOpenSettings = { viewModel.onEvent(NaviUiEvent.Navigation.SelectDestination(SettingsRoute)) },
+                            onOpenTheme = { viewModel.onEvent(NaviUiEvent.Navigation.SelectDestination(ThemeRoute)) }
+                        )
+                        if (taskPaneVisible) {
+                            VerticalDivider(thickness = 1.dp, color = tokens.rule)
+                            TaskPanel(
+                                tasks = tasks,
+                                canInstall = state.device != null,
+                                onInstall = selectApk,
+                                onDismiss = { tasksOpen = false },
+                                modifier = Modifier.width(332.dp).fillMaxHeight()
+                            )
                         }
                     }
                 }
@@ -264,147 +326,607 @@ fun NaviScreen(
 }
 
 @Composable
-private fun AdbStatusSummary(modifier: Modifier = Modifier) {
-    val status by DeviceManager.adbServerStatus.collectAsState()
-    val colors = MaterialTheme.colorScheme
-    val (connectionKey, dotColor) = when (status.connection) {
-        AdbServerConnection.CONNECTING -> "adb.status.connecting" to colors.outline
-        AdbServerConnection.READY -> "adb.status.connected" to Color(0xFF358C4B)
-        AdbServerConnection.DISCONNECTED -> "adb.status.disconnected" to colors.error
+private fun SlimWorkspaceTopBar(
+    destinations: List<NaviDestination>,
+    currentRoute: NaviRoute,
+    showTopNav: Boolean,
+    state: NaviUiState,
+    compact: Boolean,
+    titleBarAlpha: Float,
+    activeTasks: Int,
+    hasFailure: Boolean,
+    tasksOpen: Boolean,
+    windowChrome: WindowChromeActions?,
+    onToggleNavPosition: () -> Unit,
+    onSelectRoute: (NaviRoute) -> Unit,
+    onEvent: (NaviUiEvent) -> Unit,
+    onDisconnect: (DeviceConnection) -> Unit,
+    onTasks: () -> Unit
+) {
+    val tokens = LocalDesktopTokens.current
+    val primaryDestinations = remember(destinations) {
+        destinations.filterNot { it.route == SettingsRoute }
     }
-    val connection = uiString(connectionKey)
-    val port = uiString("adb.status.port", status.port)
-    val devices = uiString("adb.status.devices", status.onlineDeviceCount)
     Row(
-        modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(topBarHeight)
+            .background(tokens.chrome.copy(alpha = titleBarAlpha.coerceIn(0.4f, 1f)))
+            .padding(end = if (windowChrome != null) 0.dp else 12.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Surface(
-            Modifier.size(8.dp), shape = CircleShape, color = dotColor
-        ) {}
-        Text(
-            "$connection · $port · $devices",
-            style = MaterialTheme.typography.labelMedium,
-            color = colors.onSurfaceVariant,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
+        Spacer(Modifier.width(if (hostOs.isMacOS) 76.dp else 10.dp))
+        NavLayoutToggleButton(
+            showTopNav = showTopNav,
+            onClick = onToggleNavPosition
         )
+        Spacer(Modifier.width(6.dp))
+        Image(
+            painter = painterResource("icon/android.png"),
+            contentDescription = "EasyADB",
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            text = "EasyADB",
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = tokens.ink,
+            maxLines = 1
+        )
+
+        if (!showTopNav) {
+            val activeTitle = destinations.firstOrNull { it.route == currentRoute }?.name
+            if (activeTitle != null) {
+                Spacer(Modifier.width(10.dp))
+                Box(Modifier.width(1.dp).height(14.dp).background(tokens.rule))
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = activeTitle,
+                    fontSize = 12.5.sp,
+                    color = tokens.muted,
+                    maxLines = 1
+                )
+            }
+            Spacer(Modifier.weight(1f))
+        } else {
+            Spacer(Modifier.weight(1f))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                primaryDestinations.forEach { destination ->
+                    TopNavTab(
+                        label = destination.name,
+                        selected = currentRoute == destination.route,
+                        onClick = { onSelectRoute(destination.route) }
+                    )
+                }
+            }
+            Spacer(Modifier.weight(1f))
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            DeviceSelectorPill(
+                state = state,
+                compact = compact,
+                onEvent = onEvent,
+                onDisconnect = onDisconnect,
+                onOpenSettings = { onSelectRoute(SettingsRoute) }
+            )
+            TasksIconButton(
+                activeTasks = activeTasks,
+                hasFailure = hasFailure,
+                open = tasksOpen,
+                onClick = onTasks
+            )
+            val settingsLabel = destinations.firstOrNull { it.route == SettingsRoute }?.name ?: "Settings"
+            TopBarIconButton(
+                tooltip = settingsLabel,
+                selected = currentRoute == SettingsRoute,
+                onClick = { onSelectRoute(SettingsRoute) }
+            ) { tint ->
+                Icon(
+                    imageVector = Icons.Outlined.Settings,
+                    contentDescription = settingsLabel,
+                    tint = tint,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
+
+        if (windowChrome != null) {
+            Spacer(Modifier.width(6.dp))
+            Box(Modifier.width(1.dp).height(16.dp).background(tokens.rule))
+            Spacer(Modifier.width(2.dp))
+            WindowsCaptionButtons(windowChrome)
+        }
     }
 }
 
 @Composable
-private fun DesktopNavigation(
-    destinations: List<NaviDestination>,
-    route: NaviRoute,
-    onSelect: (NaviRoute) -> Unit
+private fun TopNavTab(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
-    NavigationRail(
-        modifier = Modifier.fillMaxHeight(),
-        containerColor = colors.surfaceContainerLow,
-        header = {
-            Image(painterResource("icon/android.png"), "EasyADB", modifier = Modifier.padding(10.dp).size(32.dp))
-        }
+    val tokens = LocalDesktopTokens.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val hovered by interactionSource.collectIsHoveredAsState()
+    val shape = RoundedCornerShape(tokens.controlRadius)
+    val bg = when {
+        selected -> tokens.controlFill
+        hovered -> tokens.controlFill.copy(alpha = 0.55f)
+        else -> Color.Transparent
+    }
+    Box(
+        modifier = Modifier
+            .height(30.dp)
+            .clip(shape)
+            .background(bg)
+            .hoverable(interactionSource)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Column(Modifier.verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
-            destinations.forEach { destination ->
-                val selected = route == destination.route
-                NavigationRailItem(
-                    selected = selected,
-                    onClick = { onSelect(destination.route) },
-                    icon = { Icon(if (selected) destination.selectedIcon else destination.icon, null) },
-                    label = { Text(destination.name, maxLines = 1) }
+        Text(
+            text = label,
+            fontSize = 13.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = when {
+                selected -> tokens.ink
+                hovered -> tokens.ink.copy(alpha = 0.88f)
+                else -> tokens.muted
+            },
+            maxLines = 1
+        )
+        if (selected) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 1.dp)
+                    .width(18.dp)
+                    .height(2.dp)
+                    .clip(CircleShape)
+                    .background(tokens.accent)
+            )
+        }
+    }
+}
+
+@Composable
+private fun NavLayoutToggleButton(
+    showTopNav: Boolean,
+    onClick: () -> Unit
+) {
+    val tooltip = uiString(if (showTopNav) "nav.togglePosition.toLeft" else "nav.togglePosition.toTop")
+    TopBarIconButton(
+        tooltip = tooltip,
+        selected = false,
+        onClick = onClick
+    ) { tint ->
+        Canvas(Modifier.size(width = 17.dp, height = 14.dp)) {
+            val stroke = 1.3.dp.toPx()
+            val radius = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx())
+            drawRoundRect(
+                color = tint,
+                topLeft = Offset(stroke / 2f, stroke / 2f),
+                size = Size(size.width - stroke, size.height - stroke),
+                cornerRadius = radius,
+                style = Stroke(width = stroke)
+            )
+            if (showTopNav) {
+                val railX = size.width * 0.34f
+                drawLine(
+                    color = tint,
+                    start = Offset(railX, stroke),
+                    end = Offset(railX, size.height - stroke),
+                    strokeWidth = stroke
+                )
+            } else {
+                val railW = size.width * 0.32f
+                drawRoundRect(
+                    color = tint.copy(alpha = 0.85f),
+                    topLeft = Offset(stroke, stroke),
+                    size = Size(railW, size.height - stroke * 2f),
+                    cornerRadius = CornerRadius(1.2.dp.toPx(), 1.2.dp.toPx())
                 )
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun WorkspaceBar(
-    title: String,
-    state: NaviUiState,
-    compact: Boolean,
-    activeTasks: Int,
-    hasFailure: Boolean,
-    tasksOpen: Boolean,
-    onEvent: (NaviUiEvent) -> Unit,
-    onDisconnect: (DeviceConnection) -> Unit,
-    onTasks: () -> Unit
+private fun TopBarIconButton(
+    tooltip: String,
+    selected: Boolean = false,
+    onClick: () -> Unit,
+    content: @Composable BoxScope.(tint: Color) -> Unit
 ) {
-    TopAppBar(
-        title = {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (compact) AdbStatusSummary()
-            }
-        },
-        actions = {
-            if (!compact) AdbStatusSummary(Modifier.padding(end = 12.dp))
-            DeviceSelector(state, compact, onEvent, onDisconnect)
-            val taskIcon: @Composable () -> Unit = {
-                BadgedBox(badge = {
-                    if (activeTasks > 0) Badge { Text(activeTasks.toString()) }
-                    else if (hasFailure) Badge()
-                }) { Icon(Icons.AutoMirrored.Outlined.Assignment, uiString("tasks.title")) }
-            }
-            if (compact) {
-                IconToggleButton(checked = tasksOpen, onCheckedChange = { onTasks() }) { taskIcon() }
-            } else {
-                TextButton(onClick = onTasks, modifier = Modifier.padding(end = 8.dp)) {
-                    taskIcon()
-                    Spacer(Modifier.width(8.dp))
-                    Text(uiString("tasks.title"))
-                }
-            }
-        },
-        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface)
-    )
+    val tokens = LocalDesktopTokens.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val hovered by interactionSource.collectIsHoveredAsState()
+    val shape = RoundedCornerShape(tokens.controlRadius)
+    val bg = when {
+        selected -> tokens.controlFill
+        hovered -> tokens.controlFill.copy(alpha = 0.7f)
+        else -> Color.Transparent
+    }
+    val tint = when {
+        selected -> tokens.accent
+        hovered -> tokens.ink
+        else -> tokens.muted
+    }
+    DesktopTooltip(tooltip) {
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(shape)
+                .background(bg)
+                .hoverable(interactionSource)
+                .pointerHoverIcon(PointerIcon.Hand)
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center
+        ) {
+            content(tint)
+        }
+    }
 }
 
 @Composable
-private fun DeviceSelector(
+private fun TasksIconButton(
+    activeTasks: Int,
+    hasFailure: Boolean,
+    open: Boolean,
+    onClick: () -> Unit
+) {
+    val tokens = LocalDesktopTokens.current
+    TopBarIconButton(
+        tooltip = uiString("tasks.title"),
+        selected = open,
+        onClick = onClick
+    ) { tint ->
+        Icon(
+            imageVector = Icons.AutoMirrored.Outlined.Assignment,
+            contentDescription = uiString("tasks.title"),
+            tint = tint,
+            modifier = Modifier.size(19.dp)
+        )
+        if (activeTasks > 0) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 2.dp, end = 2.dp)
+                    .clip(CircleShape)
+                    .background(tokens.accent)
+                    .padding(horizontal = 4.dp)
+            ) {
+                Text(
+                    text = activeTasks.toString(),
+                    fontSize = 9.sp,
+                    lineHeight = 12.sp,
+                    color = tokens.onAccent,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        } else if (hasFailure) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 4.dp, end = 4.dp)
+                    .size(6.dp)
+                    .background(tokens.statusDanger, CircleShape)
+            )
+        }
+    }
+}
+
+@Composable
+private fun WindowsCaptionButtons(chrome: WindowChromeActions) {
+    val tokens = LocalDesktopTokens.current
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        CaptionButton(
+            hoverBg = tokens.controlFill,
+            normalIconColor = tokens.muted,
+            hoverIconColor = tokens.ink,
+            width = 40.dp,
+            onClick = chrome.onMinimize
+        ) { color ->
+            Canvas(Modifier.size(11.dp)) {
+                val y = size.height / 2f
+                drawLine(
+                    color = color,
+                    start = Offset(0f, y),
+                    end = Offset(size.width, y),
+                    strokeWidth = 1.25.dp.toPx(),
+                    cap = StrokeCap.Round
+                )
+            }
+        }
+        CaptionButton(
+            hoverBg = tokens.controlFill,
+            normalIconColor = tokens.muted,
+            hoverIconColor = tokens.ink,
+            width = 40.dp,
+            onClick = chrome.onToggleMaximize
+        ) { color ->
+            Canvas(Modifier.size(10.dp)) {
+                val stroke = 1.2.dp.toPx()
+                if (chrome.isMaximized) {
+                    val backOffset = 2.dp.toPx()
+                    val frontSize = size.width - backOffset
+                    drawRoundRect(
+                        color = color,
+                        topLeft = Offset(backOffset, 0f),
+                        size = Size(frontSize, frontSize),
+                        cornerRadius = CornerRadius(1.5.dp.toPx()),
+                        style = Stroke(width = stroke)
+                    )
+                    drawRect(
+                        color = tokens.chrome,
+                        topLeft = Offset(0f, backOffset),
+                        size = Size(frontSize, frontSize)
+                    )
+                    drawRoundRect(
+                        color = color,
+                        topLeft = Offset(0f, backOffset),
+                        size = Size(frontSize, frontSize),
+                        cornerRadius = CornerRadius(1.5.dp.toPx()),
+                        style = Stroke(width = stroke)
+                    )
+                } else {
+                    drawRoundRect(
+                        color = color,
+                        topLeft = Offset(0.5f, 0.5f),
+                        size = Size(size.width - 1f, size.height - 1f),
+                        cornerRadius = CornerRadius(1.5.dp.toPx()),
+                        style = Stroke(width = stroke)
+                    )
+                }
+            }
+        }
+        CaptionButton(
+            hoverBg = Color(0xFFE81123),
+            normalIconColor = tokens.muted,
+            hoverIconColor = Color.White,
+            width = 44.dp,
+            onClick = chrome.onClose
+        ) { color ->
+            Canvas(Modifier.size(10.dp)) {
+                val stroke = 1.25.dp.toPx()
+                drawLine(
+                    color = color,
+                    start = Offset(0f, 0f),
+                    end = Offset(size.width, size.height),
+                    strokeWidth = stroke,
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = color,
+                    start = Offset(size.width, 0f),
+                    end = Offset(0f, size.height),
+                    strokeWidth = stroke,
+                    cap = StrokeCap.Round
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CaptionButton(
+    hoverBg: Color,
+    normalIconColor: Color,
+    hoverIconColor: Color,
+    width: androidx.compose.ui.unit.Dp,
+    onClick: () -> Unit,
+    icon: @Composable (Color) -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val hovered by interactionSource.collectIsHoveredAsState()
+    Box(
+        modifier = Modifier
+            .width(width)
+            .height(topBarHeight)
+            .background(if (hovered) hoverBg else Color.Transparent)
+            .hoverable(interactionSource)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        icon(if (hovered) hoverIconColor else normalIconColor)
+    }
+}
+
+@Composable
+private fun LeftNavigationRail(
+    destinations: List<NaviDestination>,
+    route: NaviRoute,
+    onSelect: (NaviRoute) -> Unit
+) {
+    val tokens = LocalDesktopTokens.current
+    val primaryDestinations = destinations.filterNot { it.route == SettingsRoute }
+    val settingsDestination = destinations.firstOrNull { it.route == SettingsRoute }
+
+    Column(
+        modifier = Modifier
+            .width(leftRailWidth)
+            .fillMaxHeight()
+            .background(tokens.chrome)
+            .padding(vertical = 8.dp, horizontal = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Column(
+            modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            primaryDestinations.forEach { destination ->
+                LeftNavItem(
+                    destination = destination,
+                    selected = route == destination.route,
+                    onClick = { onSelect(destination.route) }
+                )
+            }
+        }
+        if (settingsDestination != null) {
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+                thickness = 1.dp,
+                color = tokens.rule
+            )
+            LeftNavItem(
+                destination = settingsDestination,
+                selected = route == settingsDestination.route,
+                onClick = { onSelect(settingsDestination.route) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun LeftNavItem(
+    destination: NaviDestination,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val tokens = LocalDesktopTokens.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val hovered by interactionSource.collectIsHoveredAsState()
+    val shape = RoundedCornerShape(tokens.controlRadius)
+    val bg = when {
+        selected -> tokens.accentSoft
+        hovered -> tokens.controlFill.copy(alpha = 0.7f)
+        else -> Color.Transparent
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(bg)
+            .hoverable(interactionSource)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(onClick = onClick)
+            .padding(vertical = 7.dp, horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Icon(
+            imageVector = if (selected) destination.selectedIcon else destination.icon,
+            contentDescription = destination.name,
+            tint = if (selected) tokens.accent else tokens.muted,
+            modifier = Modifier.size(20.dp)
+        )
+        Text(
+            text = destination.name,
+            fontSize = 11.sp,
+            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            color = if (selected) tokens.ink else tokens.muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun DeviceSelectorPill(
     state: NaviUiState,
     compact: Boolean,
     onEvent: (NaviUiEvent) -> Unit,
-    onDisconnect: (DeviceConnection) -> Unit
+    onDisconnect: (DeviceConnection) -> Unit,
+    onOpenSettings: () -> Unit
 ) {
+    val tokens = LocalDesktopTokens.current
+    val adbStatus by DeviceManager.adbServerStatus.collectAsState()
+    val (adbLabel, adbDotColor) = when (adbStatus.connection) {
+        AdbServerConnection.CONNECTING -> uiString("adb.status.connecting") to tokens.muted
+        AdbServerConnection.READY -> "ADB :${adbStatus.port}" to tokens.statusOnline
+        AdbServerConnection.DISCONNECTED -> uiString("adb.status.disconnected") to tokens.statusDanger
+    }
+
     val device = state.device
     val active = state.devices.firstOrNull { it.device === device }
     val mirroringSerials by ScrcpySessionManager.mirroringSerials.collectAsState()
     val description = active?.name?.ifBlank { active.serial } ?: device?.serialNumber ?: uiString("device.select")
     val isMirroring = device != null && device.serialNumber in mirroringSerials
     val status = when {
-        device != null && isMirroring -> "${uiString("device.connected")} · ${uiString("device.mirroring")}"
+        device != null && isMirroring -> uiString("device.mirroring")
         device != null -> uiString("device.connected")
         state.devices.any { it.detached } -> uiString("device.detached")
         state.devices.any { it.state == IDevice.DeviceState.UNAUTHORIZED } -> uiString("device.unauthorized")
         state.devices.isNotEmpty() -> uiString("device.offline")
         else -> uiString("device.notConnected")
     }
+    val dotColor = when {
+        adbStatus.connection == AdbServerConnection.DISCONNECTED -> tokens.statusDanger
+        device != null -> tokens.statusOnline
+        else -> tokens.statusWarn
+    }
     var showWirelessDialog by remember { mutableStateOf(false) }
     val open = { onEvent(NaviUiEvent.DeviceManagement.ShowDeviceList(true)) }
+
     Box {
-        if (compact) {
-            IconButton(open) { Icon(Icons.Outlined.Phonelink, "$description · $status") }
-        } else {
-            TextButton(onClick = open, modifier = Modifier.widthIn(max = 270.dp)) {
-                Icon(Icons.Outlined.Phonelink, null)
-                Column(Modifier.weight(1f, fill = false).padding(horizontal = 8.dp)) {
-                    Text(description, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        if (device == null) status else "$status · ${device.serialNumber.takeLast(8)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1
-                    )
+        DesktopTooltip("$adbLabel · $description · $status") {
+            Surface(
+                onClick = open,
+                shape = RoundedCornerShape(tokens.controlRadius),
+                color = tokens.controlFill.copy(alpha = 0.72f),
+                border = BorderStroke(1.dp, tokens.rule),
+                modifier = Modifier
+                    .height(30.dp)
+                    .widthIn(max = if (compact) 46.dp else 210.dp)
+                    .pointerHoverIcon(PointerIcon.Hand)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Box(Modifier.size(7.dp).background(dotColor, CircleShape))
+                    if (!compact) {
+                        Text(
+                            text = description,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (device != null) tokens.ink else tokens.muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Icon(
+                            imageVector = Icons.Default.ArrowDropDown,
+                            contentDescription = null,
+                            tint = tokens.muted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
-                Icon(Icons.Default.ArrowDropDown, null)
             }
         }
+
         val dismiss = { onEvent(NaviUiEvent.DeviceManagement.ShowDeviceList(false)) }
-        DropdownMenu(state.devicesListShow, onDismissRequest = dismiss, modifier = Modifier.widthIn(min = 280.dp, max = 384.dp)) {
+        DropdownMenu(
+            expanded = state.devicesListShow,
+            onDismissRequest = dismiss,
+            modifier = Modifier.widthIn(min = 280.dp, max = 384.dp)
+        ) {
+            DropdownMenuItem(
+                text = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Box(Modifier.size(7.dp).background(adbDotColor, CircleShape))
+                        Text(adbLabel, style = MaterialTheme.typography.labelMedium, color = tokens.muted)
+                    }
+                },
+                onClick = { dismiss(); onOpenSettings() }
+            )
+            HorizontalDivider()
             if (state.devices.isEmpty()) {
                 DropdownMenuItem(text = { Text(uiString("device.empty")) }, enabled = false, onClick = {})
             }
@@ -426,8 +948,12 @@ private fun DeviceSelector(
                     text = {
                         Column {
                             Text(entry.name.ifBlank { entry.serial }, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text("${entry.serial} · $secondary", style = MaterialTheme.typography.bodySmall, maxLines = 2,
-                                overflow = TextOverflow.Ellipsis)
+                            Text(
+                                "${entry.serial} · $secondary",
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     },
                     enabled = online && !entry.disconnecting,
@@ -466,12 +992,15 @@ private fun NavigationContent(
     route: NaviRoute,
     fileKeyboard: FileKeyboard,
     filePathRequest: FilePathRequest?,
+    taskPaneOpen: Boolean,
+    onCloseTaskPane: () -> Unit,
     onApkDrop: (ApkActionRequest) -> Unit,
     onFilePathHandled: (FilePathRequest) -> Unit,
     onOpenFileLocation: (IDevice, String) -> Unit,
     onOpenFiles: () -> Unit,
     onOpenTasks: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onOpenTheme: () -> Unit
 ) {
     val backStack = remember { mutableStateListOf(route) }
     LaunchedEffect(route) {
@@ -485,13 +1014,99 @@ private fun NavigationContent(
         entryProvider = { key ->
             NavEntry(key) {
                 when (key) {
-                    HomeRoute -> HomeScreen(onOpenFiles = onOpenFiles, onOpenTasks = onOpenTasks)
-                    AppRoute -> AppScreen(onOpenFileLocation)
-                    FileRoute -> FileScreen(filePathRequest, onFilePathHandled, fileKeyboard, onApkDrop)
+                    HomeRoute -> HomeScreen(onOpenFiles = onOpenFiles, onOpenTasks = onOpenTasks, onOpenSettings = onOpenSettings)
+                    AppRoute -> AppScreen(
+                        onOpenFileLocation = onOpenFileLocation,
+                        taskPaneOpen = taskPaneOpen,
+                        onCloseTaskPane = onCloseTaskPane,
+                        onOpenSettings = onOpenSettings
+                    )
+                    FileRoute -> FileScreen(
+                        pathRequest = filePathRequest,
+                        onPathHandled = onFilePathHandled,
+                        keyboard = fileKeyboard,
+                        onApkDrop = onApkDrop,
+                        taskPaneOpen = taskPaneOpen,
+                        onCloseTaskPane = onCloseTaskPane,
+                        onOpenSettings = onOpenSettings
+                    )
                     CustomerRoute -> DebugScreen(onOpenSettings = onOpenSettings)
-                    SettingsRoute -> SettingsScreen()
+                    ThemeRoute -> ThemeScreen()
+                    SettingsRoute -> SettingsScreen(onOpenTheme = onOpenTheme)
                 }
             }
         }
     )
+}
+
+@Composable
+private fun DesktopToastHost(hostState: SnackbarHostState) {
+    val tokens = LocalDesktopTokens.current
+    SnackbarHost(
+        hostState = hostState,
+        modifier = Modifier.padding(bottom = 18.dp, start = 16.dp, end = 16.dp)
+    ) { data ->
+        val message = data.visuals.message
+        val isError = message.contains("失败") ||
+            message.contains("错误") ||
+            message.contains("failed", ignoreCase = true) ||
+            message.contains("error", ignoreCase = true)
+        val indicatorColor = if (isError) tokens.statusDanger else tokens.statusOnline
+        val containerColor = if (tokens.isDark) tokens.controlFill else tokens.card
+        val borderColor = if (isError) tokens.statusDanger.copy(alpha = 0.55f) else tokens.rule
+
+        Surface(
+            shape = RoundedCornerShape(tokens.surfaceRadius),
+            color = containerColor,
+            border = BorderStroke(1.dp, borderColor),
+            shadowElevation = if (tokens.isDark) 10.dp else 6.dp,
+            modifier = Modifier.widthIn(min = 148.dp, max = 440.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(9.dp)
+            ) {
+                Box(
+                    Modifier
+                        .size(7.dp)
+                        .background(indicatorColor, CircleShape)
+                )
+                Text(
+                    text = message,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = tokens.ink,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                data.visuals.actionLabel?.let { actionLabel ->
+                    Text(
+                        text = actionLabel,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = tokens.accent,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(tokens.controlRadius))
+                            .clickable { data.performAction() }
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+                if (data.visuals.withDismissAction) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = null,
+                        tint = tokens.muted,
+                        modifier = Modifier
+                            .size(14.dp)
+                            .clip(CircleShape)
+                            .clickable { data.dismiss() }
+                            .pointerHoverIcon(PointerIcon.Hand)
+                    )
+                }
+            }
+        }
+    }
 }

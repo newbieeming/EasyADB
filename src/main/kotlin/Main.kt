@@ -1,10 +1,10 @@
 import androidx.compose.animation.Crossfade
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material.MaterialTheme
+import androidx.compose.foundation.window.WindowDraggableArea
 import androidx.compose.material3.MaterialTheme as Material3Theme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -28,9 +28,11 @@ import androidx.compose.ui.input.key.isMetaPressed
 import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.FrameWindowScope
+import androidx.compose.ui.window.WindowDecoration
 import androidx.compose.ui.window.application
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
@@ -42,6 +44,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import me.newbieeming.Config
+import me.newbieeming.component.AppUpdateDialog
+import me.newbieeming.component.CloseConfirmDialog
+import me.newbieeming.component.SystemTrayEffect
+import me.newbieeming.component.TrayDeviceDetails
+import me.newbieeming.component.launchAdbShellTerminal
+import me.newbieeming.component.uiString
 import me.newbieeming.ddmlib.AdbServerConnection
 import me.newbieeming.ddmlib.AdbServerStatus
 import me.newbieeming.ddmlib.DeviceManager
@@ -51,7 +59,6 @@ import me.newbieeming.ddmlib.batteryLevel
 import me.newbieeming.ddmlib.ipAddress
 import me.newbieeming.ddmlib.memorySize
 import me.newbieeming.ddmlib.wmSize
-import me.newbieeming.model.Theme
 import me.newbieeming.module.AppUpdater
 import me.newbieeming.module.InitModule
 import me.newbieeming.module.ManagedTool
@@ -59,20 +66,17 @@ import me.newbieeming.module.ManagedTools
 import me.newbieeming.module.ScrcpySessionManager
 import me.newbieeming.module.UpdateCheckResult
 import me.newbieeming.module.UpdateInfo
-import me.newbieeming.component.AppUpdateDialog
-import me.newbieeming.component.CloseConfirmDialog
-import me.newbieeming.component.SystemTrayEffect
-import me.newbieeming.component.TrayDeviceDetails
-import me.newbieeming.component.launchAdbShellTerminal
-import me.newbieeming.component.uiString
-import me.newbieeming.theme.desktopColorScheme
-import me.newbieeming.theme.withDesktopSurfaces
 import me.newbieeming.screen.home.parseHomeStorage
 import me.newbieeming.screen.loading.LoadingScreen
 import me.newbieeming.screen.navigation.NaviRoute
 import me.newbieeming.screen.navigation.NaviScreen
 import me.newbieeming.screen.navigation.SettingsRoute
+import me.newbieeming.screen.navigation.WindowChromeActions
 import me.newbieeming.screen.tasks.fileSize
+import me.newbieeming.theme.LocalDesktopTokens
+import me.newbieeming.theme.desktopTokensFor
+import me.newbieeming.theme.toMaterial3ColorScheme
+import me.newbieeming.theme.toMaterial3Shapes
 import me.newbieeming.util.ErrorLogger
 import me.newbieeming.util.PreferencesUtil
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_LAST_UPDATE_CHECK_MS
@@ -82,41 +86,51 @@ import me.newbieeming.util.ScreenshotHelper
 import me.newbieeming.util.WindowsTitleBarUtil
 import org.jetbrains.skiko.hostOs
 import java.awt.Desktop
+import java.awt.Dimension
+import java.awt.Frame
+import java.awt.Rectangle
 import java.awt.SystemTray
+import java.awt.Taskbar
+import java.awt.Toolkit
 import java.awt.Window
 import java.awt.desktop.AppReopenedListener
+import javax.imageio.ImageIO
+import kotlin.math.roundToInt
 import kotlin.time.Duration.Companion.milliseconds
-
-private val macTitleBarHeight = 28.dp
 
 @Composable
 fun FrameWindowScope.App(
     showCloseDialog: Boolean,
     requestedRoute: NaviRoute?,
+    windowChrome: WindowChromeActions?,
     onRouteHandled: () -> Unit,
     onDismissCloseDialog: () -> Unit,
     onConfirmCloseDialog: (Config.CloseBehavior, Boolean) -> Unit
 ) {
-    val selectedColors = when (val theme = Config.theme.collectAsState().value) {
-        Theme.System -> {
-            if (isSystemInDarkTheme()) Theme.Night.color else Theme.Light.color
-        }
-
-        else -> theme.color
+    val preset by Config.themePreset.collectAsState()
+    val appearanceMode by Config.appearanceMode.collectAsState()
+    val isSystemDark = isSystemInDarkTheme()
+    val isDark = when (appearanceMode) {
+        Config.AppearanceMode.System -> isSystemDark
+        Config.AppearanceMode.Light -> false
+        Config.AppearanceMode.Dark -> true
     }
-    val scheme = selectedColors.desktopColorScheme()
-    val colors = selectedColors.withDesktopSurfaces(scheme)
+    val tokens = desktopTokensFor(preset, isDark)
+    val scheme = tokens.toMaterial3ColorScheme()
+    val shapes = tokens.toMaterial3Shapes()
 
-    val titleBarAlpha = Config.titleBarAlpha.collectAsState().value
+    val titleBarAlpha by Config.titleBarAlpha.collectAsState()
+    val isMaximized = windowChrome?.isMaximized == true
 
-    LaunchedEffect(colors.background, colors.onBackground, colors.isLight, titleBarAlpha) {
+    LaunchedEffect(tokens.canvas, tokens.chrome, tokens.ink, tokens.rule, tokens.isDark, titleBarAlpha, isMaximized) {
+        WindowsTitleBarUtil.applyWindowBackground(window, tokens.canvas)
         if (hostOs.isMacOS) {
             window.rootPane.putClientProperty(
                 "apple.awt.windowAppearance",
-                if (colors.isLight) "NSAppearanceNameAqua" else "NSAppearanceNameDarkAqua",
+                if (tokens.isDark) "NSAppearanceNameDarkAqua" else "NSAppearanceNameAqua",
             )
         } else if (hostOs.isWindows) {
-            WindowsTitleBarUtil.apply(window, colors, titleBarAlpha)
+            WindowsTitleBarUtil.apply(window, tokens, titleBarAlpha, isMaximized = isMaximized)
         }
     }
 
@@ -159,16 +173,42 @@ fun FrameWindowScope.App(
         }
     }
 
-    MaterialTheme(colors = colors) {
-        Material3Theme(colorScheme = scheme) {
+    CompositionLocalProvider(LocalDesktopTokens provides tokens) {
+        Material3Theme(colorScheme = scheme, shapes = shapes) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(scheme.surface.copy(alpha = titleBarAlpha))
-                    .padding(top = if (hostOs.isMacOS) macTitleBarHeight else 0.dp),
+                    .background(tokens.canvas)
             ) {
                 Crossfade(targetState = isReady) { ready ->
-                    if (ready) NaviScreen(requestedRoute = requestedRoute, onRouteHandled = onRouteHandled) else LoadingScreen()
+                    if (ready) {
+                        NaviScreen(
+                            requestedRoute = requestedRoute,
+                            onRouteHandled = onRouteHandled,
+                            titleBarAlpha = titleBarAlpha,
+                            windowChrome = windowChrome,
+                            draggableTopBar = { content ->
+                                val doubleTapModifier = if (windowChrome != null) {
+                                    Modifier.pointerInput(windowChrome) {
+                                        detectTapGestures(onDoubleTap = { windowChrome.onToggleMaximize() })
+                                    }
+                                } else {
+                                    Modifier
+                                }
+                                if (isMaximized) {
+                                    Box(modifier = doubleTapModifier) {
+                                        content()
+                                    }
+                                } else {
+                                    WindowDraggableArea(modifier = doubleTapModifier) {
+                                        content()
+                                    }
+                                }
+                            }
+                        )
+                    } else {
+                        LoadingScreen()
+                    }
                 }
                 if (showCloseDialog) {
                     CloseConfirmDialog(
@@ -193,6 +233,17 @@ fun main() {
     Thread.setDefaultUncaughtExceptionHandler { _, throwable ->
         ErrorLogger.log(throwable)
     }
+    if (hostOs.isMacOS && Taskbar.isTaskbarSupported()) {
+        runCatching {
+            val taskbar = Taskbar.getTaskbar()
+            if (taskbar.isSupported(Taskbar.Feature.ICON_IMAGE)) {
+                Thread.currentThread().contextClassLoader
+                    .getResourceAsStream("icon/logo_macos.png")
+                    ?.use(ImageIO::read)
+                    ?.let(taskbar::setIconImage)
+            }
+        }
+    }
     application {
         val windowState by Config.windowState.collectAsState()
         val viewModelStore = remember { ViewModelStore() }
@@ -205,6 +256,8 @@ fun main() {
         var showCloseDialog by remember { mutableStateOf(false) }
         var awtWindow by remember { mutableStateOf<Window?>(null) }
         var requestedRoute by remember { mutableStateOf<NaviRoute?>(null) }
+        var isCustomMaximized by remember { mutableStateOf(false) }
+        var savedNormalBounds by remember { mutableStateOf<Rectangle?>(null) }
         val closeBehavior by Config.closeBehavior.collectAsState()
         val trayBadgeEnabled by Config.trayBadgeEnabled.collectAsState()
         val trayMonochromeEnabled by Config.trayMonochromeEnabled.collectAsState()
@@ -260,6 +313,9 @@ fun main() {
             isWindowVisible = true
             windowState.isMinimized = false
             awtWindow?.let { w ->
+                if (w is Frame) {
+                    w.extendedState = w.extendedState and Frame.ICONIFIED.inv()
+                }
                 w.isVisible = true
                 w.toFront()
                 w.requestFocus()
@@ -271,6 +327,14 @@ fun main() {
                 isWindowVisible = false
             } else {
                 windowState.isMinimized = true
+            }
+        }
+
+        val requestClose: () -> Unit = {
+            when (closeBehavior) {
+                Config.CloseBehavior.MinimizeToTray -> minimizeToTray()
+                Config.CloseBehavior.Exit -> exitApplication()
+                Config.CloseBehavior.Ask -> showCloseDialog = true
             }
         }
 
@@ -315,13 +379,7 @@ fun main() {
         SwingWindow(
             title = "EasyADB",
             visible = isWindowVisible,
-            onCloseRequest = {
-                when (closeBehavior) {
-                    Config.CloseBehavior.MinimizeToTray -> minimizeToTray()
-                    Config.CloseBehavior.Exit -> exitApplication()
-                    Config.CloseBehavior.Ask -> showCloseDialog = true
-                }
-            },
+            onCloseRequest = requestClose,
             onPreviewKeyEvent = { keyEvent ->
                 val isCloseShortcut = keyEvent.type == KeyEventType.KeyDown &&
                         keyEvent.key == Key.W &&
@@ -343,9 +401,23 @@ fun main() {
                 isCloseShortcut
             },
             state = windowState,
-            icon = painterResource("icon/logo.ico"),
+            decoration = if (hostOs.isWindows) {
+                WindowDecoration.Undecorated(
+                    resizerThickness = if (isCustomMaximized) 0.dp else 6.dp
+                )
+            } else {
+                WindowDecoration.SystemDefault
+            },
+            icon = painterResource(if (hostOs.isMacOS) "icon/logo_macos.png" else "icon/logo.ico"),
             init = { window ->
                 awtWindow = window
+                window.minimumSize = Dimension(
+                    Config.minWindowSizeDp.width.value.roundToInt(),
+                    Config.minWindowSizeDp.height.value.roundToInt()
+                )
+                val initDark = Config.appearanceMode.value != Config.AppearanceMode.Light
+                val initTokens = desktopTokensFor(Config.themePreset.value, initDark)
+                WindowsTitleBarUtil.applyWindowBackground(window, initTokens.canvas)
                 if (hostOs.isMacOS) {
                     window.rootPane.putClientProperty("apple.awt.fullWindowContent", true)
                     window.rootPane.putClientProperty("apple.awt.transparentTitleBar", true)
@@ -374,10 +446,44 @@ fun main() {
                     .distinctUntilChanged()
                     .collect { sizeDp ->
                         println("width: ${sizeDp.width.value},height: ${sizeDp.height.value}")
-                        if (Config.getWindowSizeMode() == Config.WindowSizeMode.Remember) {
+                        if (!isCustomMaximized && Config.getWindowSizeMode() == Config.WindowSizeMode.Remember) {
                             Config.saveRememberWindowSizeDp(sizeDp)
                         }
                     }
+            }
+
+            val windowChrome = remember(window, isCustomMaximized, requestClose) {
+                if (!hostOs.isWindows) {
+                    null
+                } else {
+                    WindowChromeActions(
+                        isMaximized = isCustomMaximized,
+                        onMinimize = {
+                            window.extendedState = window.extendedState or Frame.ICONIFIED
+                        },
+                        onToggleMaximize = {
+                            if (isCustomMaximized) {
+                                savedNormalBounds?.let { window.bounds = it }
+                                isCustomMaximized = false
+                            } else {
+                                savedNormalBounds = Rectangle(window.bounds)
+                                val gc = window.graphicsConfiguration
+                                val bounds = gc.bounds
+                                val insets = Toolkit.getDefaultToolkit().getScreenInsets(gc)
+                                val minW = Config.minWindowSizeDp.width.value.roundToInt()
+                                val minH = Config.minWindowSizeDp.height.value.roundToInt()
+                                window.bounds = Rectangle(
+                                    bounds.x + insets.left,
+                                    bounds.y + insets.top,
+                                    (bounds.width - insets.left - insets.right).coerceAtLeast(minW),
+                                    (bounds.height - insets.top - insets.bottom).coerceAtLeast(minH)
+                                )
+                                isCustomMaximized = true
+                            }
+                        },
+                        onClose = requestClose
+                    )
+                }
             }
 
             CompositionLocalProvider(
@@ -386,6 +492,7 @@ fun main() {
                 App(
                     showCloseDialog = showCloseDialog,
                     requestedRoute = requestedRoute,
+                    windowChrome = windowChrome,
                     onRouteHandled = { requestedRoute = null },
                     onDismissCloseDialog = { showCloseDialog = false },
                     onConfirmCloseDialog = { chosenBehavior, rememberChoice ->

@@ -23,21 +23,40 @@ class TraySupportTest {
     }
 
     @Test
-    fun `resolveTrayClickAction opens popup on left click and restores window on right click`() {
+    fun `resolveTrayClickAction matches platform conventions for macOS and Windows`() {
+        // macOS: left click opens menu-bar popup, right click restores window
         assertEquals(
             TrayClickAction.ShowPopup,
-            resolveTrayClickAction(isLeftButton = true, isRightButton = false, isPopupTrigger = false, clickCount = 1)
+            resolveTrayClickAction(isLeftButton = true, isRightButton = false, isPopupTrigger = false, clickCount = 1, os = OS.MacOS)
         )
         assertNull(
-            resolveTrayClickAction(isLeftButton = true, isRightButton = false, isPopupTrigger = false, clickCount = 2)
+            resolveTrayClickAction(isLeftButton = true, isRightButton = false, isPopupTrigger = false, clickCount = 2, os = OS.MacOS)
         )
         assertEquals(
             TrayClickAction.RestoreWindow,
-            resolveTrayClickAction(isLeftButton = false, isRightButton = true, isPopupTrigger = false, clickCount = 1)
+            resolveTrayClickAction(isLeftButton = false, isRightButton = true, isPopupTrigger = false, clickCount = 1, os = OS.MacOS)
         )
         assertEquals(
             TrayClickAction.RestoreWindow,
-            resolveTrayClickAction(isLeftButton = true, isRightButton = false, isPopupTrigger = true, clickCount = 1)
+            resolveTrayClickAction(isLeftButton = true, isRightButton = false, isPopupTrigger = true, clickCount = 1, os = OS.MacOS)
+        )
+
+        // Windows / Linux: right click opens tray popup (with Exit), left click restores window
+        assertEquals(
+            TrayClickAction.ShowPopup,
+            resolveTrayClickAction(isLeftButton = false, isRightButton = true, isPopupTrigger = false, clickCount = 1, os = OS.Windows)
+        )
+        assertEquals(
+            TrayClickAction.ShowPopup,
+            resolveTrayClickAction(isLeftButton = false, isRightButton = true, isPopupTrigger = true, clickCount = 1, os = OS.Windows)
+        )
+        assertEquals(
+            TrayClickAction.RestoreWindow,
+            resolveTrayClickAction(isLeftButton = true, isRightButton = false, isPopupTrigger = false, clickCount = 1, os = OS.Windows)
+        )
+        assertEquals(
+            TrayClickAction.RestoreWindow,
+            resolveTrayClickAction(isLeftButton = true, isRightButton = false, isPopupTrigger = false, clickCount = 2, os = OS.Windows)
         )
     }
 

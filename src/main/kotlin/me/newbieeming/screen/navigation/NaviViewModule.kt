@@ -5,11 +5,14 @@ import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.outlined.BugReport
-import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.lifecycle.viewModelScope
@@ -27,8 +30,8 @@ class NaviViewModule : BaseViewModel<NaviUiState>() {
         NaviDestination(
             route = HomeRoute,
             name = getString("nav.overview"),
-            icon = Icons.Outlined.Category,
-            selectedIcon = Icons.Filled.Category
+            icon = Icons.Outlined.Home,
+            selectedIcon = Icons.Filled.Home
         ),
         NaviDestination(
             route = AppRoute,
@@ -47,6 +50,12 @@ class NaviViewModule : BaseViewModel<NaviUiState>() {
             name = getString("nav.actions"),
             icon = Icons.Outlined.BugReport,
             selectedIcon = Icons.Filled.BugReport
+        ),
+        NaviDestination(
+            route = ThemeRoute,
+            name = getString("nav.theme"),
+            icon = Icons.Outlined.Palette,
+            selectedIcon = Icons.Filled.Palette
         ),
         NaviDestination(
             route = SettingsRoute,

@@ -2,13 +2,13 @@ package me.newbieeming.screen.settings
 
 import me.newbieeming.Config
 import me.newbieeming.model.Environment
-import me.newbieeming.model.Theme
 import me.newbieeming.module.ManagedTool
 
 internal sealed class SettingsUiEvent {
     // 主题设置相关事件
     sealed class ThemeSettings : SettingsUiEvent() {
-        data class UpdateTheme(val theme: Theme) : ThemeSettings()
+        data class UpdateThemePreset(val preset: Config.ThemePreset) : ThemeSettings()
+        data class UpdateAppearanceMode(val mode: Config.AppearanceMode) : ThemeSettings()
     }
 
     // ADB环境设置相关事件
@@ -40,6 +40,7 @@ internal sealed class SettingsUiEvent {
 
     // 窗口设置相关事件
     sealed class WindowSettings : SettingsUiEvent() {
+        data class UpdateNavBarPosition(val position: Config.NavBarPosition) : WindowSettings()
         data class UpdateCloseBehavior(val behavior: Config.CloseBehavior) : WindowSettings()
         data class UpdateTrayBadge(val enabled: Boolean) : WindowSettings()
         data class UpdateTrayMonochrome(val enabled: Boolean) : WindowSettings()
