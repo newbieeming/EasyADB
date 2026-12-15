@@ -2,6 +2,32 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.0.4] - 2026-12-15
+
+### Added
+- **桌面端主题体系与一体化顶栏**：
+  - 新增「精密标尺（Precision Ruled）」「曜石灰蓝（Obsidian Blue）」「轨道导视（Transit Indigo）」三套独立浅/深色桌面主题与专属主题设置页（`ThemeScreen`），移除旧版 Material 2 遗留样式。
+  - 新增顶栏左上角一键切换顶部 / 左侧导航栏入口（配置归入「设置 → 窗口与行为」），支持 900×600 最小窗口限制以及 Windows 最大化防拖离与双击还原。
+- **Scrcpy 自动检测与工具来源切换**：新增 Scrcpy 系统环境自动检测（覆盖 `PATH` 及 Homebrew / Scoop / WinGet / Chocolatey / Linux 常见安装目录）与 `系统环境 / 应用内下载 / 自定义路径` 三态切换。
+- **调试工作区本地偏好记忆**：为「快捷指令」输入值（确定性 ID）、Logcat 过滤/等级/自动滚动/录屏同步抓日志/输出目录/查找栏匹配选项（`Cc` / `W` / `.*`），以及 Scrcpy 全部 17 项视频与行为配置增加本地持久化（并在「重置偏好设置」时一并重置）。
+- **AppOps 特殊权限识别与开关控制**：支持并发读取 `appops get` 真实状态并直接通过 `appops set` 授权/取消（覆盖 `MANAGE_EXTERNAL_STORAGE`、`SYSTEM_ALERT_WINDOW`、`WRITE_SETTINGS`、`REQUEST_INSTALL_PACKAGES`、`PACKAGE_USAGE_STATS`、`SCHEDULE_EXACT_ALARM` 等特殊权限）。
+- **工程规范文档**：新增 `AGENTS.md`，统一 `type: [scope] description` 提交规范与多语言文件校验要求。
+
+### Changed
+- **全站视觉与交互打磨**：
+  - 按 Apple HIG 比例重制 macOS 应用与 Dock 图标；通过 JNA 适配 macOS Unified 风格顶栏，解决顶部导航栏被原生窗口标题遮挡并实现交通灯同轴对齐。
+  - 重构 Logcat 结构化列布局与查找栏聚焦/下拉交互，修复关闭查找栏残留高亮的问题；宽屏下任务面板与详情面板支持互斥展示；主页保留重启按钮风格并支持触摸调试开关回读校验与无线状态同步；文件页快捷目录按目录名精简展示并修复滚动条列对齐。
+  - 设置页与主题页去重整合（外观配置收拢至主题页，菜单栏位置归入窗口设置），并将 ADB 与 Scrcpy 环境卡片统一为对称布局。
+- **应用管理权限与元数据精简**：
+  - 过滤默认授予的普通安装时权限与框架模板权限（如 `ACCESS_NETWORK_STATE`、`FOREGROUND_SERVICE`、`DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION` 等），聚焦运行时权限与高敏/特殊权限。
+  - 重设计 `AndroidManifest.xml · meta-data` 展示：去除冗赘 `Key:` / `Value:` 前缀，改为卡片化排版与一键复制，新增 `资源引用` 与组件作用域徽章，过滤 Play 分包及 Firebase `ComponentRegistrar` 等内部样板条目。
+
+### Fixed
+- **ADB 与 Scrcpy 系统路径检测修复**：调整 ADB 探测优先级为实时环境扫描（`PATH`、`ANDROID_HOME`、`ANDROID_SDK_ROOT` 及各平台包管理器/默认 SDK 目录）优先、缓存路径仅作兜底，兼容迁移旧版 `PREFERENCES_ADB_PATH` 至 `PREFERENCES_ADB_SOURCE` 与自定义路径，并修复空路径/文件名校验及 Windows 非法路径问题；将调试页偏好写入移出 `StateFlow` CAS 更新闭包。
+- **托盘与窗口交互修复**：修复 Windows 最小化到托盘后左键唤回主窗口、右键呼出托盘卡片的交互逻辑；托盘「打开 Shell」在未就绪时改为跳转设置页。
+
+---
+
 ## [2.0.3] - 2026-12-14
 
 ### Added
