@@ -3,7 +3,6 @@ package me.newbieeming.screen.settings
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
@@ -12,7 +11,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.PhoneAndroid
@@ -44,7 +42,6 @@ import me.newbieeming.screen.theme.RuledSlider
 import me.newbieeming.theme.LocalDesktopTokens
 import me.newbieeming.util.PreferencesUtil
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_PLATFORM_TOOLS_LICENSE
-import org.jetbrains.skiko.hostOs
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -68,10 +65,6 @@ internal fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(24.dp)
             ) {
                 AdbSettings(state, viewModel::onEvent)
-
-                SettingsSection(uiString("settings.appearance")) {
-                    ThemeSettings(state, viewModel::onEvent, onOpenTheme)
-                }
 
                 SettingsSection(uiString("settings.window.section")) {
                     WindowSettings(state, viewModel::onEvent)
@@ -530,106 +523,6 @@ private fun ToolDownloadButton(label: String, emphasized: Boolean, enabled: Bool
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ThemeSettings(
-    state: SettingsUiState,
-    onEvent: (SettingsUiEvent) -> Unit,
-    onOpenTheme: () -> Unit
-) {
-    val tokens = LocalDesktopTokens.current
-
-    Column(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Text(uiString("settings.nav.position"), style = MaterialTheme.typography.labelLarge, color = tokens.ink)
-        Text(uiString("settings.nav.position.desc"), style = MaterialTheme.typography.bodySmall, color = tokens.muted)
-        RuledSegmentedControl(
-            options = Config.NavBarPosition.entries,
-            selected = state.navBarPosition,
-            labelFor = { uiString(it.titleKey) },
-            onSelect = { onEvent(SettingsUiEvent.WindowSettings.UpdateNavBarPosition(it)) }
-        )
-    }
-    SettingsDivider()
-    Column(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Text(uiString("theme.setting"), style = MaterialTheme.typography.labelLarge, color = tokens.ink)
-        RuledSegmentedControl(
-            options = Config.AppearanceMode.entries,
-            selected = state.appearanceMode,
-            labelFor = { uiString(it.titleKey) },
-            onSelect = { onEvent(SettingsUiEvent.ThemeSettings.UpdateAppearanceMode(it)) }
-        )
-    }
-    SettingsDivider()
-    Column(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Text(uiString("theme.section.presets"), style = MaterialTheme.typography.labelLarge, color = tokens.ink)
-        RuledSegmentedControl(
-            options = Config.ThemePreset.entries,
-            selected = state.themePreset,
-            labelFor = { uiString(it.titleKey) },
-            onSelect = { onEvent(SettingsUiEvent.ThemeSettings.UpdateThemePreset(it)) }
-        )
-    }
-    SettingsDivider()
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .pointerHoverIcon(PointerIcon.Hand)
-            .clickable(onClick = onOpenTheme)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Text(
-            text = uiString("settings.appearance.openTheme"),
-            style = MaterialTheme.typography.bodyMedium,
-            color = tokens.accent,
-            modifier = Modifier.weight(1f).padding(end = 12.dp)
-        )
-        Icon(
-            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-            contentDescription = null,
-            tint = tokens.accent,
-            modifier = Modifier.size(18.dp)
-        )
-    }
-    if (hostOs.isMacOS || hostOs.isWindows) {
-        SettingsDivider()
-        Column(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            val sliderState = remember(state.titleBarAlpha) {
-                SliderState(
-                    value = state.titleBarAlpha.coerceIn(0.4f, 1f),
-                    trackRange = 0.4f..1f
-                )
-            }
-            Text(
-                uiString("settings.titlebar.alphaValue", (sliderState.value * 100).roundToInt()),
-                style = MaterialTheme.typography.bodyMedium,
-                color = tokens.ink
-            )
-            RuledSlider(
-                state = sliderState,
-                onValueChange = { sliderState.value = it },
-                onValueChangeFinished = {
-                    onEvent(SettingsUiEvent.TitleBarSettings.UpdateTitleBarAlpha(sliderState.value))
-                },
-                modifier = Modifier.width(260.dp)
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
 private fun WindowSettings(state: SettingsUiState, onEvent: (SettingsUiEvent) -> Unit) {
     val tokens = LocalDesktopTokens.current
     val windowState by Config.windowState.collectAsState()
@@ -650,6 +543,20 @@ private fun WindowSettings(state: SettingsUiState, onEvent: (SettingsUiEvent) ->
         }
     }
 
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(uiString("settings.nav.position"), style = MaterialTheme.typography.labelLarge, color = tokens.ink)
+        Text(uiString("settings.nav.position.desc"), style = MaterialTheme.typography.bodySmall, color = tokens.muted)
+        RuledSegmentedControl(
+            options = Config.NavBarPosition.entries,
+            selected = state.navBarPosition,
+            labelFor = { uiString(it.titleKey) },
+            onSelect = { onEvent(SettingsUiEvent.WindowSettings.UpdateNavBarPosition(it)) }
+        )
+    }
+    SettingsDivider()
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)

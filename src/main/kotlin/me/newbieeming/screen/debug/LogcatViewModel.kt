@@ -13,6 +13,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
@@ -230,34 +231,29 @@ internal class LogcatViewModel : BaseViewModel<LogcatUiState>() {
 
     fun togglePause() = _uiState.update { it.copy(paused = !it.paused) }
 
-    fun toggleAutoScroll() = _uiState.update { state ->
-        val next = !state.autoScroll
+    fun toggleAutoScroll() {
+        val next = _uiState.updateAndGet { it.copy(autoScroll = !it.autoScroll) }.autoScroll
         PreferencesUtil.set(PREFERENCES_LOGCAT_AUTO_SCROLL, next)
-        state.copy(autoScroll = next)
     }
 
-    fun toggleRecordWithLog() = _uiState.update { state ->
-        val next = !state.recordWithLog
+    fun toggleRecordWithLog() {
+        val next = _uiState.updateAndGet { it.copy(recordWithLog = !it.recordWithLog) }.recordWithLog
         PreferencesUtil.set(PREFERENCES_LOGCAT_RECORD_WITH_LOG, next)
-        state.copy(recordWithLog = next)
     }
 
-    fun toggleFindMatchCase() = _uiState.update { state ->
-        val next = !state.findMatchCase
+    fun toggleFindMatchCase() {
+        val next = _uiState.updateAndGet { it.copy(findMatchCase = !it.findMatchCase) }.findMatchCase
         PreferencesUtil.set(PREFERENCES_LOGCAT_FIND_MATCH_CASE, next)
-        state.copy(findMatchCase = next)
     }
 
-    fun toggleFindWholeWord() = _uiState.update { state ->
-        val next = !state.findWholeWord
+    fun toggleFindWholeWord() {
+        val next = _uiState.updateAndGet { it.copy(findWholeWord = !it.findWholeWord) }.findWholeWord
         PreferencesUtil.set(PREFERENCES_LOGCAT_FIND_WHOLE_WORD, next)
-        state.copy(findWholeWord = next)
     }
 
-    fun toggleFindRegex() = _uiState.update { state ->
-        val next = !state.findRegex
+    fun toggleFindRegex() {
+        val next = _uiState.updateAndGet { it.copy(findRegex = !it.findRegex) }.findRegex
         PreferencesUtil.set(PREFERENCES_LOGCAT_FIND_REGEX, next)
-        state.copy(findRegex = next)
     }
 
     fun clearMessage() = _uiState.update { it.copy(message = null) }

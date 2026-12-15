@@ -46,7 +46,7 @@ internal object AdbPathResolver {
         val fromPath = getEnvironment("PATH").orEmpty().splitToSequence(File.pathSeparatorChar)
             .map { it.trim().removeSurrounding("\"") }
             .filter(String::isNotEmpty)
-            .map { Path.of(it, executableName) }
+            .mapNotNull { runCatching { Path.of(it, executableName) }.getOrNull() }
         val sdkRoots = sequenceOf(
             getEnvironment("ANDROID_HOME"),
             getEnvironment("ANDROID_SDK_ROOT")
@@ -54,7 +54,7 @@ internal object AdbPathResolver {
             .filterNotNull()
             .map { it.trim().removeSurrounding("\"") }
             .filter(String::isNotEmpty)
-            .map { Path.of(it, "platform-tools", executableName) }
+            .mapNotNull { runCatching { Path.of(it, "platform-tools", executableName) }.getOrNull() }
         val fromKnownDirs = extraSearchDirs.asSequence().map { it.resolve(executableName) }
 
         return (fromPath + sdkRoots + fromKnownDirs)
@@ -75,9 +75,11 @@ internal object AdbPathResolver {
             homeDirectory.resolve("Library/Android/sdk/platform-tools")
         )
         os.isWindows -> {
-            val localAppData = getEnvironment("LOCALAPPDATA")?.takeIf(String::isNotBlank)?.let(Path::of)
+            val localAppData = getEnvironment("LOCALAPPDATA")?.takeIf(String::isNotBlank)
+                ?.let { runCatching { Path.of(it) }.getOrNull() }
                 ?: homeDirectory.resolve("AppData/Local")
-            val programData = getEnvironment("ProgramData")?.takeIf(String::isNotBlank)?.let(Path::of)
+            val programData = getEnvironment("ProgramData")?.takeIf(String::isNotBlank)
+                ?.let { runCatching { Path.of(it) }.getOrNull() }
                 ?: Path.of("C:\\ProgramData")
             listOf(
                 homeDirectory.resolve("scoop/shims"),
