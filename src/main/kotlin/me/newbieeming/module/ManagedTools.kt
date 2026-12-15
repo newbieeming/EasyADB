@@ -111,7 +111,10 @@ internal object ManagedTools {
         if (saved.isBlank()) return null
         return runCatching {
             val path = Path.of(saved)
-            if (path.fileName?.toString() != executableName || !isUsableExecutable(path, hostOs)) {
+            val fileName = path.fileName?.toString()
+            if (fileName == null || !fileName.equals(executableName, ignoreCase = hostOs.isWindows) ||
+                !isUsableExecutable(path, hostOs)
+            ) {
                 null
             } else {
                 path.toRealPath().toString()
@@ -131,7 +134,7 @@ internal object ManagedTools {
             .splitToSequence(File.pathSeparatorChar)
             .map { it.trim().removeSurrounding("\"") }
             .filter(String::isNotEmpty)
-            .map { Path.of(it, executableName) }
+            .mapNotNull { runCatching { Path.of(it, executableName) }.getOrNull() }
         val fromKnownDirs = extraSearchDirs.asSequence().map { it.resolve(executableName) }
         return (fromPath + fromKnownDirs)
             .firstOrNull { isUsableExecutable(it, os) }
@@ -152,13 +155,17 @@ internal object ManagedTools {
             homeDirectory.resolve(".local/bin")
         )
         os.isWindows -> {
-            val localAppData = getEnvironment("LOCALAPPDATA")?.takeIf(String::isNotBlank)?.let(Path::of)
+            val localAppData = getEnvironment("LOCALAPPDATA")?.takeIf(String::isNotBlank)
+                ?.let { runCatching { Path.of(it) }.getOrNull() }
                 ?: homeDirectory.resolve("AppData/Local")
-            val programData = getEnvironment("ProgramData")?.takeIf(String::isNotBlank)?.let(Path::of)
+            val programData = getEnvironment("ProgramData")?.takeIf(String::isNotBlank)
+                ?.let { runCatching { Path.of(it) }.getOrNull() }
                 ?: Path.of("C:\\ProgramData")
-            val programFiles = getEnvironment("ProgramFiles")?.takeIf(String::isNotBlank)?.let(Path::of)
+            val programFiles = getEnvironment("ProgramFiles")?.takeIf(String::isNotBlank)
+                ?.let { runCatching { Path.of(it) }.getOrNull() }
                 ?: Path.of("C:\\Program Files")
-            val programFilesX86 = getEnvironment("ProgramFiles(x86)")?.takeIf(String::isNotBlank)?.let(Path::of)
+            val programFilesX86 = getEnvironment("ProgramFiles(x86)")?.takeIf(String::isNotBlank)
+                ?.let { runCatching { Path.of(it) }.getOrNull() }
                 ?: Path.of("C:\\Program Files (x86)")
             listOf(
                 homeDirectory.resolve("scoop/shims"),
@@ -193,7 +200,8 @@ internal object ManagedTools {
         }
         val executable = Files.walk(dir, 2).use { paths ->
             paths.filter { path ->
-                path.fileName?.toString() == tool.executableName && isUsableExecutable(path, hostOs)
+                path.fileName?.toString()?.equals(tool.executableName, ignoreCase = hostOs.isWindows) == true &&
+                    isUsableExecutable(path, hostOs)
             }.findFirst().orElseThrow {
                 IOException("${tool.executableName} was not found in the selected folder")
             }

@@ -88,7 +88,7 @@ import me.newbieeming.screen.theme.ThemeScreen
 import me.newbieeming.theme.LocalDesktopTokens
 import org.jetbrains.skiko.hostOs
 
-private val topBarHeight = 44.dp
+private val topBarHeight = 50.dp
 private val leftRailWidth = 68.dp
 
 data class WindowChromeActions(
@@ -355,7 +355,7 @@ private fun SlimWorkspaceTopBar(
             .padding(end = if (windowChrome != null) 0.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Spacer(Modifier.width(if (hostOs.isMacOS) 76.dp else 10.dp))
+        Spacer(Modifier.width(if (hostOs.isMacOS) 82.dp else 10.dp))
         NavLayoutToggleButton(
             showTopNav = showTopNav,
             onClick = onToggleNavPosition
@@ -364,15 +364,7 @@ private fun SlimWorkspaceTopBar(
         Image(
             painter = painterResource("icon/android.png"),
             contentDescription = "EasyADB",
-            modifier = Modifier.size(22.dp)
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            text = "EasyADB",
-            fontSize = 14.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = tokens.ink,
-            maxLines = 1
+            modifier = Modifier.size(20.dp)
         )
 
         if (!showTopNav) {
@@ -433,7 +425,7 @@ private fun SlimWorkspaceTopBar(
                     imageVector = Icons.Outlined.Settings,
                     contentDescription = settingsLabel,
                     tint = tint,
-                    modifier = Modifier.size(19.dp)
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }
@@ -564,7 +556,7 @@ private fun TopBarIconButton(
     DesktopTooltip(tooltip) {
         Box(
             modifier = Modifier
-                .size(32.dp)
+                .size(30.dp)
                 .clip(shape)
                 .background(bg)
                 .hoverable(interactionSource)
@@ -594,7 +586,7 @@ private fun TasksIconButton(
             imageVector = Icons.AutoMirrored.Outlined.Assignment,
             contentDescription = uiString("tasks.title"),
             tint = tint,
-            modifier = Modifier.size(19.dp)
+            modifier = Modifier.size(18.dp)
         )
         if (activeTasks > 0) {
             Box(

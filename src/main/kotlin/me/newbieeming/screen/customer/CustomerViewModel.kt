@@ -12,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.newbieeming.Config
@@ -244,11 +245,11 @@ class CustomerViewModel : BaseViewModel<CustomerUiState>() {
 
     private fun handleUpdateInputValue(uuid: String?, value: String) {
         if (uuid == null) return
-        _uiState.update { state ->
-            val updated = if (value.isEmpty()) state.inputValues - uuid else state.inputValues + (uuid to value)
-            PreferencesUtil.set(PREFERENCES_DEBUG_SHORTCUT_INPUTS, gson.toJson(updated))
-            state.copy(inputValues = updated)
-        }
+        val updated = _uiState.updateAndGet { state ->
+            val next = if (value.isEmpty()) state.inputValues - uuid else state.inputValues + (uuid to value)
+            state.copy(inputValues = next)
+        }.inputValues
+        PreferencesUtil.set(PREFERENCES_DEBUG_SHORTCUT_INPUTS, gson.toJson(updated))
     }
 
     private fun loadInputValues(): Map<String, String> {

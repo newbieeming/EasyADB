@@ -83,6 +83,7 @@ import me.newbieeming.util.PreferencesUtil.PREFERENCES_LAST_UPDATE_CHECK_MS
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_LOADING_MIN_DURATION_MS
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_SKIPPED_UPDATE_VERSION
 import me.newbieeming.util.ScreenshotHelper
+import me.newbieeming.util.MacTitleBarUtil
 import me.newbieeming.util.WindowsTitleBarUtil
 import org.jetbrains.skiko.hostOs
 import java.awt.Desktop
@@ -129,6 +130,7 @@ fun FrameWindowScope.App(
                 "apple.awt.windowAppearance",
                 if (tokens.isDark) "NSAppearanceNameDarkAqua" else "NSAppearanceNameAqua",
             )
+            MacTitleBarUtil.applyUnifiedCompactToolbar(window)
         } else if (hostOs.isWindows) {
             WindowsTitleBarUtil.apply(window, tokens, titleBarAlpha, isMaximized = isMaximized)
         }
@@ -425,6 +427,7 @@ fun main() {
                 if (hostOs.isMacOS) {
                     window.rootPane.putClientProperty("apple.awt.fullWindowContent", true)
                     window.rootPane.putClientProperty("apple.awt.transparentTitleBar", true)
+                    window.rootPane.putClientProperty("apple.awt.windowTitleVisible", false)
                 }
             },
         ) {
