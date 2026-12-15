@@ -36,7 +36,6 @@ internal fun ThemeScreen() {
     val tokens = LocalDesktopTokens.current
     val currentPreset by Config.themePreset.collectAsState()
     val appearanceMode by Config.appearanceMode.collectAsState()
-    val navPosition by Config.navBarPosition.collectAsState()
     val titleBarAlpha by Config.titleBarAlpha.collectAsState()
     val scrollState = rememberScrollState()
 
@@ -69,23 +68,12 @@ internal fun ThemeScreen() {
                         color = tokens.muted
                     )
                 }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    RuledSegmentedControl(
-                        options = Config.NavBarPosition.entries,
-                        selected = navPosition,
-                        labelFor = { uiString(it.titleKey) },
-                        onSelect = Config::setNavBarPosition
-                    )
-                    RuledSegmentedControl(
-                        options = Config.AppearanceMode.entries,
-                        selected = appearanceMode,
-                        labelFor = { uiString(it.titleKey) },
-                        onSelect = Config::setAppearanceMode
-                    )
-                }
+                RuledSegmentedControl(
+                    options = Config.AppearanceMode.entries,
+                    selected = appearanceMode,
+                    labelFor = { uiString(it.titleKey) },
+                    onSelect = Config::setAppearanceMode
+                )
             }
 
             HorizontalDivider(thickness = 1.dp, color = tokens.rule)
@@ -128,46 +116,16 @@ internal fun ThemeScreen() {
                 }
             }
 
-            HorizontalDivider(thickness = 1.dp, color = tokens.rule)
+            if (hostOs.isMacOS || hostOs.isWindows) {
+                HorizontalDivider(thickness = 1.dp, color = tokens.rule)
 
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text(
-                    text = uiString("theme.section.layout"),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = tokens.ink
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f).padding(end = 16.dp),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Text(
-                            text = uiString("settings.nav.position"),
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = tokens.ink
-                        )
-                        Text(
-                            text = uiString("settings.nav.position.desc"),
-                            fontSize = 12.sp,
-                            color = tokens.muted
-                        )
-                    }
-                    RuledSegmentedControl(
-                        options = Config.NavBarPosition.entries,
-                        selected = navPosition,
-                        labelFor = { uiString(it.titleKey) },
-                        onSelect = Config::setNavBarPosition
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Text(
+                        text = uiString("theme.section.layout"),
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = tokens.ink
                     )
-                }
-
-                if (hostOs.isMacOS || hostOs.isWindows) {
-                    HorizontalDivider(thickness = 1.dp, color = tokens.rule)
                     val sliderState = remember(titleBarAlpha) {
                         SliderState(
                             value = titleBarAlpha.coerceIn(0.4f, 1f),
