@@ -40,7 +40,7 @@
 ![Scrcpy 投屏](docs/images/scrcpy.png)
 
 ### 主题方案
-> 支持「精密标尺」「曜石灰蓝」「轨道导视」三套独立浅 / 深色主题与标题栏透明度调节
+> 内置「精密标尺」「曜石灰蓝」「轨道导视」「原钛极简」「极地冰雾」「松烟青瓷」六套独立浅 / 深色主题，并支持 JSON 自定义主题导入、导出与删除（配置规范见 [自定义主题配置说明](docs/custom-theme.md)）
 
 ![主题方案](docs/images/theme.png)
 
@@ -85,7 +85,7 @@
 - **投屏（Scrcpy）**：支持分辨率、码率、帧率、旋转锁定、息屏、保持唤醒、置顶/无边框/全屏、显示触摸、只读、音频控制与自定义参数，并本地记忆全部配置。
 
 ### 7. 主题、设置与自动更新
-- **三套桌面主题**：内置「精密标尺」「曜石灰蓝」「轨道导视」三套浅/深色独立主题及专属主题设置页，支持顶栏/左侧导航栏一键切换、窗口尺寸记忆与关闭行为配置。
+- **六套内置主题与 JSON 自定义主题**：内置「精密标尺」「曜石灰蓝」「轨道导视」「原钛极简」「极地冰雾」「松烟青瓷」六套浅/深色独立主题，并在独立 `:theme` 模块中提供 JSON 自定义主题导入、模板导出与删除管理（详见 [自定义主题配置说明](docs/custom-theme.md)）；支持顶栏/左侧导航栏一键切换、窗口尺寸记忆与关闭行为配置。
 - **统一工具环境管理**：ADB 与 Scrcpy 均支持「系统环境（实时扫描 `PATH`、`ANDROID_HOME` 及 Homebrew / Scoop / WinGet 等包管理器目录）/ 应用内下载（`.easyAdb/tools/`）/ 自定义路径」三态切换。
 - **应用自动更新**：支持基于 GitHub Releases（含网页兜底通道）检查更新、跟随主题的 Markdown 更新日志弹窗、本地已下载安装包校验复用（避免重复下载），以及 macOS 应用（`.dmg`/`.zip`）与 Windows 便携版的原子替换自更新重启。
 
@@ -114,10 +114,13 @@ EasyADB/
 ├── build.gradle.kts              # 主项目构建与打包配置
 ├── gradle.properties             # 依赖版本配置
 ├── ddmlib/                       # 定制 Android ddmlib 子模块（ADB 路径、AppOps、元数据等）
-├── docs/images/                  # README 运行截图
+├── theme/                        # 独立桌面主题子模块（六套内置主题、JSON 自定义主题编解码与主题页 UI）
+├── docs/
+│   ├── custom-theme.md           # 自定义主题 JSON 配置与字段说明
+│   └── images/                   # README 运行截图
 └── src/main/kotlin/me/newbieeming/
     ├── Main.kt                   # 应用入口、窗口、系统托盘与关闭弹窗
-    ├── Config.kt                 # 全局配置、主题预设与持久化设置
+    ├── Config.kt                 # 全局配置、主题仓库桥接与持久化设置
     ├── module/                   # ADB/Scrcpy 来源管理、安装、初始化与自动更新
     ├── component/                # 通用桌面 UI 组件、托盘支持、弹窗、无线 ADB
     ├── screen/
@@ -127,10 +130,9 @@ EasyADB/
     │   ├── file/                 # 文件管理器
     │   ├── customer/             # 快捷指令
     │   ├── debug/                # 调试工作区（快捷指令 / Logcat / Scrcpy）
-    │   ├── theme/                # 三套桌面主题与外观设置页
+    │   ├── theme/                # 主题页宿主适配（桥接 FileKit 与多语言）
     │   ├── settings/             # 工具链、窗口、文件与关于设置页
     │   └── tasks/                # 后台任务与 APK 安装弹窗
-    ├── theme/                    # 桌面主题 Token 与色板定义
     └── util/                     # Preferences、截图、日志及 macOS/Windows 原生适配
 ```
 
@@ -160,4 +162,5 @@ EasyADB/
 ./gradlew packageReleasePortable
 ```
 
-更新记录请参阅 [CHANGELOG.md](CHANGELOG.md)。
+- 自定义主题 JSON 配置规范请参阅 [docs/custom-theme.md](docs/custom-theme.md)。
+- 更新记录请参阅 [CHANGELOG.md](CHANGELOG.md)。

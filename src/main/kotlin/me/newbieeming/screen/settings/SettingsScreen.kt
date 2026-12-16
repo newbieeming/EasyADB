@@ -37,8 +37,8 @@ import me.newbieeming.model.Environment
 import me.newbieeming.module.ManagedTool
 import me.newbieeming.module.ManagedTools
 import me.newbieeming.module.ToolInstallProgress
-import me.newbieeming.screen.theme.RuledSegmentedControl
-import me.newbieeming.screen.theme.RuledSlider
+import me.newbieeming.theme.ui.RuledSegmentedControl
+import me.newbieeming.theme.ui.RuledSlider
 import me.newbieeming.theme.LocalDesktopTokens
 import me.newbieeming.util.PreferencesUtil
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_PLATFORM_TOOLS_LICENSE
@@ -134,6 +134,14 @@ internal fun SettingsScreen(
                                 border = BorderStroke(1.dp, tokens.statusDanger.copy(alpha = 0.5f))
                             ) { Text(uiString("settings.resetPreferences")) }
                         }
+                    }
+                    state.resetError?.let { error ->
+                        Text(
+                            error,
+                            Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                            color = tokens.statusDanger,
+                            style = MaterialTheme.typography.bodySmall
+                        )
                     }
                 }
             }

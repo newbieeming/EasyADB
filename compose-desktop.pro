@@ -17,3 +17,4 @@
 -keep class androidx.navigationevent.** { *; }
 -keep class me.newbieeming.module.GitHubRelease { *; }
 -keep class me.newbieeming.module.GitHubAsset { *; }
+-keep class me.newbieeming.theme.json.** { *; }

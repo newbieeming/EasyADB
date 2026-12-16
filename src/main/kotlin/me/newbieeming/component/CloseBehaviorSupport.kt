@@ -61,8 +61,8 @@ import me.newbieeming.screen.navigation.FileRoute
 import me.newbieeming.screen.navigation.HomeRoute
 import me.newbieeming.screen.navigation.NaviRoute
 import me.newbieeming.screen.navigation.SettingsRoute
+import me.newbieeming.theme.AppearanceMode
 import me.newbieeming.theme.LocalDesktopTokens
-import me.newbieeming.theme.desktopTokensFor
 import me.newbieeming.theme.toMaterial3ColorScheme
 import me.newbieeming.theme.toMaterial3Shapes
 import me.newbieeming.util.WindowsTaskbarUtil
@@ -571,15 +571,15 @@ private fun TrayPopupCard(
     snapshot: TrayMenuSnapshot,
     onDismiss: () -> Unit
 ) {
-    val preset by Config.themePreset.collectAsState()
+    val activeTheme by Config.activeTheme.collectAsState()
     val appearanceMode by Config.appearanceMode.collectAsState()
     val systemDark = isSystemInDarkTheme()
     val dark = when (appearanceMode) {
-        Config.AppearanceMode.System -> systemDark
-        Config.AppearanceMode.Light -> false
-        Config.AppearanceMode.Dark -> true
+        AppearanceMode.System -> systemDark
+        AppearanceMode.Light -> false
+        AppearanceMode.Dark -> true
     }
-    val tokens = desktopTokensFor(preset, dark)
+    val tokens = activeTheme.tokensFor(dark)
     val scheme = tokens.toMaterial3ColorScheme()
     val shapes = tokens.toMaterial3Shapes()
     var deviceMenuExpanded by remember { mutableStateOf(false) }

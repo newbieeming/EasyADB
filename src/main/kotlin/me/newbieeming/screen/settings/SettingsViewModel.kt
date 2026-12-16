@@ -31,6 +31,7 @@ import me.newbieeming.module.ManagedTools
 import me.newbieeming.module.ToolInstallProgress
 import me.newbieeming.module.UpdateCheckResult
 import me.newbieeming.screenshotSaveAbsolutePath
+import me.newbieeming.theme.ThemePreset
 import me.newbieeming.util.PreferencesUtil
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_LAST_UPDATE_CHECK_MS
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_LOADING_MIN_DURATION_MS
@@ -48,7 +49,7 @@ internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
             adbEnvironment = AdbConfiguration.environment,
             adbExecutable = DeviceManager.adbExecutablePath.value,
             installedTools = ManagedTool.entries.associateWith(ManagedTools::installedPath),
-            themePreset = Config.themePreset.value,
+            themePreset = Config.activeTheme.value.builtInPreset ?: ThemePreset.PrecisionRuled,
             appearanceMode = Config.appearanceMode.value,
             navBarPosition = Config.navBarPosition.value,
             scrcpyEnvironment = ManagedTools.scrcpyEnvironment(),
@@ -67,7 +68,11 @@ internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
     )
 
     init {
-        viewModelScope.launch { Config.themePreset.collect { preset -> _uiState.update { it.copy(themePreset = preset) } } }
+        viewModelScope.launch {
+            Config.activeTheme.collect { theme ->
+                _uiState.update { it.copy(themePreset = theme.builtInPreset ?: ThemePreset.PrecisionRuled) }
+            }
+        }
         viewModelScope.launch { Config.appearanceMode.collect { mode -> _uiState.update { it.copy(appearanceMode = mode) } } }
         viewModelScope.launch { Config.navBarPosition.collect { position -> _uiState.update { it.copy(navBarPosition = position) } } }
         viewModelScope.launch { Config.titleBarAlpha.collect { alpha -> _uiState.update { it.copy(titleBarAlpha = alpha) } } }
@@ -146,7 +151,16 @@ internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
                     _uiState.update { it.copy(availableUpdate = null) }
                 }
                 SettingsUiEvent.DataManagement.ClearData -> {
-                    PreferencesUtil.clear()
+                    val themesCleared = withContext(Dispatchers.IO) {
+                        Config.themeStore.clearAllCustomThemes()
+                    }
+                    if (!themesCleared) {
+                        _uiState.update { it.copy(resetError = getString("settings.clearData.failed")) }
+                        return@launch
+                    }
+                    withContext(Dispatchers.IO) {
+                        PreferencesUtil.clear()
+                    }
                     exitProcess(0)
                 }
             }

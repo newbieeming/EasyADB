@@ -70,8 +70,8 @@ import me.newbieeming.screen.navigation.NaviScreen
 import me.newbieeming.screen.navigation.SettingsRoute
 import me.newbieeming.screen.navigation.WindowChromeActions
 import me.newbieeming.screen.tasks.fileSize
+import me.newbieeming.theme.AppearanceMode
 import me.newbieeming.theme.LocalDesktopTokens
-import me.newbieeming.theme.desktopTokensFor
 import me.newbieeming.theme.toMaterial3ColorScheme
 import me.newbieeming.theme.toMaterial3Shapes
 import me.newbieeming.util.ErrorLogger
@@ -107,15 +107,15 @@ fun FrameWindowScope.App(
     onDismissCloseDialog: () -> Unit,
     onConfirmCloseDialog: (Config.CloseBehavior, Boolean) -> Unit
 ) {
-    val preset by Config.themePreset.collectAsState()
+    val activeTheme by Config.activeTheme.collectAsState()
     val appearanceMode by Config.appearanceMode.collectAsState()
     val isSystemDark = isSystemInDarkTheme()
     val isDark = when (appearanceMode) {
-        Config.AppearanceMode.System -> isSystemDark
-        Config.AppearanceMode.Light -> false
-        Config.AppearanceMode.Dark -> true
+        AppearanceMode.System -> isSystemDark
+        AppearanceMode.Light -> false
+        AppearanceMode.Dark -> true
     }
-    val tokens = desktopTokensFor(preset, isDark)
+    val tokens = activeTheme.tokensFor(isDark)
     val scheme = tokens.toMaterial3ColorScheme()
     val shapes = tokens.toMaterial3Shapes()
 
@@ -250,6 +250,7 @@ fun main() {
     }
     application {
         val windowState by Config.windowState.collectAsState()
+        val initialSystemDark = isSystemInDarkTheme()
         val viewModelStore = remember { ViewModelStore() }
         val viewModelStoreOwner = remember {
             object : ViewModelStoreOwner {
@@ -416,8 +417,12 @@ fun main() {
                     Config.minWindowSizeDp.width.value.roundToInt(),
                     Config.minWindowSizeDp.height.value.roundToInt()
                 )
-                val initDark = Config.appearanceMode.value != Config.AppearanceMode.Light
-                val initTokens = desktopTokensFor(Config.themePreset.value, initDark)
+                val initDark = when (Config.appearanceMode.value) {
+                    AppearanceMode.System -> initialSystemDark
+                    AppearanceMode.Light -> false
+                    AppearanceMode.Dark -> true
+                }
+                val initTokens = Config.activeTheme.value.tokensFor(initDark)
                 WindowsTitleBarUtil.applyWindowBackground(window, initTokens.canvas)
                 if (hostOs.isMacOS) {
                     window.rootPane.putClientProperty("apple.awt.fullWindowContent", true)

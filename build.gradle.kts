@@ -41,6 +41,8 @@ dependencies {
     implementation("io.github.vinceglb:filekit-dialogs:0.10.0")
     // adb封装
     implementation(project(":ddmlib"))
+    // 主题与自定义主题子模块
+    implementation(project(":theme"))
     implementation("com.android.tools.ddms:ddmlib:${properties["ddmlib.version"]}")
     implementation("com.android.tools:common:${properties["ddmlib.version"]}")
     // Windows 原生标题栏颜色（DwmSetWindowAttribute）
