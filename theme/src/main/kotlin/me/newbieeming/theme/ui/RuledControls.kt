@@ -1,10 +1,18 @@
 package me.newbieeming.theme.ui
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.hoverable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -13,12 +21,16 @@ import androidx.compose.material3.SliderState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -140,4 +152,83 @@ fun RuledSlider(
             }
         }
     )
+}
+
+@Composable
+fun RuledSwitch(
+    checked: Boolean,
+    onCheckedChange: ((Boolean) -> Unit)?,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
+) {
+    val tokens = LocalDesktopTokens.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val hovered by interactionSource.collectIsHoveredAsState()
+    val focused by interactionSource.collectIsFocusedAsState()
+
+    val thumbOffsetX by animateDpAsState(
+        targetValue = if (checked) 19.dp else 4.dp,
+        animationSpec = tween(durationMillis = 150),
+        label = "RuledSwitchThumbOffset"
+    )
+    val thumbSize by animateDpAsState(
+        targetValue = if (checked) 14.dp else 12.dp,
+        animationSpec = tween(durationMillis = 150),
+        label = "RuledSwitchThumbSize"
+    )
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) tokens.accent else tokens.controlFill,
+        animationSpec = tween(durationMillis = 150),
+        label = "RuledSwitchTrack"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            onCheckedChange != null && focused && enabled -> tokens.ink
+            checked -> tokens.accent
+            onCheckedChange != null && hovered && enabled -> tokens.muted.copy(alpha = 0.65f)
+            else -> tokens.rule
+        },
+        animationSpec = tween(durationMillis = 150),
+        label = "RuledSwitchBorder"
+    )
+    val thumbColor by animateColorAsState(
+        targetValue = if (checked) tokens.onAccent else tokens.muted,
+        animationSpec = tween(durationMillis = 150),
+        label = "RuledSwitchThumb"
+    )
+
+    val interactionModifier = if (onCheckedChange != null) {
+        Modifier
+            .hoverable(interactionSource = interactionSource, enabled = enabled)
+            .let { if (enabled) it.pointerHoverIcon(PointerIcon.Hand) else it }
+            .toggleable(
+                value = checked,
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                role = Role.Switch,
+                onValueChange = onCheckedChange
+            )
+    } else {
+        Modifier
+    }
+
+    Box(
+        modifier = modifier
+            .alpha(if (enabled) 1f else 0.45f)
+            .size(width = 36.dp, height = 20.dp)
+            .clip(CircleShape)
+            .background(trackColor, CircleShape)
+            .border(1.dp, borderColor, CircleShape)
+            .then(interactionModifier),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        Box(
+            modifier = Modifier
+                .offset(x = thumbOffsetX)
+                .size(thumbSize)
+                .clip(CircleShape)
+                .background(thumbColor, CircleShape)
+        )
+    }
 }

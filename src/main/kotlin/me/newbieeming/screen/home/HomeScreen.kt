@@ -5,9 +5,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.hoverable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -41,12 +45,14 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -57,6 +63,8 @@ import kotlinx.coroutines.launch
 import me.newbieeming.Config
 import me.newbieeming.LocalSnackbarHostState
 import me.newbieeming.component.DesktopTooltip
+import me.newbieeming.component.HOME_DEFAULT_SPLIT_RATIO
+import me.newbieeming.component.ResizableHorizontalSplitPane
 import me.newbieeming.component.uiString
 import me.newbieeming.ddmlib.ClipboardUtil
 import me.newbieeming.ddmlib.DeviceManager
@@ -65,6 +73,8 @@ import me.newbieeming.screen.empty.EmptyScreen
 import me.newbieeming.screen.tasks.fileSize
 import me.newbieeming.theme.DesktopTokens
 import me.newbieeming.theme.LocalDesktopTokens
+import me.newbieeming.theme.ui.RuledSwitch
+import me.newbieeming.util.PreferencesUtil
 import java.text.NumberFormat
 import kotlin.math.roundToInt
 
@@ -101,36 +111,54 @@ fun HomeScreen(
         }
     }
 
+    var splitFraction by remember {
+        mutableStateOf(
+            PreferencesUtil.get(
+                PreferencesUtil.PREFERENCES_HOME_SPLIT_RATIO,
+                HOME_DEFAULT_SPLIT_RATIO
+            ).takeIf { it.isFinite() && it in 0.05f..0.95f } ?: HOME_DEFAULT_SPLIT_RATIO
+        )
+    }
+
     BoxWithConstraints(Modifier.fillMaxSize().background(tokens.canvas)) {
-        val wide = maxWidth >= 780.dp
+        val wide = maxWidth >= 740.dp
         if (wide) {
-            Row(Modifier.fillMaxSize()) {
-                LeftWorkbenchPane(
-                    state = state,
-                    tokens = tokens,
-                    onOpenFiles = onOpenFiles,
-                    onCopy = copyToClipboard,
-                    onEvent = viewModel::onEvent,
-                    modifier = Modifier
-                        .weight(0.61f)
-                        .fillMaxHeight()
-                        .background(tokens.canvas)
-                        .verticalScroll(rememberScrollState())
-                        .padding(start = 24.dp, end = 24.dp, top = 18.dp, bottom = 28.dp)
-                )
-                VerticalDivider(thickness = 1.dp, color = tokens.rule)
-                RightControlsPane(
-                    state = state,
-                    tokens = tokens,
-                    onEvent = viewModel::onEvent,
-                    modifier = Modifier
-                        .weight(0.39f)
-                        .fillMaxHeight()
-                        .background(tokens.panel)
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp, vertical = 18.dp)
-                )
-            }
+            ResizableHorizontalSplitPane(
+                fraction = splitFraction,
+                defaultFraction = HOME_DEFAULT_SPLIT_RATIO,
+                onFractionChange = { splitFraction = it },
+                onFractionChangeFinished = {
+                    PreferencesUtil.set(PreferencesUtil.PREFERENCES_HOME_SPLIT_RATIO, it)
+                },
+                minLeftWidth = 420.dp,
+                minRightWidth = 250.dp,
+                modifier = Modifier.fillMaxSize(),
+                leftContent = {
+                    LeftWorkbenchPane(
+                        state = state,
+                        tokens = tokens,
+                        onOpenFiles = onOpenFiles,
+                        onCopy = copyToClipboard,
+                        onEvent = viewModel::onEvent,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(tokens.canvas)
+                            .verticalScroll(rememberScrollState())
+                            .padding(start = 24.dp, end = 24.dp, top = 18.dp, bottom = 28.dp)
+                    )
+                },
+                rightContent = {
+                    RightControlsPane(
+                        state = state,
+                        tokens = tokens,
+                        onEvent = viewModel::onEvent,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(tokens.panel)
+                            .verticalScroll(rememberScrollState())
+                    )
+                }
+            )
         } else {
             Column(Modifier.fillMaxSize().background(tokens.canvas).verticalScroll(rememberScrollState())) {
                 LeftWorkbenchPane(
@@ -152,7 +180,6 @@ fun HomeScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(tokens.panel)
-                        .padding(horizontal = 20.dp, vertical = 18.dp)
                 )
             }
         }
@@ -646,106 +673,109 @@ private fun QuickActionsSection(
             fontWeight = FontWeight.Medium,
             color = tokens.ink
         )
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            actions.chunked(4).forEach { rowItems ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    rowItems.forEach { item ->
-                        val isReboot = item.action == HomeAction.REBOOT
-                        val isWifiPort = item.action == HomeAction.WIFI_ADB
-                        val activeTcpPort = if (isWifiPort) state.tcpIpPort else null
-                        val isWifiPortEnabled = activeTcpPort != null
-                        val label = when {
-                            isWifiPort && activeTcpPort != null -> uiString("home.wirelessPort.buttonActive", activeTcpPort)
-                            isWifiPort -> uiString("home.wirelessPort.button")
-                            else -> uiString(item.titleKey)
-                        }
-                        val tooltip = if (isWifiPort) {
-                            when (val status = state.tcpIpStatus) {
-                                is TcpIpPortStatus.Enabled -> uiString("home.wirelessPort.tooltipActive", status.port)
-                                TcpIpPortStatus.Disabled -> uiString("home.wirelessPort.tooltip")
-                                TcpIpPortStatus.Unknown -> uiString("home.wirelessPort.tooltipUnknown")
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val columns = if (maxWidth >= 460.dp) 4 else 2
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                actions.chunked(columns).forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        rowItems.forEach { item ->
+                            val isReboot = item.action == HomeAction.REBOOT
+                            val isWifiPort = item.action == HomeAction.WIFI_ADB
+                            val activeTcpPort = if (isWifiPort) state.tcpIpPort else null
+                            val isWifiPortEnabled = activeTcpPort != null
+                            val label = when {
+                                isWifiPort && activeTcpPort != null -> uiString("home.wirelessPort.buttonActive", activeTcpPort)
+                                isWifiPort -> uiString("home.wirelessPort.button")
+                                else -> uiString(item.titleKey)
                             }
-                        } else {
-                            null
-                        }
-                        val buttonSurfaceColor = when {
-                            isReboot -> tokens.statusDangerSoft
-                            isWifiPortEnabled -> tokens.statusOnlineSoft
-                            else -> tokens.card
-                        }
-                        val buttonBorderColor = when {
-                            isReboot -> tokens.statusDanger.copy(alpha = 0.55f)
-                            isWifiPortEnabled -> tokens.statusOnline.copy(alpha = 0.55f)
-                            else -> tokens.rule
-                        }
-                        val buttonIconTint = when {
-                            isReboot -> tokens.statusDanger
-                            isWifiPortEnabled -> tokens.statusOnline
-                            else -> tokens.muted
-                        }
-                        val buttonTextColor = when {
-                            isReboot -> tokens.statusDanger
-                            isWifiPortEnabled -> tokens.statusOnline
-                            else -> tokens.ink
-                        }
+                            val tooltip = if (isWifiPort) {
+                                when (val status = state.tcpIpStatus) {
+                                    is TcpIpPortStatus.Enabled -> uiString("home.wirelessPort.tooltipActive", status.port)
+                                    TcpIpPortStatus.Disabled -> uiString("home.wirelessPort.tooltip")
+                                    TcpIpPortStatus.Unknown -> uiString("home.wirelessPort.tooltipUnknown")
+                                }
+                            } else {
+                                null
+                            }
+                            val buttonSurfaceColor = when {
+                                isReboot -> tokens.statusDangerSoft
+                                isWifiPortEnabled -> tokens.statusOnlineSoft
+                                else -> tokens.card
+                            }
+                            val buttonBorderColor = when {
+                                isReboot -> tokens.statusDanger.copy(alpha = 0.55f)
+                                isWifiPortEnabled -> tokens.statusOnline.copy(alpha = 0.55f)
+                                else -> tokens.rule
+                            }
+                            val buttonIconTint = when {
+                                isReboot -> tokens.statusDanger
+                                isWifiPortEnabled -> tokens.statusOnline
+                                else -> tokens.muted
+                            }
+                            val buttonTextColor = when {
+                                isReboot -> tokens.statusDanger
+                                isWifiPortEnabled -> tokens.statusOnline
+                                else -> tokens.ink
+                            }
 
-                        val buttonContent: @Composable (Modifier) -> Unit = { buttonModifier ->
-                            Surface(
-                                onClick = { execute(item) },
-                                modifier = buttonModifier
-                                    .height(34.dp)
-                                    .pointerHoverIcon(PointerIcon.Hand),
-                                shape = RoundedCornerShape(tokens.controlRadius),
-                                color = buttonSurfaceColor,
-                                border = BorderStroke(width = 1.dp, color = buttonBorderColor)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically
+                            val buttonContent: @Composable (Modifier) -> Unit = { buttonModifier ->
+                                Surface(
+                                    onClick = { execute(item) },
+                                    modifier = buttonModifier
+                                        .height(34.dp)
+                                        .pointerHoverIcon(PointerIcon.Hand),
+                                    shape = RoundedCornerShape(tokens.controlRadius),
+                                    color = buttonSurfaceColor,
+                                    border = BorderStroke(width = 1.dp, color = buttonBorderColor)
                                 ) {
-                                    if (isWifiPort && state.tcpIpBusy) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(13.dp),
-                                            strokeWidth = 1.6.dp,
-                                            color = if (isWifiPortEnabled) tokens.statusOnline else tokens.accent
-                                        )
-                                    } else {
-                                        Icon(
-                                            imageVector = item.icon,
-                                            contentDescription = null,
-                                            tint = buttonIconTint,
-                                            modifier = Modifier.size(15.dp)
+                                    Row(
+                                        modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (isWifiPort && state.tcpIpBusy) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(13.dp),
+                                                strokeWidth = 1.6.dp,
+                                                color = if (isWifiPortEnabled) tokens.statusOnline else tokens.accent
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = item.icon,
+                                                contentDescription = null,
+                                                tint = buttonIconTint,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(
+                                            text = label,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = buttonTextColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(
-                                        text = label,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = buttonTextColor,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
                                 }
                             }
-                        }
 
-                        if (tooltip != null) {
-                            Box(modifier = Modifier.weight(1f)) {
-                                DesktopTooltip(text = tooltip) {
-                                    buttonContent(Modifier.fillMaxWidth())
+                            if (tooltip != null) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    DesktopTooltip(text = tooltip) {
+                                        buttonContent(Modifier.fillMaxWidth())
+                                    }
                                 }
+                            } else {
+                                buttonContent(Modifier.weight(1f))
                             }
-                        } else {
-                            buttonContent(Modifier.weight(1f))
                         }
-                    }
-                    repeat(4 - rowItems.size) {
-                        Spacer(Modifier.weight(1f))
+                        repeat(columns - rowItems.size) {
+                            Spacer(Modifier.weight(1f))
+                        }
                     }
                 }
             }
@@ -1165,171 +1195,190 @@ private fun RightControlsPane(
         }
     }
 
-    Column(
-        modifier = modifier
-            .focusRequester(focusRequester)
-            .onFocusChanged { hasFocus = it.hasFocus }
-            .focusable()
-            .onKeyEvent { event ->
-                if (event.type == KeyEventType.KeyDown) {
-                    val keyCode = when (event.key) {
-                        Key.DirectionUp -> 19
-                        Key.DirectionDown -> 20
-                        Key.DirectionLeft -> 21
-                        Key.DirectionRight -> 22
-                        Key.Enter, Key.NumPadEnter -> 23
-                        else -> null
-                    }
-                    if (keyCode != null) {
-                        press(keyCode)
-                        true
+    BoxWithConstraints(modifier = modifier) {
+        val narrowPane = maxWidth < 300.dp
+        val horizontalPadding = if (narrowPane) 16.dp else 20.dp
+        val dPadSize = if (narrowPane) 138.dp else 150.dp
+        val keyButtonPadding = if (narrowPane) 6.dp else 10.dp
+        val keyButtonGap = if (narrowPane) 4.dp else 6.dp
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = horizontalPadding, vertical = 18.dp)
+                .focusRequester(focusRequester)
+                .onFocusChanged { hasFocus = it.hasFocus }
+                .focusable()
+                .onKeyEvent { event ->
+                    if (event.type == KeyEventType.KeyDown) {
+                        val keyCode = when (event.key) {
+                            Key.DirectionUp -> 19
+                            Key.DirectionDown -> 20
+                            Key.DirectionLeft -> 21
+                            Key.DirectionRight -> 22
+                            Key.Enter, Key.NumPadEnter -> 23
+                            else -> null
+                        }
+                        if (keyCode != null) {
+                            press(keyCode)
+                            true
+                        } else {
+                            false
+                        }
                     } else {
                         false
                     }
-                } else {
-                    false
-                }
-            },
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = uiString("home.deviceControls"),
-                fontSize = 13.sp,
-                fontWeight = FontWeight.Medium,
-                color = tokens.ink
-            )
-            Text(
-                text = uiString("home.keyboardHint"),
-                fontSize = 11.sp,
-                color = if (hasFocus) tokens.accent else tokens.muted
-            )
-        }
-
-        Box(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            DirectionPad(
-                tokens = tokens,
-                focused = hasFocus,
-                onPress = { key ->
-                    focusRequester.requestFocus()
-                    press(key)
                 },
-                onFocus = { focusRequester.requestFocus() }
-            )
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            state.keyEventList.take(4).chunked(2).forEach { rowKeys ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    rowKeys.forEach { (label, icon, key) ->
-                        Surface(
-                            onClick = { press(key) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(34.dp)
-                                .pointerHoverIcon(PointerIcon.Hand),
-                            shape = RoundedCornerShape(tokens.controlRadius),
-                            color = tokens.card,
-                            border = BorderStroke(1.dp, tokens.rule)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = icon,
-                                    contentDescription = null,
-                                    tint = tokens.muted,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = label,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = tokens.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                    repeat(2 - rowKeys.size) {
-                        Spacer(Modifier.weight(1f))
-                    }
-                }
-            }
-        }
-
-        HorizontalDivider(thickness = 1.dp, color = tokens.rule)
-
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            StepperRow(
-                label = uiString("home.volume"),
-                decreaseLabel = uiString("key.volumeDown"),
-                increaseLabel = uiString("key.volumeUp"),
-                tokens = tokens,
-                onDecrease = { press(25) },
-                onIncrease = { press(24) }
-            )
-            StepperRow(
-                label = uiString("home.brightness"),
-                decreaseLabel = uiString("key.brightnessDown"),
-                increaseLabel = uiString("key.brightnessUp"),
-                tokens = tokens,
-                onDecrease = { press(220) },
-                onIncrease = { press(221) }
-            )
-        }
-
-        HorizontalDivider(thickness = 1.dp, color = tokens.rule)
-
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = uiString("home.statusBar"),
-                    fontSize = 12.sp,
-                    color = tokens.ink
+                    text = uiString("home.deviceControls"),
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = tokens.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
-                StatusBarSegmentedControl(
-                    tokens = tokens,
-                    onExpand = { executeAction(HomeAction.SHOW_STATUSBAR) },
-                    onCollapse = { executeAction(HomeAction.HIDE_STATUSBAR) }
+                Text(
+                    text = uiString("home.keyboardHint"),
+                    fontSize = 11.sp,
+                    color = if (hasFocus) tokens.accent else tokens.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
-            ToggleControlRow(
-                label = uiString("home.pointerLocation"),
-                checked = state.pointerLocation,
-                tokens = tokens,
-                onCheckedChange = { checked ->
-                    executeAction(if (checked) HomeAction.POINTER_LOCATION_ON else HomeAction.POINTER_LOCATION_OFF)
-                }
-            )
+            Box(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                DirectionPad(
+                    tokens = tokens,
+                    focused = hasFocus,
+                    size = dPadSize,
+                    onPress = { key ->
+                        focusRequester.requestFocus()
+                        press(key)
+                    },
+                    onFocus = { focusRequester.requestFocus() }
+                )
+            }
 
-            ToggleControlRow(
-                label = uiString("home.showTouches"),
-                checked = state.showTouches,
-                tokens = tokens,
-                onCheckedChange = { checked ->
-                    executeAction(if (checked) HomeAction.SHOW_TOUCHES_ON else HomeAction.SHOW_TOUCHES_OFF)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                state.keyEventList.take(4).chunked(2).forEach { rowKeys ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        rowKeys.forEach { (label, icon, key) ->
+                            Surface(
+                                onClick = { press(key) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(34.dp)
+                                    .pointerHoverIcon(PointerIcon.Hand),
+                                shape = RoundedCornerShape(tokens.controlRadius),
+                                color = tokens.card,
+                                border = BorderStroke(1.dp, tokens.rule)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxSize().padding(horizontal = keyButtonPadding),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = icon,
+                                        contentDescription = null,
+                                        tint = tokens.muted,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(Modifier.width(keyButtonGap))
+                                    Text(
+                                        text = label,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = tokens.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                        repeat(2 - rowKeys.size) {
+                            Spacer(Modifier.weight(1f))
+                        }
+                    }
                 }
-            )
+            }
+
+            HorizontalDivider(thickness = 1.dp, color = tokens.rule)
+
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                StepperRow(
+                    label = uiString("home.volume"),
+                    decreaseLabel = uiString("key.volumeDown"),
+                    increaseLabel = uiString("key.volumeUp"),
+                    tokens = tokens,
+                    onDecrease = { press(25) },
+                    onIncrease = { press(24) }
+                )
+                StepperRow(
+                    label = uiString("home.brightness"),
+                    decreaseLabel = uiString("key.brightnessDown"),
+                    increaseLabel = uiString("key.brightnessUp"),
+                    tokens = tokens,
+                    onDecrease = { press(220) },
+                    onIncrease = { press(221) }
+                )
+            }
+
+            HorizontalDivider(thickness = 1.dp, color = tokens.rule)
+
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = uiString("home.statusBar"),
+                        fontSize = 12.sp,
+                        color = tokens.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    StatusBarSegmentedControl(
+                        tokens = tokens,
+                        onExpand = { executeAction(HomeAction.SHOW_STATUSBAR) },
+                        onCollapse = { executeAction(HomeAction.HIDE_STATUSBAR) }
+                    )
+                }
+
+                ToggleControlRow(
+                    label = uiString("home.pointerLocation"),
+                    checked = state.pointerLocation,
+                    tokens = tokens,
+                    onCheckedChange = { checked ->
+                        executeAction(if (checked) HomeAction.POINTER_LOCATION_ON else HomeAction.POINTER_LOCATION_OFF)
+                    }
+                )
+
+                ToggleControlRow(
+                    label = uiString("home.showTouches"),
+                    checked = state.showTouches,
+                    tokens = tokens,
+                    onCheckedChange = { checked ->
+                        executeAction(if (checked) HomeAction.SHOW_TOUCHES_ON else HomeAction.SHOW_TOUCHES_OFF)
+                    }
+                )
+            }
         }
     }
 }
@@ -1338,23 +1387,31 @@ private fun RightControlsPane(
 private fun DirectionPad(
     tokens: DesktopTokens,
     focused: Boolean,
+    size: Dp = 150.dp,
     onPress: (Int) -> Unit,
     onFocus: () -> Unit
 ) {
+    val compact = size < 144.dp
+    val innerPadding = if (compact) 5.dp else 6.dp
+    val okSize = if (compact) 44.dp else 48.dp
+    val arrowSize = if (compact) 38.dp else 40.dp
+    val arrowIconSize = if (compact) 20.dp else 22.dp
     val padInteraction = remember { MutableInteractionSource() }
     Surface(
         shape = CircleShape,
         color = tokens.card,
         border = BorderStroke(1.dp, if (focused) tokens.accent.copy(alpha = 0.7f) else tokens.rule),
         modifier = Modifier
-            .size(156.dp)
+            .size(size)
             .clickable(interactionSource = padInteraction, indication = null, onClick = onFocus)
     ) {
-        Box(Modifier.fillMaxSize().padding(6.dp)) {
+        Box(Modifier.fillMaxSize().padding(innerPadding)) {
             DirectionArrowButton(
                 icon = Icons.Rounded.KeyboardArrowUp,
                 label = uiString("home.direction.up"),
                 tokens = tokens,
+                buttonSize = arrowSize,
+                iconSize = arrowIconSize,
                 modifier = Modifier.align(Alignment.TopCenter),
                 onClick = { onPress(19) }
             )
@@ -1362,6 +1419,8 @@ private fun DirectionPad(
                 icon = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
                 label = uiString("home.direction.left"),
                 tokens = tokens,
+                buttonSize = arrowSize,
+                iconSize = arrowIconSize,
                 modifier = Modifier.align(Alignment.CenterStart),
                 onClick = { onPress(21) }
             )
@@ -1369,7 +1428,7 @@ private fun DirectionPad(
                 onClick = { onPress(23) },
                 modifier = Modifier
                     .align(Alignment.Center)
-                    .size(50.dp)
+                    .size(okSize)
                     .pointerHoverIcon(PointerIcon.Hand),
                 shape = CircleShape,
                 color = tokens.accent
@@ -1387,6 +1446,8 @@ private fun DirectionPad(
                 icon = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                 label = uiString("home.direction.right"),
                 tokens = tokens,
+                buttonSize = arrowSize,
+                iconSize = arrowIconSize,
                 modifier = Modifier.align(Alignment.CenterEnd),
                 onClick = { onPress(22) }
             )
@@ -1394,6 +1455,8 @@ private fun DirectionPad(
                 icon = Icons.Rounded.KeyboardArrowDown,
                 label = uiString("home.direction.down"),
                 tokens = tokens,
+                buttonSize = arrowSize,
+                iconSize = arrowIconSize,
                 modifier = Modifier.align(Alignment.BottomCenter),
                 onClick = { onPress(20) }
             )
@@ -1406,12 +1469,14 @@ private fun DirectionArrowButton(
     icon: ImageVector,
     label: String,
     tokens: DesktopTokens,
+    buttonSize: Dp = 40.dp,
+    iconSize: Dp = 22.dp,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Box(
         modifier = modifier
-            .size(42.dp)
+            .size(buttonSize)
             .clip(CircleShape)
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(onClick = onClick),
@@ -1421,7 +1486,7 @@ private fun DirectionArrowButton(
             imageVector = icon,
             contentDescription = label,
             tint = tokens.ink,
-            modifier = Modifier.size(22.dp)
+            modifier = Modifier.size(iconSize)
         )
     }
 }
@@ -1437,13 +1502,16 @@ private fun StepperRow(
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = label,
             fontSize = 12.sp,
-            color = tokens.ink
+            color = tokens.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
         )
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             StepperButton(
@@ -1548,28 +1616,41 @@ private fun ToggleControlRow(
     tokens: DesktopTokens,
     onCheckedChange: (Boolean) -> Unit
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val hovered by interactionSource.collectIsHoveredAsState()
+    val focused by interactionSource.collectIsFocusedAsState()
+    val rowShape = RoundedCornerShape(tokens.controlRadius)
+
     Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(rowShape)
+            .background(if (hovered || focused) tokens.controlFill.copy(alpha = 0.35f) else Color.Transparent)
+            .let { if (focused) it.border(1.dp, tokens.accent.copy(alpha = 0.6f), rowShape) else it }
+            .hoverable(interactionSource = interactionSource)
+            .toggleable(
+                value = checked,
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Switch,
+                onValueChange = onCheckedChange
+            )
+            .pointerHoverIcon(PointerIcon.Hand)
+            .padding(horizontal = 4.dp, vertical = 3.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = label,
             fontSize = 12.sp,
-            color = tokens.ink
+            color = tokens.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
         )
-        Switch(
+        RuledSwitch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
-            modifier = Modifier.pointerHoverIcon(PointerIcon.Hand),
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = tokens.onAccent,
-                checkedTrackColor = tokens.accent,
-                checkedBorderColor = tokens.accent,
-                uncheckedThumbColor = tokens.muted,
-                uncheckedTrackColor = tokens.controlFill,
-                uncheckedBorderColor = tokens.rule
-            )
+            onCheckedChange = null
         )
     }
 }
