@@ -2,6 +2,26 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.0.5] - 2026-12-16
+
+### Added
+- **应用更新弹窗重构与自更新缓存复用**：
+  - 重构 `AppUpdateDialog` 为跟随主题的更新日志弹窗，支持结构化 Markdown 分节渲染（新增功能 / 优化与变更 / 问题修复等）、预发布标识与发布时间展示。
+  - `AppUpdater` 新增本地已下载安装包校验与缓存复用（避免重复下载，支持重新下载与打开所在目录），并支持 macOS 应用（`.dmg` / `.zip`）与 Windows 便携版的原子替换自更新重启；更新退出前自动停止所有 Scrcpy 会话。
+- **窗口活跃态联动休眠与 G1 内存归还**：
+  - 新增 `LocalWindowActive` 联动窗口前台活跃态：窗口最小化或隐藏到系统托盘时，自动暂停进程轮询（`top`）、APK 元数据扫描及非录日志状态下的 `adb logcat` / `ps` 子进程（录日志时后台仅落盘并延迟缓存，恢复窗口后自动补齐），同时降低 ADB 服务探测频率并在切回前台时即时唤醒。
+  - 桌面端 JVM 默认启用 G1 周期并发回收（`-XX:+UseG1GC`、`-XX:MinHeapFreeRatio=15`、`-XX:MaxHeapFreeRatio=35`、`-XX:G1PeriodicGCInterval=60000`），后台静置时自动缩容归还空闲堆内存。
+
+### Changed
+- **Logcat、APK 与设备概览性能优化**：
+  - Logcat 改为 150ms 限频环形缓冲与惰性补全，暂停或切离时立即清理子进程并维持 2500 行定长；APK 元数据采用分批提交与预分配缓冲；标准截图采用 `DataBufferInt` 直写快路径。
+  - 新增 `DeviceOverviewCache` 复用单次并发设备概览拉取，供主页与系统托盘共享，减少重复 ADB Shell 查询。
+- **界面布局与图标微调**：
+  - 快捷指令页将快捷按钮组置顶双栏排布并增加主题色悬停高光，下方依次分层展示文本输入与自定义 Shell 命令；精简主题页标题栏排版。
+  - 更新 macOS 应用图标（`logo_macos.png`），并仅在开发环境（`DevOrUnknown`）动态设置 Dock 图标，避免正式打包版重复覆盖；更新 `README.md` 与深色主题运行预览截图。
+
+---
+
 ## [2.0.4] - 2026-12-15
 
 ### Added
