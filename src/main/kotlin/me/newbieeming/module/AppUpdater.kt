@@ -2,21 +2,31 @@ package me.newbieeming.module
 
 import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
+import com.sun.jna.Memory
+import com.sun.jna.NativeLibrary
+import com.sun.jna.Pointer
+import com.sun.jna.WString
+import com.sun.jna.ptr.IntByReference
+import com.sun.jna.ptr.PointerByReference
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
+import me.newbieeming.Config
 import me.newbieeming.appStorageAbsolutePath
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import org.apache.commons.compress.archivers.zip.ZipFile
+import org.apache.commons.compress.compressors.gzip.GzipCompressorInputStream
 import org.jetbrains.skiko.OS
 import org.jetbrains.skiko.hostOs
 import java.awt.Desktop
+import java.io.BufferedInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.net.URI
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.LinkOption.NOFOLLOW_LINKS
 import java.nio.file.Path
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.StandardOpenOption.CREATE
 import java.nio.file.StandardOpenOption.TRUNCATE_EXISTING
@@ -25,6 +35,7 @@ import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.Comparator
 import java.util.HexFormat
 import javax.net.ssl.HttpsURLConnection
 
@@ -103,6 +114,7 @@ internal data class SemVer(
 internal enum class InstallKind {
     WindowsPortable,
     WindowsMsi,
+    WindowsInno,
     MacOsDmg,
     MacOsPortable,
     LinuxDeb,
@@ -160,22 +172,143 @@ internal object AppUpdater {
     private const val READ_TIMEOUT_MS = 30_000
     private const val MAX_REDIRECTS = 5
 
+    private const val STAGING_RETENTION_MS = 24L * 3600L * 1000L
+    private const val PART_RETENTION_MS = 3600L * 1000L
+    private const val OLD_PACKAGE_RETENTION_MS = 7L * 24L * 3600L * 1000L
+    private val ARCH_TOKEN_REGEX = Regex(
+        "(?i)(?:^|[-_.])(x64|amd64|x86_64|arm64|aarch64)(?:[-_.]|$)"
+    )
+    private val DEB_PACKAGE_REGEX = Regex(
+        "(?i)^easyadb_(.+)_(?:amd64|x64|x86_64|arm64|aarch64|all)\\.deb$"
+    )
+    private val DEB_NUMERIC_REVISION_REGEX = Regex("-[0-9]+$")
+    private val STRICT_PORTABLE_ZIP_SUFFIX_REGEX = Regex(
+        "(?i)-(?:(?:windows|macos|linux)-(?:x64|amd64|x86_64|arm64|aarch64)-)?portable\\.zip$"
+    )
+    private val STRICT_PORTABLE_TAR_GZ_SUFFIX_REGEX = Regex(
+        "(?i)-(?:(?:windows|macos|linux)-(?:x64|amd64|x86_64|arm64|aarch64)-)?portable\\.tar\\.gz$"
+    )
+    private val STRICT_SETUP_EXE_SUFFIX_REGEX = Regex(
+        "(?i)-(?:windows-(?:x64|amd64|x86_64|arm64|aarch64)-)?setup\\.exe$"
+    )
+    private val STRICT_MSI_SUFFIX_REGEX = Regex(
+        "(?i)(?:-(?:windows-)?(?:x64|amd64|x86_64|arm64|aarch64))?\\.msi$"
+    )
+    private val STRICT_DMG_SUFFIX_REGEX = Regex(
+        "(?i)(?:-(?:macos-)?(?:x64|amd64|x86_64|arm64|aarch64))?\\.dmg$"
+    )
+    private val STRICT_DASH_DEB_SUFFIX_REGEX = Regex(
+        "(?i)(?:-(?:linux-)?(?:x64|amd64|x86_64|arm64|aarch64))?\\.deb$"
+    )
+    private val UTF8_BOM = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte())
+
     private val gson = Gson()
     private val updatesDir: Path
         get() = Path.of(appStorageAbsolutePath, "updates").toAbsolutePath().normalize()
 
     fun releasesPageUrl(): String = RELEASES_PAGE
 
-    fun cleanupStaleFiles() {
+    internal fun extractPackageVersion(fileName: String): SemVer? {
+        val trimmed = fileName.trim()
+        val lower = trimmed.lowercase()
+
+        // JDK 21 jpackage DEB packages use underscore naming: easyadb_2.0.4-1_amd64.deb
+        DEB_PACKAGE_REGEX.matchEntire(trimmed)?.let { match ->
+            val rawVer = match.groupValues[1].replace(DEB_NUMERIC_REVISION_REGEX, "")
+            return SemVer.parse(rawVer)
+        }
+
+        if (!lower.startsWith("easyadb-")) return null
+        val body = trimmed.substring("easyadb-".length)
+        val versionCandidate = when {
+            lower.endsWith(".tar.gz") -> {
+                if (!STRICT_PORTABLE_TAR_GZ_SUFFIX_REGEX.containsMatchIn(body)) return null
+                body.replace(STRICT_PORTABLE_TAR_GZ_SUFFIX_REGEX, "")
+            }
+            lower.endsWith(".zip") -> {
+                if (!STRICT_PORTABLE_ZIP_SUFFIX_REGEX.containsMatchIn(body)) return null
+                body.replace(STRICT_PORTABLE_ZIP_SUFFIX_REGEX, "")
+            }
+            lower.endsWith(".exe") -> {
+                if (!STRICT_SETUP_EXE_SUFFIX_REGEX.containsMatchIn(body)) return null
+                body.replace(STRICT_SETUP_EXE_SUFFIX_REGEX, "")
+            }
+            lower.endsWith(".msi") -> {
+                body.replace(STRICT_MSI_SUFFIX_REGEX, "")
+            }
+            lower.endsWith(".dmg") -> {
+                body.replace(STRICT_DMG_SUFFIX_REGEX, "")
+            }
+            lower.endsWith(".deb") -> {
+                body.replace(STRICT_DASH_DEB_SUFFIX_REGEX, "")
+            }
+            else -> return null
+        }
+        if (versionCandidate.isBlank()) return null
+        return SemVer.parse(versionCandidate)
+    }
+
+    fun cleanupStaleFiles(
+        currentVersion: String = Config.buildVersion,
+        baseDir: Path = updatesDir,
+        nowMs: Long = System.currentTimeMillis()
+    ) {
         runCatching {
-            if (!Files.isDirectory(updatesDir)) return
-            val cutoff = System.currentTimeMillis() - 7L * 24L * 3600L * 1000L
-            Files.list(updatesDir).use { stream ->
-                stream.forEach { path ->
-                    val name = path.fileName.toString()
-                    val lastMod = runCatching { Files.getLastModifiedTime(path).toMillis() }.getOrDefault(0L)
-                    if (name.endsWith(".part") || (Files.isRegularFile(path) && lastMod in 1 until cutoff)) {
-                        Files.deleteIfExists(path)
+            if (!Files.isDirectory(baseDir)) return
+            val stagingCutoffMs = nowMs - STAGING_RETENTION_MS
+            val partCutoffMs = nowMs - PART_RETENTION_MS
+            val oldPackageCutoffMs = nowMs - OLD_PACKAGE_RETENTION_MS
+            val entries = Files.list(baseDir).use { it.toList() }
+
+            val remainingRegularFiles = mutableListOf<Path>()
+            for (path in entries) {
+                val name = path.fileName?.toString().orEmpty()
+                when {
+                    name.endsWith(".part", ignoreCase = true) && Files.isRegularFile(path, NOFOLLOW_LINKS) -> {
+                        val lastMod = runCatching { Files.getLastModifiedTime(path, NOFOLLOW_LINKS).toMillis() }.getOrDefault(0L)
+                        if (lastMod in 1 until partCutoffMs) {
+                            runCatching { Files.deleteIfExists(path) }
+                        }
+                    }
+                    Files.isDirectory(path, NOFOLLOW_LINKS) && name.startsWith("staging-", ignoreCase = true) -> {
+                        val lastMod = runCatching { Files.getLastModifiedTime(path, NOFOLLOW_LINKS).toMillis() }.getOrDefault(0L)
+                        if (lastMod in 1 until stagingCutoffMs) {
+                            deleteRecursivelySafely(path)
+                        }
+                    }
+                    Files.isRegularFile(path, NOFOLLOW_LINKS) -> {
+                        remainingRegularFiles.add(path)
+                    }
+                }
+            }
+
+            val currentSemVer = SemVer.parse(currentVersion) ?: return
+            val oldPackages = remainingRegularFiles.mapNotNull { path ->
+                val pkgVer = extractPackageVersion(path.fileName?.toString().orEmpty()) ?: return@mapNotNull null
+                if (pkgVer < currentSemVer) {
+                    val lastMod = runCatching { Files.getLastModifiedTime(path, NOFOLLOW_LINKS).toMillis() }.getOrDefault(0L)
+                    path to lastMod
+                } else {
+                    null
+                }
+            }
+            if (oldPackages.any { (_, lastMod) -> lastMod in 1 until oldPackageCutoffMs }) {
+                oldPackages.forEach { (path, _) ->
+                    runCatching { Files.deleteIfExists(path) }
+                }
+            }
+        }
+    }
+
+    private fun deleteRecursivelySafely(root: Path) {
+        runCatching {
+            val normalizedRoot = root.toAbsolutePath().normalize()
+            if (!Files.exists(normalizedRoot, NOFOLLOW_LINKS)) return
+            Files.walk(normalizedRoot).use { stream ->
+                stream.sorted(Comparator.reverseOrder()).forEach { path ->
+                    val normalized = path.toAbsolutePath().normalize()
+                    if (normalized.startsWith(normalizedRoot)) {
+                        runCatching { Files.deleteIfExists(normalized) }
                     }
                 }
             }
@@ -186,29 +319,177 @@ internal object AppUpdater {
         ProcessHandle.current().info().command().orElse(null)?.let { Path.of(it).toAbsolutePath().normalize() }
     }.getOrNull()
 
+    internal const val PORTABLE_MARKER_FILE = ".portable"
+
+    internal fun hasPortableMarker(dir: Path?): Boolean {
+        if (dir == null || !Files.isDirectory(dir)) return false
+        return runCatching {
+            Files.isRegularFile(dir.resolve(PORTABLE_MARKER_FILE), NOFOLLOW_LINKS)
+        }.getOrDefault(false)
+    }
+
+    internal fun hasInnoUninstaller(dir: Path?): Boolean {
+        if (dir == null || !Files.isDirectory(dir)) return false
+        return runCatching {
+            Files.list(dir).use { stream ->
+                stream.anyMatch { path ->
+                    if (!Files.isRegularFile(path, NOFOLLOW_LINKS)) return@anyMatch false
+                    val name = path.fileName?.toString()?.lowercase().orEmpty()
+                    name.startsWith("unins") && name.endsWith(".exe")
+                }
+            }
+        }.getOrDefault(false)
+    }
+
+    internal fun hasWindowsMsiInstallAt(dir: Path?): Boolean {
+        if (!hostOs.isWindows || dir == null) return false
+        return runCatching {
+            val targetPath = dir.toAbsolutePath().normalize().toString().trimEnd('\\', '/')
+            if (targetPath.isEmpty()) return false
+            val advapi32 = NativeLibrary.getInstance("advapi32")
+            val regOpenKeyExW = advapi32.getFunction("RegOpenKeyExW")
+            val regEnumKeyExW = advapi32.getFunction("RegEnumKeyExW")
+            val regGetValueW = advapi32.getFunction("RegGetValueW")
+            val regCloseKey = advapi32.getFunction("RegCloseKey")
+
+            val hkeyLocalMachine = Pointer.createConstant(0x80000002.toInt().toLong())
+            val hkeyCurrentUser = Pointer.createConstant(0x80000001.toInt().toLong())
+            val uninstallSubKey = WString("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall")
+            val keyRead = 0x20019
+            val keyWow6464 = 0x0100
+            val keyWow6432 = 0x0200
+            val rrfRtRegDword = 0x00000010
+            val rrfRtRegSz = 0x00000002
+            val errorSuccess = 0
+
+            val roots = listOf(
+                hkeyLocalMachine to (keyRead or keyWow6464),
+                hkeyLocalMachine to (keyRead or keyWow6432),
+                hkeyCurrentUser to (keyRead or keyWow6464),
+                hkeyCurrentUser to (keyRead or keyWow6432)
+            )
+            val winInstallerVal = WString("WindowsInstaller")
+            val displayNameVal = WString("DisplayName")
+            val installLocationVal = WString("InstallLocation")
+            val nameBuf = Memory(512L)
+            val dwordBuf = Memory(4L)
+            val strBuf = Memory(2048L)
+
+            for ((root, access) in roots) {
+                val hKeyRef = PointerByReference()
+                val openStatus = regOpenKeyExW.invokeInt(arrayOf(root, uninstallSubKey, 0, access, hKeyRef))
+                if (openStatus != errorSuccess) continue
+                val hKey = hKeyRef.value ?: continue
+                try {
+                    var index = 0
+                    while (true) {
+                        val nameLen = IntByReference(256)
+                        val enumStatus = regEnumKeyExW.invokeInt(
+                            arrayOf(hKey, index, nameBuf, nameLen, null, null, null, null)
+                        )
+                        if (enumStatus != errorSuccess) break
+                        index++
+                        val subName = nameBuf.getWideString(0)
+                        if (subName.isEmpty()) continue
+                        val subW = WString(subName)
+
+                        val dwordSize = IntByReference(4)
+                        val wiStatus = regGetValueW.invokeInt(
+                            arrayOf(hKey, subW, winInstallerVal, rrfRtRegDword, null, dwordBuf, dwordSize)
+                        )
+                        if (wiStatus != errorSuccess || dwordBuf.getInt(0) != 1) continue
+
+                        val dnSize = IntByReference(strBuf.size().toInt())
+                        val dnStatus = regGetValueW.invokeInt(
+                            arrayOf(hKey, subW, displayNameVal, rrfRtRegSz, null, strBuf, dnSize)
+                        )
+                        if (dnStatus != errorSuccess) continue
+                        val displayName = strBuf.getWideString(0).trim()
+                        if (!displayName.equals("EasyADB", ignoreCase = true)) continue
+
+                        val locSize = IntByReference(strBuf.size().toInt())
+                        val locStatus = regGetValueW.invokeInt(
+                            arrayOf(hKey, subW, installLocationVal, rrfRtRegSz, null, strBuf, locSize)
+                        )
+                        if (locStatus != errorSuccess) continue
+                        val rawLoc = strBuf.getWideString(0).trim().trim('"')
+                        if (rawLoc.isEmpty()) continue
+                        val normalizedLoc = runCatching {
+                            Path.of(rawLoc).toAbsolutePath().normalize().toString().trimEnd('\\', '/')
+                        }.getOrNull() ?: continue
+                        if (normalizedLoc.equals(targetPath, ignoreCase = true)) {
+                            return true
+                        }
+                    }
+                } finally {
+                    regCloseKey.invokeInt(arrayOf(hKey))
+                }
+            }
+            false
+        }.getOrDefault(false)
+    }
+
+    private fun isInWindowsProgramFiles(executablePath: Path?): Boolean {
+        if (executablePath == null) return false
+        val normalizedExe = executablePath.toAbsolutePath().normalize()
+        val programFiles = listOfNotNull(
+            System.getenv("ProgramFiles"),
+            System.getenv("ProgramFiles(x86)")
+        ).map { Path.of(it).toAbsolutePath().normalize() }
+        return programFiles.any { normalizedExe.startsWith(it) }
+    }
+
+    private fun resolveLinuxCandidateRoot(executablePath: Path?): Path? {
+        val exe = executablePath?.toAbsolutePath()?.normalize() ?: return null
+        val parent = exe.parent ?: return null
+        return if (parent.fileName?.toString().equals("bin", ignoreCase = true)) {
+            parent.parent
+        } else {
+            parent
+        }
+    }
+
     fun detectInstallKind(
         os: OS = hostOs,
-        executablePath: Path? = currentExecutablePath()
+        executablePath: Path? = currentExecutablePath(),
+        portableMarkerCheck: (Path?) -> Boolean = ::hasPortableMarker,
+        innoUninstallerCheck: (Path?) -> Boolean = ::hasInnoUninstaller,
+        windowsMsiCheck: (Path?) -> Boolean = ::hasWindowsMsiInstallAt,
+        isWritableCheck: (Path) -> Boolean = { Files.isWritable(it) }
     ): InstallKind {
         val exeName = executablePath?.fileName?.toString()?.lowercase().orEmpty()
-        val full = executablePath?.toString()?.lowercase().orEmpty()
+        val full = executablePath?.toString()?.replace('\\', '/')?.lowercase().orEmpty()
         val isBundledApp = exeName.startsWith("easyadb")
         if (!isBundledApp) return InstallKind.DevOrUnknown
         return when {
             os.isWindows -> {
-                val programFiles = listOfNotNull(
-                    System.getenv("ProgramFiles"),
-                    System.getenv("ProgramFiles(x86)")
-                ).map { Path.of(it).toAbsolutePath().normalize() }
-                val inProgramFiles = executablePath != null && programFiles.any { executablePath.startsWith(it) }
-                val parentWritable = executablePath?.parent?.let { Files.isWritable(it) } ?: false
-                if (!inProgramFiles && parentWritable) InstallKind.WindowsPortable else InstallKind.WindowsMsi
+                val parentDir = executablePath?.parent
+                when {
+                    portableMarkerCheck(parentDir) -> InstallKind.WindowsPortable
+                    innoUninstallerCheck(parentDir) -> InstallKind.WindowsInno
+                    windowsMsiCheck(parentDir) -> InstallKind.WindowsMsi
+                    else -> {
+                        val inProgramFiles = isInWindowsProgramFiles(executablePath)
+                        val parentWritable = parentDir?.let(isWritableCheck) ?: false
+                        if (!inProgramFiles && parentWritable) InstallKind.WindowsPortable else InstallKind.WindowsMsi
+                    }
+                }
             }
             os.isMacOS -> {
-                if (full.contains("/applications/")) InstallKind.MacOsDmg else InstallKind.MacOsPortable
+                val appParent = resolveMacAppBundle(executablePath)?.parent
+                when {
+                    portableMarkerCheck(appParent) -> InstallKind.MacOsPortable
+                    full.contains("/applications/") -> InstallKind.MacOsDmg
+                    else -> InstallKind.MacOsPortable
+                }
             }
             os.isLinux -> {
-                if (full.startsWith("/opt/")) InstallKind.LinuxDeb else InstallKind.LinuxPortable
+                val candidateRoot = resolveLinuxCandidateRoot(executablePath)
+                when {
+                    portableMarkerCheck(candidateRoot) -> InstallKind.LinuxPortable
+                    full.startsWith("/opt/") -> InstallKind.LinuxDeb
+                    else -> InstallKind.LinuxPortable
+                }
             }
             else -> InstallKind.DevOrUnknown
         }
@@ -222,12 +503,33 @@ internal object AppUpdater {
         }
     }
 
+    private fun normalizeArchToken(raw: String): String = when (raw.lowercase()) {
+        "amd64", "x86_64", "x64" -> "x64"
+        "aarch64", "arm64" -> "arm64"
+        else -> raw.lowercase()
+    }
+
+    private fun extractExplicitArchTokens(fileNameLower: String): Set<String> =
+        ARCH_TOKEN_REGEX.findAll(fileNameLower)
+            .map { normalizeArchToken(it.groupValues[1]) }
+            .toSet()
+
+    private fun isArchCompatible(fileNameLower: String, targetArch: String, requireExplicitArch: Boolean = false): Boolean {
+        val normalizedTarget = normalizeArchToken(targetArch)
+        val tokens = extractExplicitArchTokens(fileNameLower)
+        if (tokens.isNotEmpty()) {
+            return tokens.contains(normalizedTarget) && tokens.size == 1
+        }
+        return !requireExplicitArch
+    }
+
     fun selectBestAsset(
         assets: List<GitHubAsset>,
         os: OS = hostOs,
         arch: String = hostArchTag(),
         installKind: InstallKind = detectInstallKind(os)
     ): GitHubAsset? {
+        val normalizedArch = normalizeArchToken(arch)
         val candidates = assets.filter {
             val n = it.name.lowercase()
             !n.endsWith(".sha256") && n != "checksums.txt" && !n.endsWith(".sig") && !n.endsWith(".asc")
@@ -241,12 +543,46 @@ internal object AppUpdater {
             else -> return null
         }
 
-        val portable = candidates.firstOrNull {
-            val n = it.name.lowercase()
-            n.contains("-$osToken-$arch-portable.zip")
-        } ?: candidates.firstOrNull {
-            val n = it.name.lowercase()
-            n.contains("-$osToken-") && n.endsWith("-portable.zip")
+        val portable = if (os.isLinux) {
+            candidates.firstOrNull {
+                val n = it.name.lowercase()
+                n.contains("-$osToken-") && n.endsWith("-portable.tar.gz") &&
+                    isArchCompatible(n, normalizedArch, requireExplicitArch = true)
+            } ?: candidates.firstOrNull {
+                val n = it.name.lowercase()
+                n.contains("-$osToken-") && n.endsWith("-portable.zip") &&
+                    isArchCompatible(n, normalizedArch, requireExplicitArch = true)
+            } ?: candidates.firstOrNull {
+                val n = it.name.lowercase()
+                n.contains("-$osToken-") && n.endsWith("-portable.tar.gz") &&
+                    isArchCompatible(n, normalizedArch, requireExplicitArch = false)
+            } ?: candidates.firstOrNull {
+                val n = it.name.lowercase()
+                n.contains("-$osToken-") && n.endsWith("-portable.zip") &&
+                    isArchCompatible(n, normalizedArch, requireExplicitArch = false)
+            }
+        } else {
+            candidates.firstOrNull {
+                val n = it.name.lowercase()
+                n.contains("-$osToken-") && n.endsWith("-portable.zip") &&
+                    isArchCompatible(n, normalizedArch, requireExplicitArch = true)
+            } ?: candidates.firstOrNull {
+                val n = it.name.lowercase()
+                n.contains("-$osToken-") && n.endsWith("-portable.zip") &&
+                    isArchCompatible(n, normalizedArch, requireExplicitArch = false)
+            }
+        }
+
+        val innoExe = if (os.isWindows) {
+            candidates.firstOrNull {
+                val n = it.name.lowercase()
+                n.endsWith("-setup.exe") && isArchCompatible(n, normalizedArch, requireExplicitArch = true)
+            } ?: candidates.firstOrNull {
+                val n = it.name.lowercase()
+                n.endsWith("-setup.exe") && isArchCompatible(n, normalizedArch, requireExplicitArch = false)
+            }
+        } else {
+            null
         }
 
         val installerExt = when {
@@ -255,12 +591,25 @@ internal object AppUpdater {
             os.isLinux -> ".deb"
             else -> ""
         }
-        val installer = candidates.firstOrNull { it.name.lowercase().endsWith(installerExt) }
+        val installer = candidates.firstOrNull {
+            val n = it.name.lowercase()
+            n.endsWith(installerExt) && isArchCompatible(n, normalizedArch, requireExplicitArch = true)
+        } ?: candidates.firstOrNull {
+            val n = it.name.lowercase()
+            n.endsWith(installerExt) && isArchCompatible(n, normalizedArch, requireExplicitArch = false)
+        }
 
+        // Keep Windows MSI / Windows Inno / Windows Portable and Linux DEB / Linux Portable strictly isolated
+        // to avoid cross-installer overwrites that corrupt uninstall records or leave orphaned runtimes.
         return when (installKind) {
-            InstallKind.WindowsPortable, InstallKind.MacOsPortable, InstallKind.LinuxPortable -> portable ?: installer
-            InstallKind.WindowsMsi, InstallKind.MacOsDmg, InstallKind.LinuxDeb -> installer ?: portable
-            InstallKind.DevOrUnknown -> portable ?: installer
+            InstallKind.WindowsInno -> innoExe
+            InstallKind.WindowsMsi -> installer
+            InstallKind.WindowsPortable -> portable
+            InstallKind.MacOsDmg -> installer ?: portable
+            InstallKind.MacOsPortable -> portable ?: installer
+            InstallKind.LinuxDeb -> installer
+            InstallKind.LinuxPortable -> portable
+            InstallKind.DevOrUnknown -> portable ?: innoExe ?: installer
         }
     }
 
@@ -343,8 +692,33 @@ internal object AppUpdater {
         return HexFormat.of().formatHex(digest.digest()).lowercase()
     }
 
+    internal fun verifyPackageIntegrity(
+        file: Path,
+        expectedSize: Long = 0L,
+        expectedSha256: String? = null
+    ): String {
+        val normalized = file.toAbsolutePath().normalize()
+        if (!Files.isRegularFile(normalized, NOFOLLOW_LINKS)) {
+            throw IOException("Downloaded file does not exist: $normalized")
+        }
+        val actualSize = Files.size(normalized)
+        if (actualSize <= 0L) {
+            throw IOException("Downloaded file is empty: $normalized")
+        }
+        if (expectedSize > 0L && actualSize != expectedSize) {
+            throw IOException("File size mismatch: expected $expectedSize bytes, got $actualSize bytes")
+        }
+        val actualHash = computeSha256(normalized)
+        if (!expectedSha256.isNullOrBlank() && !actualHash.equals(expectedSha256, ignoreCase = true)) {
+            throw IOException("Checksum mismatch: expected $expectedSha256, got $actualHash")
+        }
+        return actualHash
+    }
+
     internal fun findCachedDownload(info: UpdateInfo, baseDir: Path = updatesDir): Path? {
         val asset = info.asset ?: return null
+        // Never blindly trust a cached file when neither checksum nor expected size is known (e.g. HTML fallback).
+        if (info.sha256.isNullOrBlank() && asset.size <= 0L) return null
         val candidate = resolveDownloadPath(asset, baseDir)
         if (!Files.isRegularFile(candidate, NOFOLLOW_LINKS)) return null
 
@@ -383,6 +757,26 @@ internal object AppUpdater {
         }
     }
 
+    internal fun isReadOnlyOrTranslocatedMacApp(
+        appBundle: Path?,
+        isReadOnlyFileStoreCheck: (Path) -> Boolean = { path ->
+            runCatching {
+                val target = when {
+                    Files.exists(path, NOFOLLOW_LINKS) -> path
+                    path.parent != null && Files.exists(path.parent, NOFOLLOW_LINKS) -> path.parent
+                    else -> null
+                }
+                target != null && Files.getFileStore(target).isReadOnly
+            }.getOrDefault(false)
+        }
+    ): Boolean {
+        if (appBundle == null) return true
+        val normalized = appBundle.toAbsolutePath().normalize()
+        val unixPath = normalized.toString().replace('\\', '/')
+        if (unixPath.contains("/AppTranslocation/", ignoreCase = true)) return true
+        return isReadOnlyFileStoreCheck(normalized)
+    }
+
     internal fun canSelfReplaceMacApp(
         appBundle: Path?,
         existsCheck: (Path) -> Boolean = { Files.exists(it, NOFOLLOW_LINKS) },
@@ -394,32 +788,90 @@ internal object AppUpdater {
         return isWritableCheck(parent) && isWritableCheck(appBundle)
     }
 
+    private fun isSharedLinuxPrefix(dir: Path): Boolean {
+        val unixPath = dir.toString().replace('\\', '/').trimEnd('/')
+            .replace(Regex("^[A-Za-z]:"), "")
+        if (unixPath.isEmpty()) return true
+        val lower = unixPath.lowercase()
+        if (lower in setOf("", "/", "/usr", "/usr/local", "/opt", "/bin", "/home", "/root", "/var", "/etc")) {
+            return true
+        }
+        val leaf = dir.fileName?.toString()?.lowercase().orEmpty()
+        if (leaf == ".local") return true
+        val userHome = System.getProperty("user.home")?.replace('\\', '/')?.trimEnd('/')
+            ?.replace(Regex("^[A-Za-z]:"), "")?.lowercase()
+        if (!userHome.isNullOrBlank() && (lower == userHome || lower == "$userHome/.local")) {
+            return true
+        }
+        // Reject paths like /home/<user> directly
+        val segments = lower.split('/').filter { it.isNotEmpty() }
+        if (segments.size == 2 && segments[0] == "home") return true
+        return false
+    }
+
+    internal fun resolveLinuxAppRoot(
+        executablePath: Path?,
+        markerExistsCheck: (Path) -> Boolean = { Files.exists(it, NOFOLLOW_LINKS) }
+    ): Path? {
+        val exe = executablePath?.toAbsolutePath()?.normalize() ?: return null
+        val parent = exe.parent ?: return null
+        val candidate = if (parent.fileName?.toString().equals("bin", ignoreCase = true)) {
+            parent.parent ?: return null
+        } else {
+            parent
+        }
+        if (isSharedLinuxPrefix(candidate)) return null
+        val cfgMarker = candidate.resolve("lib").resolve("app").resolve("EasyADB.cfg")
+        val runtimeMarker = candidate.resolve("lib").resolve("runtime")
+        if (!markerExistsCheck(cfgMarker) || !markerExistsCheck(runtimeMarker)) return null
+        return candidate
+    }
+
     internal fun preferredInstallAction(
         info: UpdateInfo,
         os: OS = hostOs,
         executablePath: Path? = currentExecutablePath(),
         existsCheck: (Path) -> Boolean = { Files.exists(it, NOFOLLOW_LINKS) },
-        isWritableCheck: (Path) -> Boolean = { Files.isWritable(it) }
+        isWritableCheck: (Path) -> Boolean = { Files.isWritable(it) },
+        isReadOnlyMacCheck: (Path) -> Boolean = { isReadOnlyOrTranslocatedMacApp(it) }
     ): InstallAction {
         val nameLower = info.asset?.name?.lowercase().orEmpty()
         if (nameLower.isEmpty()) return InstallAction.OpenDownloadedFile
         return when {
-            info.installKind == InstallKind.WindowsPortable && nameLower.endsWith(".zip") ->
+            info.installKind == InstallKind.WindowsPortable && nameLower.endsWith(".zip") -> {
+                val exeNormalized = executablePath?.toAbsolutePath()?.normalize()
+                val appDir = exeNormalized?.parent
+                val dirBlocked = appDir != null && existsCheck(appDir) && !isWritableCheck(appDir)
+                val exeBlocked = exeNormalized != null && existsCheck(exeNormalized) && !isWritableCheck(exeNormalized)
+                if (dirBlocked || exeBlocked) {
+                    InstallAction.OpenDownloadedFile
+                } else {
+                    InstallAction.SelfUpdateAndRestart
+                }
+            }
+            os.isWindows && info.installKind != InstallKind.DevOrUnknown &&
+                (nameLower.endsWith(".msi") || nameLower.endsWith(".exe")) ->
                 InstallAction.SelfUpdateAndRestart
-            os.isWindows && nameLower.endsWith(".msi") ->
-                InstallAction.LaunchInstallerAndExit
             os.isMacOS && info.installKind != InstallKind.DevOrUnknown &&
                 (nameLower.endsWith(".dmg") || nameLower.endsWith(".zip")) -> {
                 val appBundle = resolveMacAppBundle(executablePath)
                 when {
-                    canSelfReplaceMacApp(appBundle, existsCheck, isWritableCheck) ->
-                        InstallAction.SelfUpdateAndRestart
-                    nameLower.endsWith(".dmg") ->
-                        InstallAction.LaunchInstallerAndExit
-                    else ->
-                        InstallAction.OpenDownloadedFile
+                    appBundle != null && !isReadOnlyMacCheck(appBundle) -> InstallAction.SelfUpdateAndRestart
+                    nameLower.endsWith(".dmg") -> InstallAction.OpenExternalInstaller
+                    else -> InstallAction.OpenDownloadedFile
                 }
             }
+            os.isLinux && info.installKind == InstallKind.LinuxPortable &&
+                (nameLower.endsWith(".tar.gz") || nameLower.endsWith(".zip")) -> {
+                val appRoot = resolveLinuxAppRoot(executablePath, markerExistsCheck = existsCheck)
+                if (appRoot != null && existsCheck(appRoot) && isWritableCheck(appRoot)) {
+                    InstallAction.SelfUpdateAndRestart
+                } else {
+                    InstallAction.OpenDownloadedFile
+                }
+            }
+            os.isWindows && (nameLower.endsWith(".msi") || nameLower.endsWith(".exe")) ->
+                InstallAction.OpenExternalInstaller
             os.isMacOS && nameLower.endsWith(".dmg") ->
                 InstallAction.OpenExternalInstaller
             os.isLinux && nameLower.endsWith(".deb") ->
@@ -449,7 +901,9 @@ internal object AppUpdater {
         }
         Files.createDirectories(updatesDir)
         val finalFile = resolveDownloadPath(asset)
-        val partFile = updatesDir.resolve("${finalFile.fileName}.part").normalize()
+        val partFile = updatesDir.resolve(
+            "${finalFile.fileName}.${ProcessHandle.current().pid()}.${System.nanoTime()}.part"
+        ).normalize()
         Files.deleteIfExists(partFile)
 
         var succeeded = false
@@ -489,7 +943,11 @@ internal object AppUpdater {
                 }
             }
 
-            Files.move(partFile, finalFile, REPLACE_EXISTING)
+            try {
+                Files.move(partFile, finalFile, ATOMIC_MOVE, REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(partFile, finalFile, REPLACE_EXISTING)
+            }
             succeeded = true
             finalFile
         } finally {
@@ -499,11 +957,13 @@ internal object AppUpdater {
         }
     }
 
-    fun installUpdate(downloadedFile: Path, installKind: InstallKind): InstallOutcome {
+    fun installUpdate(
+        downloadedFile: Path,
+        installKind: InstallKind,
+        expectedSha256: String? = null
+    ): InstallOutcome {
         val file = downloadedFile.toAbsolutePath().normalize()
-        if (!Files.isRegularFile(file, NOFOLLOW_LINKS)) {
-            throw IOException("Downloaded file does not exist: $file")
-        }
+        val verifiedSha256 = verifyPackageIntegrity(file, expectedSha256 = expectedSha256)
 
         val nameLower = file.fileName.toString().lowercase()
         return when {
@@ -512,6 +972,10 @@ internal object AppUpdater {
                     ?: throw IOException("Cannot locate current executable path")
                 val appDir = exePath.parent
                     ?: throw IOException("Cannot locate application directory")
+                if (!Files.isWritable(appDir) || (Files.exists(exePath, NOFOLLOW_LINKS) && !Files.isWritable(exePath))) {
+                    openInFileManager(file)
+                    return InstallOutcome.OpenedExternal(file)
+                }
                 val stagingDir = updatesDir.resolve("staging-${System.currentTimeMillis()}").normalize()
                 extractZipSafely(file, stagingDir)
                 val extractedRoot = findExtractedAppRoot(stagingDir, exePath.fileName.toString())
@@ -526,29 +990,70 @@ internal object AppUpdater {
                 InstallOutcome.Restarting
             }
 
+            hostOs.isWindows && installKind != InstallKind.DevOrUnknown && nameLower.endsWith(".msi") -> {
+                val exePath = currentExecutablePath()
+                val requiresElevation = installKind == InstallKind.WindowsMsi ||
+                    isInWindowsProgramFiles(exePath) ||
+                    (exePath?.parent?.let { !Files.isWritable(it) } ?: true)
+                launchWindowsMsiSelfUpdater(
+                    pid = ProcessHandle.current().pid(),
+                    msiFile = file,
+                    appExePath = exePath,
+                    requiresElevation = requiresElevation,
+                    expectedSha256 = verifiedSha256
+                )
+                InstallOutcome.Restarting
+            }
+
+            hostOs.isWindows && installKind != InstallKind.DevOrUnknown && nameLower.endsWith(".exe") -> {
+                val exePath = currentExecutablePath()
+                val requiresElevation = isInWindowsProgramFiles(exePath) ||
+                    (exePath?.parent?.let { !Files.isWritable(it) } ?: true)
+                launchWindowsInnoSelfUpdater(
+                    pid = ProcessHandle.current().pid(),
+                    setupExe = file,
+                    appExePath = exePath,
+                    requiresElevation = requiresElevation,
+                    expectedSha256 = verifiedSha256
+                )
+                InstallOutcome.Restarting
+            }
+
             hostOs.isWindows && nameLower.endsWith(".msi") -> {
-                ProcessBuilder("msiexec", "/i", file.toString()).start()
-                InstallOutcome.ExitToInstall
+                ProcessBuilder(
+                    "msiexec",
+                    "/i", file.toString(),
+                    "/norestart",
+                    "REBOOT=ReallySuppress",
+                    "MSIRESTARTMANAGERCONTROL=Disable",
+                    "MSIFASTINSTALL=7"
+                ).start()
+                InstallOutcome.OpenedExternal(file)
+            }
+
+            hostOs.isWindows && nameLower.endsWith(".exe") -> {
+                ProcessBuilder(file.toString(), "/NORESTART").start()
+                InstallOutcome.OpenedExternal(file)
             }
 
             hostOs.isMacOS && installKind != InstallKind.DevOrUnknown &&
                 (nameLower.endsWith(".dmg") || nameLower.endsWith(".zip")) -> {
                 val appBundle = resolveMacAppBundle(currentExecutablePath())
-                if (canSelfReplaceMacApp(appBundle)) {
-                    val targetApp = appBundle!!
+                if (appBundle != null && !isReadOnlyOrTranslocatedMacApp(appBundle)) {
                     val stagingDir = updatesDir.resolve("staging-${System.currentTimeMillis()}").normalize()
                     launchMacSelfUpdater(
                         pid = ProcessHandle.current().pid(),
                         packageFile = file,
-                        targetApp = targetApp,
+                        targetApp = appBundle,
                         stagingDir = stagingDir,
-                        isDmg = nameLower.endsWith(".dmg")
+                        isDmg = nameLower.endsWith(".dmg"),
+                        requiresAdmin = !canSelfReplaceMacApp(appBundle),
+                        expectedSha256 = verifiedSha256
                     )
                     InstallOutcome.Restarting
                 } else if (nameLower.endsWith(".dmg")) {
-                    val proc = ProcessBuilder("open", file.toString()).start()
-                    runCatching { proc.waitFor(5, java.util.concurrent.TimeUnit.SECONDS) }
-                    InstallOutcome.ExitToInstall
+                    ProcessBuilder("open", file.toString()).start()
+                    InstallOutcome.OpenedExternal(file)
                 } else {
                     openInFileManager(file)
                     InstallOutcome.OpenedExternal(file)
@@ -558,6 +1063,36 @@ internal object AppUpdater {
             hostOs.isMacOS && nameLower.endsWith(".dmg") -> {
                 ProcessBuilder("open", file.toString()).start()
                 InstallOutcome.OpenedExternal(file)
+            }
+
+            hostOs.isLinux && installKind == InstallKind.LinuxPortable &&
+                (nameLower.endsWith(".tar.gz") || nameLower.endsWith(".zip")) -> {
+                val exePath = currentExecutablePath()
+                    ?: throw IOException("Cannot locate current executable path")
+                val appRoot = resolveLinuxAppRoot(exePath)
+                if (appRoot == null || !Files.isWritable(appRoot)) {
+                    openInFileManager(file)
+                    return InstallOutcome.OpenedExternal(file)
+                }
+                val relExePath = appRoot.relativize(exePath).toString().replace('\\', '/')
+                val stagingDir = updatesDir.resolve("staging-${System.currentTimeMillis()}").normalize()
+                if (nameLower.endsWith(".tar.gz")) {
+                    extractTarGzSafely(file, stagingDir)
+                } else {
+                    extractZipSafely(file, stagingDir)
+                }
+                val extractedExe = findExtractedExecutable(stagingDir, exePath.fileName.toString())
+                    ?: throw IOException("Invalid portable archive: ${exePath.fileName} not found")
+                val extractedRoot = resolveLinuxAppRoot(extractedExe)
+                    ?: throw IOException("Cannot locate valid EasyADB application root inside archive")
+                launchLinuxPortableSelfUpdater(
+                    pid = ProcessHandle.current().pid(),
+                    sourceDir = extractedRoot,
+                    targetDir = appRoot,
+                    relativeExePath = relExePath,
+                    stagingDir = stagingDir
+                )
+                InstallOutcome.Restarting
             }
 
             hostOs.isLinux && nameLower.endsWith(".deb") -> {
@@ -590,35 +1125,703 @@ internal object AppUpdater {
         }
     }
 
+    private fun ensureNoSymlinkAncestors(root: Path, target: Path) {
+        val normalizedRoot = root.toAbsolutePath().normalize()
+        val normalizedTarget = target.toAbsolutePath().normalize()
+        if (!normalizedTarget.startsWith(normalizedRoot)) {
+            throw IOException("Unsafe archive path outside target root: $target")
+        }
+        val rel = normalizedRoot.relativize(normalizedTarget)
+        var current = normalizedRoot
+        for (part in rel) {
+            current = current.resolve(part)
+            if (Files.exists(current, NOFOLLOW_LINKS) && Files.isSymbolicLink(current)) {
+                throw IOException("Unsafe symlink traversal component: $current")
+            }
+        }
+    }
+
     private fun extractZipSafely(zipPath: Path, targetDir: Path) {
         Files.createDirectories(targetDir)
+        val normalizedTarget = targetDir.toAbsolutePath().normalize()
         ZipFile.builder().setPath(zipPath).get().use { zip ->
             val entries = zip.entries
             while (entries.hasMoreElements()) {
                 val entry = entries.nextElement()
-                val dest = targetDir.resolve(entry.name).normalize()
-                if (!dest.startsWith(targetDir)) {
+                if (entry.isUnixSymlink) {
+                    throw IOException("Unsafe zip symlink entry rejected: ${entry.name}")
+                }
+                val dest = normalizedTarget.resolve(entry.name).normalize()
+                if (!dest.startsWith(normalizedTarget)) {
                     throw IOException("Unsafe zip entry: ${entry.name}")
                 }
+                ensureNoSymlinkAncestors(normalizedTarget, dest)
                 if (entry.isDirectory) {
                     Files.createDirectories(dest)
                 } else {
                     Files.createDirectories(dest.parent)
+                    if (Files.isSymbolicLink(dest)) {
+                        throw IOException("Refusing to overwrite symlink in zip extraction: ${entry.name}")
+                    }
                     zip.getInputStream(entry).use { input ->
                         Files.copy(input, dest, REPLACE_EXISTING)
+                    }
+                    if ((entry.unixMode and 0b001_000_000) != 0) {
+                        dest.toFile().setExecutable(true, false)
                     }
                 }
             }
         }
     }
 
-    private fun findExtractedAppRoot(stagingDir: Path, exeName: String): Path? {
-        Files.walk(stagingDir, 3).use { stream ->
+    internal fun extractTarGzSafely(tarGzPath: Path, targetDir: Path) {
+        Files.createDirectories(targetDir)
+        val normalizedTarget = targetDir.toAbsolutePath().normalize()
+        val realRoot = normalizedTarget.toRealPath()
+        val createdSymlinks = mutableListOf<Path>()
+        Files.newInputStream(tarGzPath).use { fileIn ->
+            BufferedInputStream(fileIn).use { bufferedIn ->
+                GzipCompressorInputStream(bufferedIn).use { gzipIn ->
+                    TarArchiveInputStream(gzipIn).use { tarIn ->
+                        while (true) {
+                            val entry = tarIn.nextEntry ?: break
+                            val dest = normalizedTarget.resolve(entry.name).normalize()
+                            if (!dest.startsWith(normalizedTarget)) {
+                                throw IOException("Unsafe tar entry: ${entry.name}")
+                            }
+                            if (entry.isLink) {
+                                throw IOException("Unsafe tar hardlink rejected: ${entry.name}")
+                            }
+                            when {
+                                entry.isDirectory -> {
+                                    ensureNoSymlinkAncestors(normalizedTarget, dest)
+                                    Files.createDirectories(dest)
+                                }
+                                entry.isSymbolicLink -> {
+                                    ensureNoSymlinkAncestors(normalizedTarget, dest.parent)
+                                    Files.createDirectories(dest.parent)
+                                    val linkTarget = Path.of(entry.linkName)
+                                    if (linkTarget.isAbsolute) {
+                                        throw IOException("Unsafe absolute tar symlink: ${entry.name} -> ${entry.linkName}")
+                                    }
+                                    val resolved = dest.parent.resolve(linkTarget).normalize()
+                                    if (!resolved.startsWith(normalizedTarget)) {
+                                        throw IOException("Unsafe tar symlink: ${entry.name} -> ${entry.linkName}")
+                                    }
+                                    ensureNoSymlinkAncestors(normalizedTarget, resolved)
+                                    if (Files.exists(dest, NOFOLLOW_LINKS)) {
+                                        Files.deleteIfExists(dest)
+                                    }
+                                    Files.createSymbolicLink(dest, linkTarget)
+                                    createdSymlinks.add(dest)
+                                }
+                                entry.isFile -> {
+                                    ensureNoSymlinkAncestors(normalizedTarget, dest)
+                                    Files.createDirectories(dest.parent)
+                                    if (Files.isSymbolicLink(dest)) {
+                                        throw IOException("Refusing to overwrite symlink in tar extraction: ${entry.name}")
+                                    }
+                                    Files.copy(tarIn, dest, REPLACE_EXISTING)
+                                    if ((entry.mode and 0b001_000_000) != 0) {
+                                        dest.toFile().setExecutable(true, false)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Post-validate every created symlink resolves inside realRoot (blocks chained symlink escapes).
+        for (link in createdSymlinks) {
+            if (Files.exists(link)) {
+                val resolvedReal = link.toRealPath()
+                if (!resolvedReal.startsWith(realRoot)) {
+                    runCatching { Files.deleteIfExists(link) }
+                    throw IOException("Chained tar symlink escapes target root: $link -> $resolvedReal")
+                }
+            }
+        }
+    }
+
+    private fun findExtractedExecutable(stagingDir: Path, exeName: String): Path? {
+        Files.walk(stagingDir, 4).use { stream ->
             return stream.filter { Files.isRegularFile(it) && it.fileName.toString().equals(exeName, ignoreCase = true) }
                 .findFirst()
-                .map { it.parent }
                 .orElse(null)
         }
+    }
+
+    private fun findExtractedAppRoot(stagingDir: Path, exeName: String): Path? =
+        findExtractedExecutable(stagingDir, exeName)?.parent
+
+    private fun writePowerShellScript(scriptPath: Path, script: String) {
+        val bytes = script.toByteArray(Charsets.UTF_8)
+        Files.newOutputStream(scriptPath, CREATE, TRUNCATE_EXISTING, WRITE).use { out ->
+            out.write(UTF8_BOM)
+            out.write(bytes)
+        }
+    }
+
+    private fun launchPowerShellScript(scriptPath: Path, args: List<String>) {
+        val command = mutableListOf(
+            "powershell.exe",
+            "-NoProfile",
+            "-ExecutionPolicy", "Bypass",
+            "-WindowStyle", "Hidden",
+            "-File", scriptPath.toAbsolutePath().normalize().toString()
+        )
+        command.addAll(args)
+        ProcessBuilder(command).start()
+    }
+
+    internal fun buildWindowsPortableUpdateArgs(
+        pid: Long,
+        sourceDir: Path,
+        targetDir: Path,
+        exeName: String,
+        stagingDir: Path,
+        scriptPath: Path,
+        logFile: Path
+    ): List<String> = listOf(
+        "-PidToWait", pid.toString(),
+        "-SourceDir", sourceDir.toAbsolutePath().normalize().toString(),
+        "-TargetDir", targetDir.toAbsolutePath().normalize().toString(),
+        "-ExeName", exeName,
+        "-StagingDir", stagingDir.toAbsolutePath().normalize().toString(),
+        "-ScriptPath", scriptPath.toAbsolutePath().normalize().toString(),
+        "-LogFile", logFile.toAbsolutePath().normalize().toString()
+    )
+
+    internal fun buildWindowsPortableUpdateScript(): String {
+        val d = '$'
+        return """
+            param(
+                [Parameter(Mandatory = ${d}true)][int]${d}PidToWait,
+                [Parameter(Mandatory = ${d}true)][string]${d}SourceDir,
+                [Parameter(Mandatory = ${d}true)][string]${d}TargetDir,
+                [Parameter(Mandatory = ${d}true)][string]${d}ExeName,
+                [Parameter(Mandatory = ${d}true)][string]${d}StagingDir,
+                [Parameter(Mandatory = ${d}true)][string]${d}ScriptPath,
+                [Parameter(Mandatory = ${d}true)][string]${d}LogFile
+            )
+            ${d}ErrorActionPreference = 'Stop'
+
+            function Write-UpdateLog([string]${d}message) {
+                try {
+                    ${d}logDir = Split-Path -Path ${d}LogFile -Parent
+                    if (${d}logDir -and -not (Test-Path -LiteralPath ${d}logDir)) {
+                        New-Item -ItemType Directory -Path ${d}logDir -Force | Out-Null
+                    }
+                    ${d}ts = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+                    Add-Content -LiteralPath ${d}LogFile -Value "[${d}ts] ${d}message" -Encoding UTF8 -ErrorAction SilentlyContinue
+                } catch {}
+            }
+
+            function Test-EasyAdbRunning([int]${d}targetPid, [string]${d}dirPrefix) {
+                ${d}mainAlive = ${d}null -ne (Get-Process -Id ${d}targetPid -ErrorAction SilentlyContinue)
+                ${d}siblingAlive = ${d}false
+                if (${d}dirPrefix) {
+                    try {
+                        ${d}siblings = Get-Process -Name 'EasyADB' -ErrorAction SilentlyContinue | Where-Object {
+                            ${d}_.Id -ne ${d}targetPid -and ${d}_.Path -and ${d}_.Path.StartsWith(${d}dirPrefix, [System.StringComparison]::OrdinalIgnoreCase)
+                        }
+                        if (${d}siblings) { ${d}siblingAlive = ${d}true }
+                    } catch {}
+                }
+                return (${d}mainAlive -or ${d}siblingAlive)
+            }
+
+            try {
+                Write-UpdateLog "Starting Windows portable self-update into ${d}TargetDir (pid=${d}PidToWait)"
+                ${d}dstPrefix = ${d}TargetDir.TrimEnd('\') + '\'
+                for (${d}i = 0; ${d}i -lt 60; ${d}i++) {
+                    if (-not (Test-EasyAdbRunning ${d}PidToWait ${d}dstPrefix)) { break }
+                    Start-Sleep -Milliseconds 500
+                }
+                if (Test-EasyAdbRunning ${d}PidToWait ${d}dstPrefix) {
+                    Write-UpdateLog 'Timed out waiting for EasyADB processes to exit; aborting portable update without modifying target directory'
+                    return
+                }
+                Start-Sleep -Milliseconds 500
+
+                ${d}targetExe = Join-Path ${d}TargetDir ${d}ExeName
+                ${d}unlocked = ${d}false
+                for (${d}lockAttempt = 0; ${d}lockAttempt -lt 5; ${d}lockAttempt++) {
+                    if (-not (Test-Path -LiteralPath ${d}targetExe)) {
+                        ${d}unlocked = ${d}true
+                        break
+                    }
+                    try {
+                        ${d}stream = [System.IO.File]::Open(${d}targetExe, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+                        ${d}stream.Close()
+                        ${d}unlocked = ${d}true
+                        break
+                    } catch {
+                        Start-Sleep -Milliseconds 500
+                    }
+                }
+                if (-not ${d}unlocked) {
+                    Write-UpdateLog "Target executable ${d}targetExe is still locked or read-only; aborting portable update cleanly and recovering app"
+                    if (Test-Path -LiteralPath ${d}targetExe) {
+                        Start-Process -FilePath ${d}targetExe
+                    }
+                    return
+                }
+
+                for (${d}attempt = 0; ${d}attempt -lt 5; ${d}attempt++) {
+                    try {
+                        foreach (${d}sub in @('app', 'runtime')) {
+                            ${d}srcSub = Join-Path ${d}SourceDir ${d}sub
+                            ${d}dstSub = Join-Path ${d}TargetDir ${d}sub
+                            if (Test-Path -LiteralPath ${d}srcSub) {
+                                & robocopy ${d}srcSub ${d}dstSub /MIR /R:2 /W:1 /NFL /NDL /NJH /NJS /NP | Out-Null
+                                if (${d}LASTEXITCODE -ge 8) {
+                                    throw "robocopy failed for ${d}sub with exit code ${d}LASTEXITCODE"
+                                }
+                            }
+                        }
+                        Get-ChildItem -LiteralPath ${d}SourceDir -Force | Where-Object {
+                            ${d}_.Name -notin @('app', 'runtime')
+                        } | ForEach-Object {
+                            Copy-Item -LiteralPath ${d}_.FullName -Destination ${d}TargetDir -Recurse -Force
+                        }
+                        break
+                    } catch {
+                        ${d}errMsg = ${d}_.Exception.Message
+                        Write-UpdateLog "Portable sync attempt ${d}attempt failed: ${d}errMsg"
+                        Start-Sleep -Milliseconds 800
+                        if (${d}attempt -eq 4) { throw }
+                    }
+                }
+
+                Write-UpdateLog "Relaunching ${d}targetExe"
+                Start-Process -FilePath ${d}targetExe
+            } catch {
+                ${d}errMsg = ${d}_.Exception.Message
+                Write-UpdateLog "Windows portable self-update failed: ${d}errMsg"
+            } finally {
+                Remove-Item -LiteralPath ${d}StagingDir -Recurse -Force -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath ${d}ScriptPath -Force -ErrorAction SilentlyContinue
+            }
+        """.trimIndent() + "\n"
+    }
+
+    internal fun buildWindowsMsiUpdateArgs(
+        pid: Long,
+        msiFile: Path,
+        appExePath: Path?,
+        scriptPath: Path,
+        logFile: Path,
+        requiresElevation: Boolean,
+        expectedSha256: String? = null
+    ): List<String> {
+        val args = mutableListOf(
+            "-PidToWait", pid.toString(),
+            "-MsiPath", msiFile.toAbsolutePath().normalize().toString(),
+            "-AppExe", appExePath?.toAbsolutePath()?.normalize()?.toString().orEmpty(),
+            "-InstallDir", appExePath?.toAbsolutePath()?.normalize()?.parent?.toString().orEmpty(),
+            "-ScriptPath", scriptPath.toAbsolutePath().normalize().toString(),
+            "-LogFile", logFile.toAbsolutePath().normalize().toString(),
+            "-RequiresElevation", if (requiresElevation) "1" else "0"
+        )
+        if (!expectedSha256.isNullOrBlank()) {
+            args.add("-ExpectedSha256")
+            args.add(expectedSha256.lowercase())
+        }
+        return args
+    }
+
+    internal fun buildWindowsMsiUpdateScript(): String {
+        val d = '$'
+        return """
+            param(
+                [Parameter(Mandatory = ${d}true)][int]${d}PidToWait,
+                [Parameter(Mandatory = ${d}true)][string]${d}MsiPath,
+                [string]${d}AppExe = '',
+                [string]${d}InstallDir = '',
+                [Parameter(Mandatory = ${d}true)][string]${d}ScriptPath,
+                [Parameter(Mandatory = ${d}true)][string]${d}LogFile,
+                [int]${d}RequiresElevation = 1,
+                [string]${d}ExpectedSha256 = ''
+            )
+            ${d}ErrorActionPreference = 'Stop'
+
+            function Write-UpdateLog([string]${d}message) {
+                try {
+                    ${d}logDir = Split-Path -Path ${d}LogFile -Parent
+                    if (${d}logDir -and -not (Test-Path -LiteralPath ${d}logDir)) {
+                        New-Item -ItemType Directory -Path ${d}logDir -Force | Out-Null
+                    }
+                    ${d}ts = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+                    Add-Content -LiteralPath ${d}LogFile -Value "[${d}ts] ${d}message" -Encoding UTF8 -ErrorAction SilentlyContinue
+                } catch {}
+            }
+
+            function Invoke-ComMethod(${d}target, [string]${d}methodName, [object[]]${d}methodArgs = @()) {
+                if (${d}null -eq ${d}target) { return ${d}null }
+                ${d}raw = if (${d}target -is [System.Management.Automation.PSObject]) { ${d}target.PSObject.BaseObject } else { ${d}target }
+                return ${d}raw.GetType().InvokeMember(
+                    ${d}methodName,
+                    [System.Reflection.BindingFlags]::InvokeMethod,
+                    ${d}null,
+                    ${d}raw,
+                    ${d}methodArgs
+                )
+            }
+
+            function Test-EasyAdbRunning([int]${d}targetPid, [string]${d}dirPrefix) {
+                ${d}mainAlive = ${d}null -ne (Get-Process -Id ${d}targetPid -ErrorAction SilentlyContinue)
+                ${d}siblingAlive = ${d}false
+                if (${d}dirPrefix) {
+                    try {
+                        ${d}siblings = Get-Process -Name 'EasyADB' -ErrorAction SilentlyContinue | Where-Object {
+                            ${d}_.Id -ne ${d}targetPid -and ${d}_.Path -and ${d}_.Path.StartsWith(${d}dirPrefix, [System.StringComparison]::OrdinalIgnoreCase)
+                        }
+                        if (${d}siblings) { ${d}siblingAlive = ${d}true }
+                    } catch {}
+                }
+                return (${d}mainAlive -or ${d}siblingAlive)
+            }
+
+            function Start-EasyAdbIfPresent([string]${d}preferredExe, [string]${d}preferredDir) {
+                ${d}exeToLaunch = ${d}null
+                if (-not [string]::IsNullOrWhiteSpace(${d}preferredExe) -and (Test-Path -LiteralPath ${d}preferredExe)) {
+                    ${d}exeToLaunch = ${d}preferredExe
+                } elseif (-not [string]::IsNullOrWhiteSpace(${d}preferredDir)) {
+                    ${d}dirExe = Join-Path ${d}preferredDir 'EasyADB.exe'
+                    if (Test-Path -LiteralPath ${d}dirExe) { ${d}exeToLaunch = ${d}dirExe }
+                }
+                if (-not ${d}exeToLaunch) {
+                    ${d}defaultExe = Join-Path ${d}env:ProgramFiles 'EasyADB\EasyADB.exe'
+                    if (Test-Path -LiteralPath ${d}defaultExe) { ${d}exeToLaunch = ${d}defaultExe }
+                }
+                if (${d}exeToLaunch) {
+                    Write-UpdateLog "Relaunching ${d}exeToLaunch"
+                    Start-Process -FilePath ${d}exeToLaunch
+                } else {
+                    Write-UpdateLog 'Relaunch skipped: EasyADB.exe not found'
+                }
+            }
+
+            function Test-PendingRenameForDir([string]${d}dirPrefix) {
+                if ([string]::IsNullOrWhiteSpace(${d}dirPrefix)) { return ${d}false }
+                try {
+                    ${d}ops = (Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager' -Name 'PendingFileRenameOperations' -ErrorAction SilentlyContinue).PendingFileRenameOperations
+                    if (${d}ops) {
+                        foreach (${d}entry in ${d}ops) {
+                            if (${d}entry -and ${d}entry.IndexOf(${d}dirPrefix, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                                return ${d}true
+                            }
+                        }
+                    }
+                } catch {}
+                return ${d}false
+            }
+
+            try {
+                Write-UpdateLog "Starting Windows MSI self-update from ${d}MsiPath (pid=${d}PidToWait, elevate=${d}RequiresElevation)"
+                ${d}installDirPrefix = if (-not [string]::IsNullOrWhiteSpace(${d}InstallDir)) {
+                    ${d}InstallDir.TrimEnd('\') + '\'
+                } else { '' }
+
+                for (${d}i = 0; ${d}i -lt 60; ${d}i++) {
+                    if (-not (Test-EasyAdbRunning ${d}PidToWait ${d}installDirPrefix)) { break }
+                    Start-Sleep -Milliseconds 500
+                }
+                if (Test-EasyAdbRunning ${d}PidToWait ${d}installDirPrefix) {
+                    Write-UpdateLog 'Timed out waiting for EasyADB processes to exit; aborting MSI update'
+                    return
+                }
+                Start-Sleep -Milliseconds 500
+
+                if (-not [string]::IsNullOrWhiteSpace(${d}ExpectedSha256)) {
+                    ${d}actualHash = (Get-FileHash -LiteralPath ${d}MsiPath -Algorithm SHA256).Hash.ToLowerInvariant()
+                    if (${d}actualHash -ne ${d}ExpectedSha256.ToLowerInvariant()) {
+                        Write-UpdateLog "MSI checksum mismatch before install: expected=${d}ExpectedSha256 actual=${d}actualHash"
+                        Start-EasyAdbIfPresent ${d}AppExe ${d}InstallDir
+                        return
+                    }
+                }
+
+                ${d}lcid = ${d}null
+                ${d}cultureNames = @(
+                    [System.Globalization.CultureInfo]::CurrentUICulture.Name,
+                    [System.Globalization.CultureInfo]::InstalledUICulture.Name
+                )
+                foreach (${d}cultureName in ${d}cultureNames) {
+                    if ([string]::IsNullOrWhiteSpace(${d}cultureName)) { continue }
+                    if (${d}cultureName -match '^(?i)zh-(Hans|CN|SG)\b') {
+                        ${d}lcid = '2052'
+                        break
+                    }
+                    if (${d}cultureName -match '^(?i)zh-(Hant|TW|HK|MO)\b') {
+                        ${d}lcid = '1028'
+                        break
+                    }
+                }
+
+                ${d}hasTransform = ${d}false
+                if (${d}lcid) {
+                    ${d}installer = ${d}null
+                    ${d}db = ${d}null
+                    ${d}view = ${d}null
+                    ${d}record = ${d}null
+                    try {
+                        ${d}installer = New-Object -ComObject WindowsInstaller.Installer
+                        ${d}db = Invoke-ComMethod ${d}installer 'OpenDatabase' @(${d}MsiPath, 0)
+                        ${d}query = "SELECT Name FROM _Storages WHERE Name = '${d}lcid'"
+                        ${d}view = Invoke-ComMethod ${d}db 'OpenView' @(${d}query)
+                        [void](Invoke-ComMethod ${d}view 'Execute' @())
+                        ${d}record = Invoke-ComMethod ${d}view 'Fetch' @()
+                        if (${d}null -ne ${d}record) {
+                            ${d}hasTransform = ${d}true
+                        }
+                        [void](Invoke-ComMethod ${d}view 'Close' @())
+                    } catch {
+                        ${d}errMsg = ${d}_.Exception.Message
+                        Write-UpdateLog "MSI transform probe skipped: ${d}errMsg"
+                    } finally {
+                        if (${d}null -ne ${d}record) { [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject(${d}record) }
+                        if (${d}null -ne ${d}view) { [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject(${d}view) }
+                        if (${d}null -ne ${d}db) { [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject(${d}db) }
+                        if (${d}null -ne ${d}installer) { [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject(${d}installer) }
+                        [System.GC]::Collect()
+                        [System.GC]::WaitForPendingFinalizers()
+                    }
+                }
+
+                ${d}msiArgs = @(
+                    '/i',
+                    ('"{0}"' -f ${d}MsiPath),
+                    '/passive',
+                    '/norestart',
+                    'REBOOT=ReallySuppress',
+                    'MSIRESTARTMANAGERCONTROL=Disable',
+                    'MSIFASTINSTALL=7'
+                )
+                if (-not [string]::IsNullOrWhiteSpace(${d}InstallDir)) {
+                    ${d}cleanInstallDir = ${d}InstallDir.TrimEnd('\')
+                    if (${d}cleanInstallDir) {
+                        ${d}msiArgs += ('INSTALLDIR="{0}"' -f ${d}cleanInstallDir)
+                    }
+                }
+                if (${d}hasTransform -and ${d}lcid) {
+                    ${d}msiArgs += "TRANSFORMS=:${d}lcid"
+                }
+
+                ${d}isElevated = ([System.Security.Principal.WindowsPrincipal][System.Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+                    [System.Security.Principal.WindowsBuiltInRole]::Administrator
+                )
+                ${d}startParams = @{
+                    FilePath     = 'msiexec.exe'
+                    ArgumentList = ${d}msiArgs
+                    Wait         = ${d}true
+                    PassThru     = ${d}true
+                }
+                if ((${d}RequiresElevation -ne 0) -and -not ${d}isElevated) {
+                    ${d}startParams['Verb'] = 'RunAs'
+                }
+                Write-UpdateLog ("Launching msiexec.exe " + (${d}msiArgs -join ' '))
+                try {
+                    ${d}proc = Start-Process @startParams
+                } catch {
+                    ${d}launchErr = ${d}_.Exception.Message
+                    Write-UpdateLog "msiexec.exe launch cancelled or failed: ${d}launchErr"
+                    Start-EasyAdbIfPresent ${d}AppExe ${d}InstallDir
+                    return
+                }
+                ${d}exitCode = ${d}proc.ExitCode
+                Write-UpdateLog "msiexec.exe exited with code ${d}exitCode"
+
+                if (${d}exitCode -eq 0) {
+                    Start-Sleep -Milliseconds 400
+                    Start-EasyAdbIfPresent ${d}AppExe ${d}InstallDir
+                } elseif (${d}exitCode -eq 3010) {
+                    # 3010 means reboot was suppressed and some files may be pending replacement. Never trigger OS reboot.
+                    if (Test-PendingRenameForDir ${d}installDirPrefix) {
+                        Write-UpdateLog 'msiexec returned 3010 with pending file rename operations in EasyADB install directory; skipping immediate relaunch to avoid loading mismatched binaries'
+                    } else {
+                        Write-UpdateLog 'msiexec returned 3010 with no pending renames for EasyADB install directory; relaunching cleanly'
+                        Start-Sleep -Milliseconds 400
+                        Start-EasyAdbIfPresent ${d}AppExe ${d}InstallDir
+                    }
+                } else {
+                    Write-UpdateLog "MSI install did not succeed (exitCode=${d}exitCode); recovering previous EasyADB instance"
+                    Start-EasyAdbIfPresent ${d}AppExe ${d}InstallDir
+                }
+            } catch {
+                ${d}errMsg = ${d}_.Exception.Message
+                Write-UpdateLog "Windows MSI self-update failed: ${d}errMsg"
+                Start-EasyAdbIfPresent ${d}AppExe ${d}InstallDir
+            } finally {
+                Remove-Item -LiteralPath ${d}ScriptPath -Force -ErrorAction SilentlyContinue
+            }
+        """.trimIndent() + "\n"
+    }
+
+    internal fun buildWindowsInnoUpdateArgs(
+        pid: Long,
+        setupExe: Path,
+        appExePath: Path?,
+        scriptPath: Path,
+        logFile: Path,
+        requiresElevation: Boolean,
+        expectedSha256: String? = null
+    ): List<String> {
+        val args = mutableListOf(
+            "-PidToWait", pid.toString(),
+            "-SetupExe", setupExe.toAbsolutePath().normalize().toString(),
+            "-AppExe", appExePath?.toAbsolutePath()?.normalize()?.toString().orEmpty(),
+            "-InstallDir", appExePath?.toAbsolutePath()?.normalize()?.parent?.toString().orEmpty(),
+            "-ScriptPath", scriptPath.toAbsolutePath().normalize().toString(),
+            "-LogFile", logFile.toAbsolutePath().normalize().toString(),
+            "-RequiresElevation", if (requiresElevation) "1" else "0"
+        )
+        if (!expectedSha256.isNullOrBlank()) {
+            args.add("-ExpectedSha256")
+            args.add(expectedSha256.lowercase())
+        }
+        return args
+    }
+
+    internal fun buildWindowsInnoUpdateScript(): String {
+        val d = '$'
+        return """
+            param(
+                [Parameter(Mandatory = ${d}true)][int]${d}PidToWait,
+                [Parameter(Mandatory = ${d}true)][string]${d}SetupExe,
+                [string]${d}AppExe = '',
+                [string]${d}InstallDir = '',
+                [Parameter(Mandatory = ${d}true)][string]${d}ScriptPath,
+                [Parameter(Mandatory = ${d}true)][string]${d}LogFile,
+                [int]${d}RequiresElevation = 0,
+                [string]${d}ExpectedSha256 = ''
+            )
+            ${d}ErrorActionPreference = 'Stop'
+
+            function Write-UpdateLog([string]${d}message) {
+                try {
+                    ${d}logDir = Split-Path -Path ${d}LogFile -Parent
+                    if (${d}logDir -and -not (Test-Path -LiteralPath ${d}logDir)) {
+                        New-Item -ItemType Directory -Path ${d}logDir -Force | Out-Null
+                    }
+                    ${d}ts = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+                    Add-Content -LiteralPath ${d}LogFile -Value "[${d}ts] ${d}message" -Encoding UTF8 -ErrorAction SilentlyContinue
+                } catch {}
+            }
+
+            function Test-EasyAdbRunning([int]${d}targetPid, [string]${d}dirPrefix) {
+                ${d}mainAlive = ${d}null -ne (Get-Process -Id ${d}targetPid -ErrorAction SilentlyContinue)
+                ${d}siblingAlive = ${d}false
+                if (${d}dirPrefix) {
+                    try {
+                        ${d}siblings = Get-Process -Name 'EasyADB' -ErrorAction SilentlyContinue | Where-Object {
+                            ${d}_.Id -ne ${d}targetPid -and ${d}_.Path -and ${d}_.Path.StartsWith(${d}dirPrefix, [System.StringComparison]::OrdinalIgnoreCase)
+                        }
+                        if (${d}siblings) { ${d}siblingAlive = ${d}true }
+                    } catch {}
+                }
+                return (${d}mainAlive -or ${d}siblingAlive)
+            }
+
+            function Start-EasyAdbIfPresent([string]${d}preferredExe, [string]${d}preferredDir) {
+                ${d}exeToLaunch = ${d}null
+                if (-not [string]::IsNullOrWhiteSpace(${d}preferredExe) -and (Test-Path -LiteralPath ${d}preferredExe)) {
+                    ${d}exeToLaunch = ${d}preferredExe
+                } elseif (-not [string]::IsNullOrWhiteSpace(${d}preferredDir)) {
+                    ${d}dirExe = Join-Path ${d}preferredDir 'EasyADB.exe'
+                    if (Test-Path -LiteralPath ${d}dirExe) { ${d}exeToLaunch = ${d}dirExe }
+                }
+                if (-not ${d}exeToLaunch) {
+                    ${d}defaultExe = Join-Path ${d}env:ProgramFiles 'EasyADB\EasyADB.exe'
+                    if (Test-Path -LiteralPath ${d}defaultExe) { ${d}exeToLaunch = ${d}defaultExe }
+                }
+                if (${d}exeToLaunch) {
+                    Write-UpdateLog "Relaunching ${d}exeToLaunch"
+                    Start-Process -FilePath ${d}exeToLaunch
+                } else {
+                    Write-UpdateLog 'Relaunch skipped: EasyADB.exe not found'
+                }
+            }
+
+            try {
+                Write-UpdateLog "Starting Windows Inno Setup self-update from ${d}SetupExe (pid=${d}PidToWait, elevate=${d}RequiresElevation)"
+                ${d}installDirPrefix = if (-not [string]::IsNullOrWhiteSpace(${d}InstallDir)) {
+                    ${d}InstallDir.TrimEnd('\') + '\'
+                } else { '' }
+
+                for (${d}i = 0; ${d}i -lt 60; ${d}i++) {
+                    if (-not (Test-EasyAdbRunning ${d}PidToWait ${d}installDirPrefix)) { break }
+                    Start-Sleep -Milliseconds 500
+                }
+                if (Test-EasyAdbRunning ${d}PidToWait ${d}installDirPrefix) {
+                    Write-UpdateLog 'Timed out waiting for EasyADB processes to exit; aborting Inno Setup update'
+                    return
+                }
+                Start-Sleep -Milliseconds 500
+
+                if (-not [string]::IsNullOrWhiteSpace(${d}ExpectedSha256)) {
+                    ${d}actualHash = (Get-FileHash -LiteralPath ${d}SetupExe -Algorithm SHA256).Hash.ToLowerInvariant()
+                    if (${d}actualHash -ne ${d}ExpectedSha256.ToLowerInvariant()) {
+                        Write-UpdateLog "Inno Setup checksum mismatch before install: expected=${d}ExpectedSha256 actual=${d}actualHash"
+                        Start-EasyAdbIfPresent ${d}AppExe ${d}InstallDir
+                        return
+                    }
+                }
+
+                ${d}scopeArg = if (${d}RequiresElevation -ne 0) { '/ALLUSERS' } else { '/CURRENTUSER' }
+                ${d}innoArgs = @(
+                    '/SILENT',
+                    '/CLOSEAPPLICATIONS',
+                    '/FORCECLOSEAPPLICATIONS',
+                    '/NORESTART',
+                    '/SUPPRESSMSGBOXES',
+                    ${d}scopeArg
+                )
+                if (-not [string]::IsNullOrWhiteSpace(${d}InstallDir)) {
+                    ${d}innoArgs += ('/DIR="{0}"' -f ${d}InstallDir)
+                }
+
+                ${d}isElevated = ([System.Security.Principal.WindowsPrincipal][System.Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+                    [System.Security.Principal.WindowsBuiltInRole]::Administrator
+                )
+                ${d}startParams = @{
+                    FilePath     = ${d}SetupExe
+                    ArgumentList = ${d}innoArgs
+                    Wait         = ${d}true
+                    PassThru     = ${d}true
+                }
+                if ((${d}RequiresElevation -ne 0) -and -not ${d}isElevated) {
+                    ${d}startParams['Verb'] = 'RunAs'
+                }
+                Write-UpdateLog ("Launching Inno Setup " + (${d}innoArgs -join ' '))
+                try {
+                    ${d}proc = Start-Process @startParams
+                } catch {
+                    ${d}launchErr = ${d}_.Exception.Message
+                    Write-UpdateLog "Inno Setup launch cancelled or failed: ${d}launchErr"
+                    Start-EasyAdbIfPresent ${d}AppExe ${d}InstallDir
+                    return
+                }
+                ${d}exitCode = ${d}proc.ExitCode
+                Write-UpdateLog "Inno Setup exited with code ${d}exitCode"
+
+                if (${d}exitCode -eq 0) {
+                    Start-Sleep -Milliseconds 400
+                    Start-EasyAdbIfPresent ${d}AppExe ${d}InstallDir
+                } else {
+                    Write-UpdateLog "Inno Setup did not succeed (exitCode=${d}exitCode); recovering previous EasyADB instance"
+                    Start-EasyAdbIfPresent ${d}AppExe ${d}InstallDir
+                }
+            } catch {
+                ${d}errMsg = ${d}_.Exception.Message
+                Write-UpdateLog "Windows Inno Setup self-update failed: ${d}errMsg"
+                Start-EasyAdbIfPresent ${d}AppExe ${d}InstallDir
+            } finally {
+                Remove-Item -LiteralPath ${d}ScriptPath -Force -ErrorAction SilentlyContinue
+            }
+        """.trimIndent() + "\n"
     }
 
     private fun launchWindowsSelfUpdater(
@@ -628,40 +1831,72 @@ internal object AppUpdater {
         exeName: String,
         stagingDir: Path
     ) {
+        Files.createDirectories(updatesDir)
         val scriptPath = Files.createTempFile("easyadb-update-", ".ps1")
-        val script = """
-            param()
-            ${'$'}ErrorActionPreference = 'Stop'
-            ${'$'}pidToWait = $pid
-            for (${'$'}i = 0; ${'$'}i -lt 60; ${'$'}i++) {
-                if (-not (Get-Process -Id ${'$'}pidToWait -ErrorAction SilentlyContinue)) { break }
-                Start-Sleep -Milliseconds 500
-            }
-            Start-Sleep -Milliseconds 400
-            ${'$'}src = '${sourceDir.toString().replace("'", "''")}'
-            ${'$'}dst = '${targetDir.toString().replace("'", "''")}'
-            ${'$'}stg = '${stagingDir.toString().replace("'", "''")}'
-            for (${'$'}attempt = 0; ${'$'}attempt -lt 5; ${'$'}attempt++) {
-                try {
-                    Copy-Item -Path (Join-Path ${'$'}src '*') -Destination ${'$'}dst -Recurse -Force
-                    break
-                } catch {
-                    Start-Sleep -Milliseconds 800
-                    if (${'$'}attempt -eq 4) { throw }
-                }
-            }
-            Start-Process -FilePath (Join-Path ${'$'}dst '$exeName')
-            Remove-Item -Path ${'$'}stg -Recurse -Force -ErrorAction SilentlyContinue
-            Remove-Item -Path '${scriptPath.toString().replace("'", "''")}' -Force -ErrorAction SilentlyContinue
-        """.trimIndent()
-        Files.writeString(scriptPath, script)
-        ProcessBuilder(
-            "powershell.exe",
-            "-NoProfile",
-            "-ExecutionPolicy", "Bypass",
-            "-WindowStyle", "Hidden",
-            "-File", scriptPath.toString()
-        ).start()
+        val logFile = updatesDir.resolve("last-update.log").normalize()
+        writePowerShellScript(scriptPath, buildWindowsPortableUpdateScript())
+        launchPowerShellScript(
+            scriptPath = scriptPath,
+            args = buildWindowsPortableUpdateArgs(
+                pid = pid,
+                sourceDir = sourceDir,
+                targetDir = targetDir,
+                exeName = exeName,
+                stagingDir = stagingDir,
+                scriptPath = scriptPath,
+                logFile = logFile
+            )
+        )
+    }
+
+    private fun launchWindowsMsiSelfUpdater(
+        pid: Long,
+        msiFile: Path,
+        appExePath: Path?,
+        requiresElevation: Boolean,
+        expectedSha256: String?
+    ) {
+        Files.createDirectories(updatesDir)
+        val scriptPath = Files.createTempFile("easyadb-msi-update-", ".ps1")
+        val logFile = updatesDir.resolve("last-update.log").normalize()
+        writePowerShellScript(scriptPath, buildWindowsMsiUpdateScript())
+        launchPowerShellScript(
+            scriptPath = scriptPath,
+            args = buildWindowsMsiUpdateArgs(
+                pid = pid,
+                msiFile = msiFile,
+                appExePath = appExePath,
+                scriptPath = scriptPath,
+                logFile = logFile,
+                requiresElevation = requiresElevation,
+                expectedSha256 = expectedSha256
+            )
+        )
+    }
+
+    private fun launchWindowsInnoSelfUpdater(
+        pid: Long,
+        setupExe: Path,
+        appExePath: Path?,
+        requiresElevation: Boolean,
+        expectedSha256: String?
+    ) {
+        Files.createDirectories(updatesDir)
+        val scriptPath = Files.createTempFile("easyadb-inno-update-", ".ps1")
+        val logFile = updatesDir.resolve("last-update.log").normalize()
+        writePowerShellScript(scriptPath, buildWindowsInnoUpdateScript())
+        launchPowerShellScript(
+            scriptPath = scriptPath,
+            args = buildWindowsInnoUpdateArgs(
+                pid = pid,
+                setupExe = setupExe,
+                appExePath = appExePath,
+                scriptPath = scriptPath,
+                logFile = logFile,
+                requiresElevation = requiresElevation,
+                expectedSha256 = expectedSha256
+            )
+        )
     }
 
     internal fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
@@ -673,12 +1908,58 @@ internal object AppUpdater {
         stagingDir: Path,
         scriptPath: Path,
         logFile: Path,
-        isDmg: Boolean
+        isDmg: Boolean,
+        requiresAdmin: Boolean = false,
+        expectedSha256: String? = null
     ): String {
         val targetDir = targetApp.parent
             ?: throw IOException("Cannot locate parent directory for $targetApp")
         val appName = targetApp.fileName.toString()
         val isDmgFlag = if (isDmg) "1" else "0"
+        val shaLiteral = expectedSha256?.lowercase().orEmpty()
+        val replaceBlock = if (requiresAdmin) {
+            // Avoid writing any mutable script file in user-writable staging storage before elevation.
+            // Pass an inline immutable command directly to /bin/sh -c via osascript with strict target validation.
+            """
+            if ! /usr/bin/osascript \
+              -e 'on run argv' \
+              -e 'set cmd to "set -eu; SRC_APP=\"${'$'}1\"; TARGET_APP=\"${'$'}2\"; TARGET_DIR=\"${'$'}3\"; APP_NAME=\"${'$'}4\"; case \"${'$'}TARGET_APP\" in /*.app) ;; *) echo Invalid target app >&2; exit 1 ;; esac; case \"${'$'}TARGET_APP\" in *..*) echo Invalid target app >&2; exit 1 ;; esac; [ -f \"${'$'}SRC_APP/Contents/Info.plist\" ] || { echo Invalid app bundle >&2; exit 1; }; NEW_APP=\"${'$'}TARGET_DIR/.${'$'}{APP_NAME}.new.${'$'}${'$'}\"; BACKUP_APP=\"${'$'}TARGET_DIR/.${'$'}{APP_NAME}.old.${'$'}${'$'}\"; cleanup_swap() { [ -n \"${'$'}{NEW_APP:-}\" ] && rm -rf \"${'$'}NEW_APP\" 2>/dev/null || true; }; trap cleanup_swap EXIT; rm -rf \"${'$'}NEW_APP\" \"${'$'}BACKUP_APP\"; ditto \"${'$'}SRC_APP\" \"${'$'}NEW_APP\"; xattr -dr com.apple.quarantine \"${'$'}NEW_APP\" 2>/dev/null || true; if [ -e \"${'$'}TARGET_APP\" ]; then mv \"${'$'}TARGET_APP\" \"${'$'}BACKUP_APP\"; fi; if mv \"${'$'}NEW_APP\" \"${'$'}TARGET_APP\"; then NEW_APP=\"\"; rm -rf \"${'$'}BACKUP_APP\" || true; else echo Failed to move updated app into place, rolling back >&2; if [ -e \"${'$'}BACKUP_APP\" ] && [ ! -e \"${'$'}TARGET_APP\" ]; then mv \"${'$'}BACKUP_APP\" \"${'$'}TARGET_APP\" || true; fi; exit 1; fi"' \
+              -e 'do shell script ("/bin/sh -c " & quoted form of cmd & " easyadb-swap " & quoted form of (item 1 of argv) & " " & quoted form of (item 2 of argv) & " " & quoted form of (item 3 of argv) & " " & quoted form of (item 4 of argv)) with administrator privileges' \
+              -e 'end run' \
+              -- "${'$'}SRC_APP" "${'$'}TARGET_APP" "${'$'}TARGET_DIR" "${'$'}APP_NAME"; then
+              echo "Admin replacement cancelled or failed; relaunching previous app if present"
+              if [ -d "${'$'}TARGET_APP" ]; then
+                open -n "${'$'}TARGET_APP" || open "${'$'}TARGET_APP" || true
+              fi
+              exit 1
+            fi
+            """.trimIndent()
+        } else {
+            """
+            NEW_APP="${'$'}TARGET_DIR/.${'$'}{APP_NAME}.new.${'$'}${'$'}"
+            BACKUP_APP="${'$'}TARGET_DIR/.${'$'}{APP_NAME}.old.${'$'}${'$'}"
+            rm -rf "${'$'}NEW_APP" "${'$'}BACKUP_APP"
+
+            ditto "${'$'}SRC_APP" "${'$'}NEW_APP"
+            xattr -dr com.apple.quarantine "${'$'}NEW_APP" 2>/dev/null || true
+
+            if [ -e "${'$'}TARGET_APP" ]; then
+              mv "${'$'}TARGET_APP" "${'$'}BACKUP_APP"
+            fi
+
+            if mv "${'$'}NEW_APP" "${'$'}TARGET_APP"; then
+              NEW_APP=""
+              rm -rf "${'$'}BACKUP_APP" || true
+            else
+              echo "Failed to move updated app into place, rolling back"
+              if [ -e "${'$'}BACKUP_APP" ] && [ ! -e "${'$'}TARGET_APP" ]; then
+                mv "${'$'}BACKUP_APP" "${'$'}TARGET_APP" || true
+              fi
+              rm -rf "${'$'}NEW_APP" || true
+              exit 1
+            fi
+            """.trimIndent()
+        }
         return """
             #!/bin/sh
             set -eu
@@ -690,10 +1971,11 @@ internal object AppUpdater {
             STAGING_DIR=${shellQuote(stagingDir.toAbsolutePath().normalize().toString())}
             SCRIPT_PATH=${shellQuote(scriptPath.toAbsolutePath().normalize().toString())}
             LOG_FILE=${shellQuote(logFile.toAbsolutePath().normalize().toString())}
+            EXPECTED_SHA256=${shellQuote(shaLiteral)}
 
             mkdir -p "$(dirname "${'$'}LOG_FILE")"
             exec >>"${'$'}LOG_FILE" 2>&1
-            echo "[$(date '+%Y-%m-%d %H:%M:%S')] Starting macOS self-update for ${'$'}TARGET_APP from ${'$'}PKG"
+            echo "[$(date '+%Y-%m-%d %H:%M:%S')] Starting macOS self-update for ${'$'}TARGET_APP from ${'$'}PKG (admin=$requiresAdmin)"
 
             MOUNT_DIR=""
             NEW_APP=""
@@ -725,6 +2007,17 @@ internal object AppUpdater {
             fi
             sleep 0.4
 
+            if [ -n "${'$'}EXPECTED_SHA256" ]; then
+              ACTUAL_SHA256="$(shasum -a 256 "${'$'}PKG" | awk '{print tolower(${'$'}1)}')"
+              if [ "${'$'}ACTUAL_SHA256" != "${'$'}EXPECTED_SHA256" ]; then
+                echo "Package checksum mismatch before install: expected=${'$'}EXPECTED_SHA256 actual=${'$'}ACTUAL_SHA256"
+                if [ -d "${'$'}TARGET_APP" ]; then
+                  open -n "${'$'}TARGET_APP" || open "${'$'}TARGET_APP" || true
+                fi
+                exit 1
+              fi
+            fi
+
             mkdir -p "${'$'}STAGING_DIR"
             SRC_APP=""
             if [ "$isDmgFlag" = "1" ]; then
@@ -747,33 +2040,28 @@ internal object AppUpdater {
               fi
             fi
 
-            if [ -z "${'$'}SRC_APP" ] || [ ! -d "${'$'}SRC_APP" ]; then
-              echo "Could not locate .app bundle inside ${'$'}PKG"
+            if [ -z "${'$'}SRC_APP" ] || [ ! -d "${'$'}SRC_APP" ] || [ ! -f "${'$'}SRC_APP/Contents/Info.plist" ]; then
+              echo "Could not locate valid .app bundle inside ${'$'}PKG"
               exit 1
             fi
 
-            NEW_APP="${'$'}TARGET_DIR/.${'$'}{APP_NAME}.new.${'$'}${'$'}"
-            BACKUP_APP="${'$'}TARGET_DIR/.${'$'}{APP_NAME}.old.${'$'}${'$'}"
-            rm -rf "${'$'}NEW_APP" "${'$'}BACKUP_APP"
-
-            ditto "${'$'}SRC_APP" "${'$'}NEW_APP"
-            xattr -dr com.apple.quarantine "${'$'}NEW_APP" 2>/dev/null || true
-
-            if [ -e "${'$'}TARGET_APP" ]; then
-              mv "${'$'}TARGET_APP" "${'$'}BACKUP_APP"
+            HOST_ARCH="$(uname -m)"
+            SRC_BIN="$(find "${'$'}SRC_APP/Contents/MacOS" -maxdepth 1 -type f -perm -111 | head -n 1 || true)"
+            if [ -n "${'$'}SRC_BIN" ] && command -v lipo >/dev/null 2>&1; then
+              BIN_ARCHS="$(lipo -archs "${'$'}SRC_BIN" 2>/dev/null || true)"
+              case " ${'$'}BIN_ARCHS " in
+                *" ${'$'}HOST_ARCH "*) ;;
+                *)
+                  echo "Architecture mismatch: host=${'$'}HOST_ARCH binary=${'$'}BIN_ARCHS; aborting without replacing ${'$'}TARGET_APP"
+                  if [ -d "${'$'}TARGET_APP" ]; then
+                    open -n "${'$'}TARGET_APP" || open "${'$'}TARGET_APP" || true
+                  fi
+                  exit 1
+                  ;;
+              esac
             fi
 
-            if mv "${'$'}NEW_APP" "${'$'}TARGET_APP"; then
-              NEW_APP=""
-              rm -rf "${'$'}BACKUP_APP" || true
-            else
-              echo "Failed to move updated app into place, rolling back"
-              if [ -e "${'$'}BACKUP_APP" ] && [ ! -e "${'$'}TARGET_APP" ]; then
-                mv "${'$'}BACKUP_APP" "${'$'}TARGET_APP" || true
-              fi
-              rm -rf "${'$'}NEW_APP" || true
-              exit 1
-            fi
+            ${replaceBlock.replace("\n", "\n            ")}
 
             if [ -n "${'$'}MOUNT_DIR" ]; then
               hdiutil detach "${'$'}MOUNT_DIR" -quiet || hdiutil detach "${'$'}MOUNT_DIR" -force -quiet || true
@@ -790,7 +2078,9 @@ internal object AppUpdater {
         packageFile: Path,
         targetApp: Path,
         stagingDir: Path,
-        isDmg: Boolean
+        isDmg: Boolean,
+        requiresAdmin: Boolean,
+        expectedSha256: String?
     ) {
         Files.createDirectories(updatesDir)
         val scriptPath = Files.createTempFile("easyadb-update-", ".sh")
@@ -802,7 +2092,159 @@ internal object AppUpdater {
             stagingDir = stagingDir,
             scriptPath = scriptPath,
             logFile = logFile,
-            isDmg = isDmg
+            isDmg = isDmg,
+            requiresAdmin = requiresAdmin,
+            expectedSha256 = expectedSha256
+        )
+        Files.writeString(scriptPath, script)
+        scriptPath.toFile().setExecutable(true, true)
+        ProcessBuilder(
+            "/bin/sh",
+            "-c",
+            "nohup /bin/sh ${shellQuote(scriptPath.toAbsolutePath().normalize().toString())} >/dev/null 2>&1 </dev/null &"
+        ).start()
+    }
+
+    internal fun buildLinuxPortableUpdateScript(
+        pid: Long,
+        sourceDir: Path,
+        targetDir: Path,
+        relativeExePath: String,
+        stagingDir: Path,
+        scriptPath: Path,
+        logFile: Path
+    ): String {
+        return """
+            #!/bin/sh
+            set -eu
+            PID=${shellQuote(pid.toString())}
+            SRC_DIR=${shellQuote(sourceDir.toAbsolutePath().normalize().toString())}
+            TARGET_DIR=${shellQuote(targetDir.toAbsolutePath().normalize().toString())}
+            REL_EXE=${shellQuote(relativeExePath)}
+            STAGING_DIR=${shellQuote(stagingDir.toAbsolutePath().normalize().toString())}
+            SCRIPT_PATH=${shellQuote(scriptPath.toAbsolutePath().normalize().toString())}
+            LOG_FILE=${shellQuote(logFile.toAbsolutePath().normalize().toString())}
+
+            mkdir -p "$(dirname "${'$'}LOG_FILE")"
+            exec >>"${'$'}LOG_FILE" 2>&1
+            echo "[$(date '+%Y-%m-%d %H:%M:%S')] Starting Linux portable self-update into ${'$'}TARGET_DIR"
+
+            NEW_STAGE="${'$'}TARGET_DIR/.easyadb-update.new.${'$'}${'$'}"
+            BACKUP_STAGE="${'$'}TARGET_DIR/.easyadb-update.old.${'$'}${'$'}"
+            SWAPPED_ITEMS=""
+
+            rollback() {
+              echo "Rolling back Linux portable update"
+              for rel in ${'$'}SWAPPED_ITEMS; do
+                if [ -e "${'$'}BACKUP_STAGE/${'$'}rel" ]; then
+                  rm -rf "${'$'}TARGET_DIR/${'$'}rel" || true
+                  mkdir -p "$(dirname "${'$'}TARGET_DIR/${'$'}rel")" || true
+                  mv "${'$'}BACKUP_STAGE/${'$'}rel" "${'$'}TARGET_DIR/${'$'}rel" || true
+                fi
+              done
+            }
+
+            cleanup() {
+              rm -rf "${'$'}NEW_STAGE" || true
+              rm -rf "${'$'}STAGING_DIR" || true
+              rm -f "${'$'}SCRIPT_PATH" || true
+            }
+            trap cleanup EXIT
+
+            if [ ! -f "${'$'}TARGET_DIR/lib/app/EasyADB.cfg" ] || [ ! -d "${'$'}TARGET_DIR/lib/runtime" ]; then
+              echo "Refusing Linux portable update: target directory lacks EasyADB installation markers"
+              exit 1
+            fi
+
+            i=0
+            while [ "${'$'}i" -lt 60 ]; do
+              if ! kill -0 "${'$'}PID" 2>/dev/null; then
+                break
+              fi
+              sleep 0.5
+              i=$((i + 1))
+            done
+            if kill -0 "${'$'}PID" 2>/dev/null; then
+              echo "Timed out waiting for PID ${'$'}PID to exit"
+              exit 1
+            fi
+            sleep 0.4
+
+            # Stage full new payload on the same filesystem first so disk-full/IO errors leave TARGET_DIR untouched.
+            rm -rf "${'$'}NEW_STAGE" "${'$'}BACKUP_STAGE"
+            mkdir -p "${'$'}NEW_STAGE" "${'$'}BACKUP_STAGE"
+
+            MANAGED_ITEMS=""
+            if [ -e "${'$'}SRC_DIR/${'$'}REL_EXE" ]; then
+              MANAGED_ITEMS="${'$'}MANAGED_ITEMS ${'$'}REL_EXE"
+            fi
+            if [ -d "${'$'}SRC_DIR/lib/app" ]; then
+              MANAGED_ITEMS="${'$'}MANAGED_ITEMS lib/app"
+            fi
+            if [ -d "${'$'}SRC_DIR/lib/runtime" ]; then
+              MANAGED_ITEMS="${'$'}MANAGED_ITEMS lib/runtime"
+            fi
+            if [ -f "${'$'}SRC_DIR/lib/libapplauncher.so" ]; then
+              MANAGED_ITEMS="${'$'}MANAGED_ITEMS lib/libapplauncher.so"
+            fi
+            if [ -f "${'$'}SRC_DIR/lib/EasyADB.png" ]; then
+              MANAGED_ITEMS="${'$'}MANAGED_ITEMS lib/EasyADB.png"
+            fi
+            if [ -f "${'$'}SRC_DIR/.portable" ]; then
+              if [ -d "${'$'}TARGET_DIR/.portable" ]; then
+                echo "Skipping .portable marker update: existing target .portable is a directory"
+              else
+                MANAGED_ITEMS="${'$'}MANAGED_ITEMS .portable"
+              fi
+            fi
+
+            for rel in ${'$'}MANAGED_ITEMS; do
+              mkdir -p "$(dirname "${'$'}NEW_STAGE/${'$'}rel")"
+              cp -a "${'$'}SRC_DIR/${'$'}rel" "${'$'}NEW_STAGE/${'$'}rel"
+            done
+
+            for rel in ${'$'}MANAGED_ITEMS; do
+              if [ -e "${'$'}TARGET_DIR/${'$'}rel" ]; then
+                mkdir -p "$(dirname "${'$'}BACKUP_STAGE/${'$'}rel")"
+                if ! mv "${'$'}TARGET_DIR/${'$'}rel" "${'$'}BACKUP_STAGE/${'$'}rel"; then
+                  rollback
+                  exit 1
+                fi
+                SWAPPED_ITEMS="${'$'}SWAPPED_ITEMS ${'$'}rel"
+              fi
+              mkdir -p "$(dirname "${'$'}TARGET_DIR/${'$'}rel")"
+              if ! mv "${'$'}NEW_STAGE/${'$'}rel" "${'$'}TARGET_DIR/${'$'}rel"; then
+                rollback
+                exit 1
+              fi
+            done
+
+            rm -rf "${'$'}BACKUP_STAGE" || true
+            TARGET_EXE="${'$'}TARGET_DIR/${'$'}REL_EXE"
+            chmod +x "${'$'}TARGET_EXE" || true
+            nohup "${'$'}TARGET_EXE" >/dev/null 2>&1 </dev/null &
+            echo "[$(date '+%Y-%m-%d %H:%M:%S')] Linux portable self-update completed"
+        """.trimIndent() + "\n"
+    }
+
+    private fun launchLinuxPortableSelfUpdater(
+        pid: Long,
+        sourceDir: Path,
+        targetDir: Path,
+        relativeExePath: String,
+        stagingDir: Path
+    ) {
+        Files.createDirectories(updatesDir)
+        val scriptPath = Files.createTempFile("easyadb-linux-update-", ".sh")
+        val logFile = updatesDir.resolve("last-update.log").normalize()
+        val script = buildLinuxPortableUpdateScript(
+            pid = pid,
+            sourceDir = sourceDir,
+            targetDir = targetDir,
+            relativeExePath = relativeExePath,
+            stagingDir = stagingDir,
+            scriptPath = scriptPath,
+            logFile = logFile
         )
         Files.writeString(scriptPath, script)
         scriptPath.toFile().setExecutable(true, true)

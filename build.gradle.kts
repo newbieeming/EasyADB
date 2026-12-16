@@ -1,4 +1,8 @@
+import org.gradle.internal.jvm.Jvm
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
+import org.jetbrains.compose.desktop.application.tasks.AbstractJLinkTask
+import org.jetbrains.compose.desktop.application.tasks.AbstractJPackageTask
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 
@@ -34,7 +38,6 @@ dependencies {
     implementation("com.google.zxing:core:3.5.3")
     implementation("org.apache.commons:commons-compress:1.28.0")
     implementation("org.jetbrains.kotlin:kotlin-stdlib:${properties["kotlin.version"]}")
-    implementation("org.jetbrains.kotlin:kotlin-reflect:${properties["kotlin.version"]}")
 
     // 文件选择
     implementation("io.github.vinceglb:filekit-core:0.10.0")
@@ -77,7 +80,10 @@ compose.desktop {
         }
 
         nativeDistributions {
-            modules("java.compiler", "java.instrument", "java.management", "jdk.crypto.ec", "jdk.unsupported")
+            // Compose Desktop includes java.base, java.desktop (requires java.prefs/java.xml/java.datatransfer),
+            // java.logging, and jdk.crypto.ec by default. java.compiler and java.instrument (optional coroutine
+            // debug agent only) are unused at runtime and excluded to reduce bundled JRE size.
+            modules("java.management", "jdk.crypto.ec", "jdk.unsupported")
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
             packageName = appName
             packageVersion = appVersion
@@ -121,16 +127,234 @@ val hostArch = when (System.getProperty("os.arch").lowercase()) {
 }
 val portableDir = layout.buildDirectory.dir("compose/binaries/main-release/portable")
 val releaseAppDir = layout.buildDirectory.dir("compose/binaries/main-release/app")
+val releaseMsiDir = layout.buildDirectory.dir("compose/binaries/main-release/msi")
+val releaseInnoDir = layout.buildDirectory.dir("compose/binaries/main-release/inno")
+
+val preparePortableMarker = tasks.register("preparePortableMarker") {
+    group = "compose desktop"
+    description = "Generates the .portable marker file packaged exclusively into portable archives."
+    val markerFile = layout.buildDirectory.file("compose/tmp/portable-marker/.portable")
+    outputs.file(markerFile)
+    doLast {
+        val file = markerFile.get().asFile
+        file.parentFile.mkdirs()
+        file.writeText("EasyADB portable distribution marker\n", Charsets.UTF_8)
+    }
+}
+
+tasks.withType<AbstractJLinkTask>().configureEach {
+    // Compose Desktop already defaults stripDebug, noHeaderFiles, noManPages, and stripNativeCommands to true.
+    stripJreFonts.set(true)
+    val compressFlag = if (JavaVersion.current() >= JavaVersion.VERSION_21) "--compress=zip-6" else "--compress=2"
+    freeArgs.add(compressFlag)
+}
+
+fun runExternalCommandChecked(
+    command: List<String>,
+    workingDir: File = projectDir,
+    extraPathDirs: List<File> = emptyList(),
+    logger: org.gradle.api.logging.Logger
+) {
+    val pb = ProcessBuilder(command)
+        .directory(workingDir)
+        .redirectErrorStream(true)
+    if (extraPathDirs.isNotEmpty()) {
+        val env = pb.environment()
+        val pathKey = env.keys.firstOrNull { it.equals("PATH", ignoreCase = true) } ?: "PATH"
+        val existingPath = env[pathKey].orEmpty()
+        val prefix = extraPathDirs.joinToString(File.pathSeparator) { it.absolutePath }
+        env[pathKey] = if (existingPath.isBlank()) prefix else "$prefix${File.pathSeparator}$existingPath"
+    }
+    val process = pb.start()
+    process.inputStream.bufferedReader().useLines { lines ->
+        lines.forEach { logger.lifecycle(it) }
+    }
+    val exitCode = process.waitFor()
+    if (exitCode != 0) {
+        throw GradleException("Command failed with exit code $exitCode: ${command.joinToString(" ")}")
+    }
+}
 
 when {
     hostOsName.contains("win") -> {
         tasks.register<Zip>("packageReleasePortable") {
             group = "compose desktop"
             description = "Packages a portable Windows ZIP archive from the release app image."
-            dependsOn("createReleaseDistributable")
+            dependsOn("createReleaseDistributable", preparePortableMarker)
             from(releaseAppDir)
+            from(preparePortableMarker.map { it.outputs.files.singleFile }) {
+                into(appName)
+            }
             destinationDirectory.set(portableDir)
             archiveFileName.set("${appName}-${appVersion}-windows-${hostArch}-portable.zip")
+        }
+
+        tasks.register("packageReleaseCustomMsi") {
+            group = "compose desktop"
+            description = "Packages an optimized Windows MSI with no-reboot WiX overrides and embedded zh-CN/zh-TW transforms."
+            dependsOn("createReleaseDistributable")
+            dependsOn(rootProject.tasks.matching { it.name == "unzipWix" })
+
+            val appImageProvider = releaseAppDir.map { it.dir(appName) }
+            val packagingWinDir = layout.projectDirectory.dir("packaging/windows")
+            val iconProvider = layout.projectDirectory.file("launcher/logo.ico")
+            val stagedResourcesDir = layout.buildDirectory.dir("compose/tmp/customMsiResources")
+            val expectedMsiFile = releaseMsiDir.map { it.file("${appName}-${appVersion}.msi") }
+
+            inputs.dir(appImageProvider)
+            inputs.dir(packagingWinDir)
+            inputs.file(iconProvider)
+            outputs.file(expectedMsiFile)
+
+            doLast {
+                val jpackageExe = File(Jvm.current().javaHome, "bin/jpackage.exe")
+                if (!jpackageExe.isFile) {
+                    throw GradleException("jpackage.exe not found at: ${jpackageExe.absolutePath}")
+                }
+
+                val appImageDir = appImageProvider.get().asFile
+                if (!appImageDir.isDirectory) {
+                    throw GradleException("Release app image not found at: ${appImageDir.absolutePath}")
+                }
+
+                // Stage only main.wxs + MsiInstallerStrings_en.wxl so JDK 21 jpackage builds a clean en-US (1033)
+                // base MSI without promoting custom MsiInstallerStrings_zh_TW.wxl ahead of en-us in -cultures:.
+                val stagedDir = stagedResourcesDir.get().asFile
+                if (stagedDir.exists()) {
+                    stagedDir.deleteRecursively()
+                }
+                stagedDir.mkdirs()
+                project.file("packaging/windows/main.wxs").copyTo(File(stagedDir, "main.wxs"), overwrite = true)
+                project.file("packaging/windows/MsiInstallerStrings_en.wxl")
+                    .copyTo(File(stagedDir, "MsiInstallerStrings_en.wxl"), overwrite = true)
+
+                val msiOutDir = releaseMsiDir.get().asFile
+                msiOutDir.mkdirs()
+                msiOutDir.listFiles()
+                    ?.filter { it.isFile && it.extension.equals("msi", ignoreCase = true) }
+                    ?.forEach { it.delete() }
+
+                val wixDirCandidates = listOfNotNull(
+                    (tasks.findByName("packageReleaseMsi") as? AbstractJPackageTask)?.wixToolsetDir?.orNull?.asFile,
+                    System.getenv("WIX_PATH")?.takeIf { it.isNotBlank() }?.let(::File),
+                    rootProject.layout.buildDirectory.dir("wix311").get().asFile
+                ).filter { it.isDirectory }.distinctBy { it.canonicalPath }
+
+                // Match official Windows CI (en-US) default vendor ("Unknown") and omit --win-upgrade-uuid so both CI
+                // and local dev builds generate the exact same deterministic UpgradeCode as official 2.0.5/2.0.6 MSIs.
+                runExternalCommandChecked(
+                    command = listOf(
+                        jpackageExe.absolutePath,
+                        "-J-Duser.language=en",
+                        "-J-Duser.country=US",
+                        "--type", "msi",
+                        "--app-image", appImageDir.absolutePath,
+                        "--name", appName,
+                        "--app-version", appVersion,
+                        "--win-menu",
+                        "--win-shortcut",
+                        "--icon", iconProvider.asFile.absolutePath,
+                        "--resource-dir", stagedDir.absolutePath,
+                        "--dest", msiOutDir.absolutePath
+                    ),
+                    extraPathDirs = wixDirCandidates,
+                    logger = logger
+                )
+
+                val msiFile = expectedMsiFile.get().asFile.takeIf { it.isFile }
+                    ?: msiOutDir.listFiles()?.firstOrNull { it.isFile && it.extension.equals("msi", ignoreCase = true) }
+                    ?: throw GradleException("Expected MSI output not found in ${msiOutDir.absolutePath}")
+
+                val embedScript = project.file("packaging/windows/embed-msi-transforms.ps1")
+                runExternalCommandChecked(
+                    command = listOf(
+                        "powershell.exe",
+                        "-NoProfile",
+                        "-ExecutionPolicy", "Bypass",
+                        "-File", embedScript.absolutePath,
+                        "-MsiPath", msiFile.absolutePath
+                    ),
+                    logger = logger
+                )
+
+                logger.lifecycle("Optimized multi-language MSI written to ${msiFile.canonicalPath}")
+            }
+        }
+
+        // Route standard packageReleaseMsi through packageReleaseCustomMsi so unpatched reboot-prompting MSIs
+        // can never accidentally overwrite the release output directory.
+        tasks.matching { it.name == "packageReleaseMsi" }.configureEach {
+            dependsOn("packageReleaseCustomMsi")
+            enabled = false
+        }
+
+        tasks.register("packageReleaseInnoSetup") {
+            group = "compose desktop"
+            description = "Packages a compressed multi-language Windows Inno Setup installer (.exe) from the release app image."
+            dependsOn("createReleaseDistributable")
+
+            val appImageProvider = releaseAppDir.map { it.dir(appName) }
+            val issScriptProvider = layout.projectDirectory.file("packaging/windows/EasyADB.iss")
+            val langsDirProvider = layout.projectDirectory.dir("packaging/windows/inno-langs")
+            val iconProvider = layout.projectDirectory.file("launcher/logo.ico")
+            val expectedExeFile = releaseInnoDir.map { it.file("${appName}-${appVersion}-windows-${hostArch}-setup.exe") }
+
+            inputs.dir(appImageProvider)
+            inputs.file(issScriptProvider)
+            inputs.dir(langsDirProvider)
+            inputs.file(iconProvider)
+            outputs.file(expectedExeFile)
+
+            doLast {
+                val envIscc = System.getenv("INNO_SETUP_ISCC")?.takeIf { it.isNotBlank() }?.let(::File)
+                val pathIscc = System.getenv("PATH")
+                    ?.split(File.pathSeparatorChar)
+                    ?.map { File(it.trim('"'), "ISCC.exe") }
+                    ?.firstOrNull { it.isFile }
+                val defaultIsccCandidates = listOfNotNull(
+                    envIscc,
+                    pathIscc,
+                    File("C:\\Program Files (x86)\\Inno Setup 6\\ISCC.exe"),
+                    File("C:\\Program Files\\Inno Setup 6\\ISCC.exe"),
+                    System.getenv("LOCALAPPDATA")?.takeIf { it.isNotBlank() }
+                        ?.let { File(it, "Programs\\Inno Setup 6\\ISCC.exe") }
+                )
+                val isccExe = defaultIsccCandidates.firstOrNull { it.isFile }
+                    ?: throw GradleException(
+                        "Inno Setup 6 compiler (ISCC.exe) not found. Install Inno Setup 6 or set INNO_SETUP_ISCC."
+                    )
+
+                val appImageDir = appImageProvider.get().asFile
+                if (!appImageDir.isDirectory) {
+                    throw GradleException("Release app image not found at: ${appImageDir.absolutePath}")
+                }
+
+                val outDir = releaseInnoDir.get().asFile
+                outDir.mkdirs()
+                outDir.listFiles()
+                    ?.filter { it.isFile && it.extension.equals("exe", ignoreCase = true) }
+                    ?.forEach { it.delete() }
+
+                runExternalCommandChecked(
+                    command = listOf(
+                        isccExe.absolutePath,
+                        "/DAppName=$appName",
+                        "/DAppVersion=$appVersion",
+                        "/DAppArch=$hostArch",
+                        "/DSourceDir=${appImageDir.absolutePath}",
+                        "/DOutputDir=${outDir.absolutePath}",
+                        "/DAppIcon=${iconProvider.asFile.absolutePath}",
+                        issScriptProvider.asFile.absolutePath
+                    ),
+                    logger = logger
+                )
+
+                val exeFile = expectedExeFile.get().asFile
+                if (!exeFile.isFile) {
+                    throw GradleException("Expected Inno Setup output not found at ${exeFile.absolutePath}")
+                }
+                logger.lifecycle("Inno Setup installer written to ${exeFile.canonicalPath}")
+            }
         }
     }
     hostOsName.contains("mac") -> {
@@ -157,9 +381,12 @@ when {
         tasks.register<Tar>("packageReleasePortable") {
             group = "compose desktop"
             description = "Packages a portable Linux tar.gz archive from the release app image."
-            dependsOn("createReleaseDistributable")
+            dependsOn("createReleaseDistributable", preparePortableMarker)
             compression = Compression.GZIP
             from(releaseAppDir)
+            from(preparePortableMarker.map { it.outputs.files.singleFile }) {
+                into(appName)
+            }
             destinationDirectory.set(portableDir)
             archiveFileName.set("${appName}-${appVersion}-linux-${hostArch}-portable.tar.gz")
         }

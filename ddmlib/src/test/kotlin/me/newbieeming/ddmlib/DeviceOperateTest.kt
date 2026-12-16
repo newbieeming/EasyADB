@@ -280,6 +280,34 @@ class DeviceOperateTest {
         assertEquals("/system/bin/surfaceflinger --verbose", fallback[0].args)
     }
 
+    @Test
+    fun parseTcpIpPortStatusDistinguishesEnabledDisabledAndUnknown() {
+        assertEquals(TcpIpPortStatus.Enabled(5555), parseTcpIpPortStatus("service=5555\npersist="))
+        assertEquals(TcpIpPortStatus.Disabled, parseTcpIpPortStatus("service=-1\npersist=5555"))
+        assertEquals(TcpIpPortStatus.Disabled, parseTcpIpPortStatus("service=0\npersist=5555"))
+        assertEquals(TcpIpPortStatus.Enabled(5556), parseTcpIpPortStatus("service=\npersist=5556"))
+        assertEquals(TcpIpPortStatus.Disabled, parseTcpIpPortStatus("service=\npersist="))
+        assertEquals(TcpIpPortStatus.Disabled, parseTcpIpPortStatus("service=70000\npersist="))
+        assertEquals(TcpIpPortStatus.Unknown, parseTcpIpPortStatus(""))
+    }
+
+    @Test
+    fun queryTcpIpPortReadsLiveDevicePropertiesAndRejectsInvalidPorts() = runBlocking {
+        val enabledDevice = shellDevice { command, receiver, _ ->
+            assertTrue(command.contains("service.adb.tcp.port"))
+            assertTrue(command.contains("persist.adb.tcp.port"))
+            val bytes = "service=6666\npersist=\n".toByteArray()
+            receiver.addOutput(bytes, 0, bytes.size)
+            receiver.flush()
+        }
+        assertEquals(TcpIpPortStatus.Enabled(6666), DeviceOperate.queryTcpIpPort(enabledDevice))
+        assertEquals(TcpIpPortStatus.Unknown, DeviceOperate.queryTcpIpPort(null))
+
+        assertFailsWith<IllegalArgumentException> { DeviceOperate.tcpip(0, enabledDevice) }
+        assertFailsWith<IllegalArgumentException> { DeviceOperate.tcpip(65536, enabledDevice) }
+        Unit
+    }
+
     private fun screenshotDevice(rawImage: RawImage?): IDevice = Proxy.newProxyInstance(
         IDevice::class.java.classLoader,
         arrayOf(IDevice::class.java)

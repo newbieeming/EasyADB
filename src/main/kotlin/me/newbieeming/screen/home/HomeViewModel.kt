@@ -12,30 +12,46 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import me.newbieeming.ddmlib.ClipboardUtil
 import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.ddmlib.DeviceOperate
+import me.newbieeming.ddmlib.TcpIpPortStatus
 import me.newbieeming.base.BaseViewModel
+import me.newbieeming.util.PreferencesUtil
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_WIRELESS_DEBUG_PORT
 import me.newbieeming.util.ScreenshotHelper
 import me.newbieeming.ddmlib.DeviceOperate.findCurrentActivity
 import me.newbieeming.ddmlib.Log
 import me.newbieeming.ddmlib.androidVersion
 import me.newbieeming.ddmlib.buildDate
 import me.newbieeming.ddmlib.buildType
+import me.newbieeming.ddmlib.ipAddress
 import me.newbieeming.ddmlib.socModel
 
 class HomeViewModel : BaseViewModel<HomeUiState>() {
 
     companion object {
         private const val TAG = "HomeViewModel"
+        const val DEFAULT_WIRELESS_PORT = 5555
+
+        internal fun loadRememberedWirelessPort(): Int =
+            PreferencesUtil.get(PREFERENCES_WIRELESS_DEBUG_PORT, DEFAULT_WIRELESS_PORT)
+                .takeIf { it in 1..65535 } ?: DEFAULT_WIRELESS_PORT
     }
+
+    private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val toastEvents = _toastEvents.asSharedFlow()
 
     override val _uiState = MutableStateFlow(
         HomeUiState(
+            rememberedWirelessPort = loadRememberedWirelessPort(),
             keyEventList = listOf(
                 Triple(getString("key.taskList"), Icons.Default.ClearAll, 187),
                 Triple(getString("key.home"), Icons.Outlined.Home, 3),
@@ -66,7 +82,7 @@ class HomeViewModel : BaseViewModel<HomeUiState>() {
                 ),
                 HomeActionItem(
                     titleKey = "home.wifiAdb",
-                    icon = Icons.Outlined.BugReport,
+                    icon = Icons.Outlined.Wifi,
                     action = HomeAction.WIFI_ADB
                 ),
                 HomeActionItem(
@@ -125,6 +141,8 @@ class HomeViewModel : BaseViewModel<HomeUiState>() {
 
     private val pointerSettingSeq = java.util.concurrent.atomic.AtomicLong(0L)
     private val showTouchesSettingSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private val tcpIpSettingSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private val tcpIpInFlight = java.util.concurrent.atomic.AtomicBoolean(false)
 
     init {
         viewModelScope.launch(Dispatchers.IO) {
@@ -144,6 +162,7 @@ class HomeViewModel : BaseViewModel<HomeUiState>() {
             DeviceManager.device.collectLatest { device ->
                 val initialPointerSeq = pointerSettingSeq.incrementAndGet()
                 val initialTouchesSeq = showTouchesSettingSeq.incrementAndGet()
+                val initialTcpIpSeq = tcpIpSettingSeq.incrementAndGet()
                 val wireless = device != null &&
                     DeviceManager.connections.value.firstOrNull { it.device === device }?.wireless == true
                 _uiState.update {
@@ -157,6 +176,7 @@ class HomeViewModel : BaseViewModel<HomeUiState>() {
                         storage = null,
                         currentActivity = null,
                         isWireless = wireless,
+                        tcpIpStatus = TcpIpPortStatus.Unknown,
                         pointerLocation = false,
                         showTouches = false
                     )
@@ -184,14 +204,17 @@ class HomeViewModel : BaseViewModel<HomeUiState>() {
                             )
                         }
                     }
-                    val (pointerLocation, showTouches) = coroutineScope {
+                    val (pointerLocation, showTouches, tcpIpStatus) = coroutineScope {
                         val pointerDeferred = async {
                             DeviceOperate.queryShell("settings get system pointer_location", device).trim() == "1"
                         }
                         val touchesDeferred = async {
                             DeviceOperate.queryShell("settings get system show_touches", device).trim() == "1"
                         }
-                        pointerDeferred.await() to touchesDeferred.await()
+                        val tcpIpDeferred = async {
+                            queryTcpIpStatusWithRetry(device)
+                        }
+                        Triple(pointerDeferred.await(), touchesDeferred.await(), tcpIpDeferred.await())
                     }
                     if (DeviceManager.device.value === device) {
                         _uiState.update { current ->
@@ -205,6 +228,11 @@ class HomeViewModel : BaseViewModel<HomeUiState>() {
                                     showTouches
                                 } else {
                                     current.showTouches
+                                },
+                                tcpIpStatus = if (tcpIpSettingSeq.get() == initialTcpIpSeq) {
+                                    tcpIpStatus
+                                } else {
+                                    current.tcpIpStatus
                                 }
                             )
                         }
@@ -224,7 +252,17 @@ class HomeViewModel : BaseViewModel<HomeUiState>() {
             _uiState.update { it.copy(currentActivity = null) }
             return
         }
-        val target = uiState.value.device ?: return
+        val explicitTarget = when (event) {
+            is HomeUiEvent.SystemFeature.EnableWirelessPort -> event.target
+            is HomeUiEvent.SystemFeature.DisableWirelessPort -> event.target
+            is HomeUiEvent.SystemFeature.ConnectWirelessAddress -> event.target
+            is HomeUiEvent.SystemFeature.RefreshWirelessPort -> event.target
+            else -> null
+        }
+        val target = explicitTarget ?: uiState.value.device ?: return
+        if (explicitTarget != null && (DeviceManager.device.value !== explicitTarget || uiState.value.device !== explicitTarget)) {
+            return
+        }
         var settingSeq = 0L
         if (event is HomeUiEvent.Action.ExecuteAction && DeviceManager.device.value === target) {
             when (event.action) {
@@ -280,8 +318,178 @@ class HomeViewModel : BaseViewModel<HomeUiState>() {
     private suspend fun handleSystemFeatureEvent(event: HomeUiEvent.SystemFeature, target: IDevice) {
         when (event) {
             is HomeUiEvent.SystemFeature.OpenSettings -> DeviceOperate.openSettings(target)
-            is HomeUiEvent.SystemFeature.OpenWifiAdb -> DeviceOperate.tcpip(target = target)
+            is HomeUiEvent.SystemFeature.OpenWifiAdb -> handleEnableWirelessPort(uiState.value.rememberedWirelessPort, target)
+            is HomeUiEvent.SystemFeature.EnableWirelessPort -> handleEnableWirelessPort(event.port, target)
+            is HomeUiEvent.SystemFeature.DisableWirelessPort -> handleDisableWirelessPort(target)
+            is HomeUiEvent.SystemFeature.ConnectWirelessAddress -> handleConnectWirelessAddress(event.address, target)
+            is HomeUiEvent.SystemFeature.RefreshWirelessPort -> handleRefreshWirelessPort(target)
             is HomeUiEvent.SystemFeature.ScreenShot -> handleScreenShot(target)
+        }
+    }
+
+    private suspend fun handleEnableWirelessPort(port: Int, target: IDevice) {
+        if (port !in 1..65535) {
+            _toastEvents.tryEmit(getString("home.wirelessPort.invalidPort"))
+            return
+        }
+        if (DeviceManager.device.value !== target) return
+        if (!tcpIpInFlight.compareAndSet(false, true)) return
+        val seq = tcpIpSettingSeq.incrementAndGet()
+        val targetSerial = target.serialNumber
+        _uiState.update { it.copy(tcpIpBusy = true) }
+        try {
+            val freshIp = runCatching { ipAddress(target) }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+            if (DeviceManager.device.value !== target) return
+            val ip = freshIp ?: uiState.value.ipAddress?.takeIf { it.isNotBlank() }
+            DeviceOperate.tcpip(port, target)
+            PreferencesUtil.set(PREFERENCES_WIRELESS_DEBUG_PORT, port)
+            _uiState.update { current ->
+                val sameDevice = current.device?.serialNumber == targetSerial && tcpIpSettingSeq.get() == seq
+                current.copy(
+                    rememberedWirelessPort = port,
+                    ipAddress = if (sameDevice && freshIp != null) freshIp else current.ipAddress,
+                    tcpIpStatus = if (sameDevice) TcpIpPortStatus.Enabled(port) else current.tcpIpStatus
+                )
+            }
+            val message = if (ip != null) {
+                getString("home.wirelessPort.enabledWithAddress", port, "$ip:$port")
+            } else {
+                getString("home.wirelessPort.enabled", port)
+            }
+            _toastEvents.tryEmit(message)
+            DeviceManager.refreshDevices()
+            viewModelScope.launch(Dispatchers.IO) {
+                reconcileTcpIpPort(targetSerial, seq)
+            }
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: Exception) {
+            Log.e(TAG, "Could not enable wireless debug port $port", exception)
+            _toastEvents.tryEmit(
+                getString("home.wirelessPort.enableFailed", exception.message ?: exception.javaClass.simpleName)
+            )
+        } finally {
+            tcpIpInFlight.set(false)
+            _uiState.update { it.copy(tcpIpBusy = false) }
+        }
+    }
+
+    private suspend fun handleDisableWirelessPort(target: IDevice) {
+        if (DeviceManager.device.value !== target) return
+        if (!tcpIpInFlight.compareAndSet(false, true)) return
+        val seq = tcpIpSettingSeq.incrementAndGet()
+        val targetSerial = target.serialNumber
+        val wasWireless = uiState.value.isWireless
+        _uiState.update { it.copy(tcpIpBusy = true) }
+        try {
+            DeviceOperate.usb(target)
+            _uiState.update { current ->
+                val sameDevice = current.device?.serialNumber == targetSerial && tcpIpSettingSeq.get() == seq
+                current.copy(
+                    tcpIpStatus = if (sameDevice) TcpIpPortStatus.Disabled else current.tcpIpStatus
+                )
+            }
+            _toastEvents.tryEmit(getString("home.wirelessPort.disabled"))
+            DeviceManager.refreshDevices()
+            if (!wasWireless) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    reconcileTcpIpPort(targetSerial, seq)
+                }
+            }
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: Exception) {
+            Log.e(TAG, "Could not disable wireless debug port", exception)
+            _toastEvents.tryEmit(
+                getString("home.wirelessPort.disableFailed", exception.message ?: exception.javaClass.simpleName)
+            )
+        } finally {
+            tcpIpInFlight.set(false)
+            _uiState.update { it.copy(tcpIpBusy = false) }
+        }
+    }
+
+    private suspend fun handleConnectWirelessAddress(address: String, target: IDevice) {
+        if (DeviceManager.device.value !== target) return
+        if (!tcpIpInFlight.compareAndSet(false, true)) return
+        _uiState.update { it.copy(tcpIpBusy = true) }
+        try {
+            val output = DeviceManager.connectWireless(address)
+            _toastEvents.tryEmit(getString("wireless.connect.success", output))
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: Exception) {
+            Log.e(TAG, "Could not connect wireless address $address", exception)
+            _toastEvents.tryEmit(
+                getString("home.wirelessPort.connectFailed", exception.message ?: exception.javaClass.simpleName)
+            )
+        } finally {
+            tcpIpInFlight.set(false)
+            _uiState.update { it.copy(tcpIpBusy = false) }
+        }
+    }
+
+    private suspend fun handleRefreshWirelessPort(target: IDevice) {
+        val seq = tcpIpSettingSeq.get()
+        val (status, freshIp) = coroutineScope {
+            val statusDeferred = async { DeviceOperate.queryTcpIpPort(target) }
+            val ipDeferred = async {
+                runCatching { ipAddress(target) }
+                    .onFailure { if (it is CancellationException) throw it }
+                    .getOrNull()
+            }
+            statusDeferred.await() to ipDeferred.await()
+        }
+        if (DeviceManager.device.value !== target || tcpIpSettingSeq.get() != seq) return
+        _uiState.update { current ->
+            if (current.device === target && tcpIpSettingSeq.get() == seq) {
+                val updatedIp = when {
+                    freshIp != null && freshIp.isNotBlank() -> freshIp
+                    freshIp != null && status != TcpIpPortStatus.Unknown -> freshIp
+                    else -> current.ipAddress
+                }
+                current.copy(
+                    tcpIpStatus = status,
+                    ipAddress = updatedIp
+                )
+            } else {
+                current
+            }
+        }
+    }
+
+    private suspend fun queryTcpIpStatusWithRetry(device: IDevice, attempts: Int = 2): TcpIpPortStatus {
+        repeat(attempts) { index ->
+            if (DeviceManager.device.value !== device) return TcpIpPortStatus.Unknown
+            val status = DeviceOperate.queryTcpIpPort(device)
+            if (status != TcpIpPortStatus.Unknown) return status
+            if (index + 1 < attempts) delay(400)
+        }
+        return TcpIpPortStatus.Unknown
+    }
+
+    private suspend fun reconcileTcpIpPort(targetSerial: String, seq: Long) {
+        repeat(4) {
+            delay(500)
+            if (tcpIpSettingSeq.get() != seq) return
+            val active = DeviceManager.device.value ?: return@repeat
+            if (active.serialNumber != targetSerial) return@repeat
+            when (val status = DeviceOperate.queryTcpIpPort(active)) {
+                is TcpIpPortStatus.Enabled, TcpIpPortStatus.Disabled -> {
+                    _uiState.update { current ->
+                        if (current.device?.serialNumber == targetSerial && tcpIpSettingSeq.get() == seq) {
+                            current.copy(tcpIpStatus = status)
+                        } else {
+                            current
+                        }
+                    }
+                    return
+                }
+                TcpIpPortStatus.Unknown -> Unit
+            }
         }
     }
 
@@ -290,7 +498,7 @@ class HomeViewModel : BaseViewModel<HomeUiState>() {
             HomeAction.CURRENT_ACTIVITY -> handleFindCurrentActivity(target)
             HomeAction.REBOOT -> DeviceOperate.reboot(target)
             HomeAction.SCREENSHOT -> handleScreenShot(target)
-            HomeAction.WIFI_ADB -> DeviceOperate.tcpip(target = target)
+            HomeAction.WIFI_ADB -> handleEnableWirelessPort(uiState.value.rememberedWirelessPort, target)
             HomeAction.NATIVE_SETTINGS -> DeviceOperate.openSettings(target)
             HomeAction.CLEAR_LOGCAT -> DeviceOperate.logcatC(target)
             HomeAction.SHOW_STATUSBAR -> DeviceOperate.controlStatusbar(true, target)

@@ -25,15 +25,13 @@ import me.newbieeming.ddmlib.AdbTransfer
 import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.model.Environment
 import me.newbieeming.module.AdbConfiguration
-import me.newbieeming.module.AppUpdater
+import me.newbieeming.module.AppUpdateController
 import me.newbieeming.module.ManagedTool
 import me.newbieeming.module.ManagedTools
 import me.newbieeming.module.ToolInstallProgress
-import me.newbieeming.module.UpdateCheckResult
 import me.newbieeming.screenshotSaveAbsolutePath
 import me.newbieeming.theme.ThemePreset
 import me.newbieeming.util.PreferencesUtil
-import me.newbieeming.util.PreferencesUtil.PREFERENCES_LAST_UPDATE_CHECK_MS
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_LOADING_MIN_DURATION_MS
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_PLATFORM_TOOLS_LICENSE
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_SCREENSHOT_SAVE_ENABLED
@@ -146,9 +144,17 @@ internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
                     Config.setAutoCheckUpdates(event.enabled)
                     _uiState.update { it.copy(autoCheckUpdates = event.enabled) }
                 }
-                SettingsUiEvent.UpdateSettings.CheckNow -> checkForUpdates()
+                SettingsUiEvent.UpdateSettings.CheckNow -> {
+                    AppUpdateController.checkManually(
+                        currentVersion = Config.buildVersion,
+                        formatUpToDate = { version -> getString("settings.update.upToDate", version) },
+                        formatNoReleases = { getString("settings.update.noReleases") },
+                        formatAvailable = { version -> getString("settings.update.available", version) },
+                        formatFailed = { message -> getString("settings.update.checkFailed", message) }
+                    )
+                }
                 SettingsUiEvent.UpdateSettings.DismissDialog -> {
-                    _uiState.update { it.copy(availableUpdate = null) }
+                    AppUpdateController.dismissDialog()
                 }
                 SettingsUiEvent.DataManagement.ClearData -> {
                     val themesCleared = withContext(Dispatchers.IO) {
@@ -303,44 +309,5 @@ internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
             type = if (hostOs.isWindows) FileKitType.File("exe") else FileKitType.File()
         ) ?: return null
         return file.absolutePath()
-    }
-
-    private suspend fun checkForUpdates() {
-        if (uiState.value.checkingUpdate) return
-        _uiState.update { it.copy(checkingUpdate = true, updateStatusMessage = null, updateError = null) }
-        try {
-            when (val result = AppUpdater.checkForUpdates(Config.buildVersion)) {
-                is UpdateCheckResult.UpToDate -> {
-                    PreferencesUtil.set(PREFERENCES_LAST_UPDATE_CHECK_MS, System.currentTimeMillis())
-                    _uiState.update {
-                        it.copy(updateStatusMessage = getString("settings.update.upToDate", result.currentVersion))
-                    }
-                }
-                UpdateCheckResult.NoReleasesYet -> {
-                    PreferencesUtil.set(PREFERENCES_LAST_UPDATE_CHECK_MS, System.currentTimeMillis())
-                    _uiState.update {
-                        it.copy(updateStatusMessage = getString("settings.update.noReleases"))
-                    }
-                }
-                is UpdateCheckResult.UpdateAvailable -> {
-                    PreferencesUtil.set(PREFERENCES_LAST_UPDATE_CHECK_MS, System.currentTimeMillis())
-                    _uiState.update {
-                        it.copy(
-                            availableUpdate = result.info,
-                            updateStatusMessage = getString("settings.update.available", result.info.version)
-                        )
-                    }
-                }
-                is UpdateCheckResult.Error -> {
-                    _uiState.update {
-                        it.copy(updateError = getString("settings.update.checkFailed", result.message))
-                    }
-                }
-            }
-        } catch (e: CancellationException) {
-            throw e
-        } finally {
-            _uiState.update { it.copy(checkingUpdate = false) }
-        }
     }
 }

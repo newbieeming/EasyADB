@@ -255,11 +255,26 @@ object DeviceOperate {
         shell("am start -n com.android.settings/com.android.settings.Settings", target)
     }
 
-    suspend fun tcpip(port: Int = 5555, target: IDevice? = device) {
-        if (target != null) {
-            val executable = checkNotNull(DeviceManager.adbExecutablePath.value) { "ADB is not configured" }
-            AdbTransfer.tcpip(target, executable, port)
-        }
+    suspend fun tcpip(port: Int = 5555, target: IDevice? = device): String {
+        require(port in 1..65535) { "Port must be between 1 and 65535" }
+        val current = target ?: throw IOException("No device selected")
+        val executable = checkNotNull(DeviceManager.adbExecutablePath.value) { "ADB is not configured" }
+        return AdbTransfer.tcpip(current, executable, port)
+    }
+
+    suspend fun usb(target: IDevice? = device): String {
+        val current = target ?: throw IOException("No device selected")
+        val executable = checkNotNull(DeviceManager.adbExecutablePath.value) { "ADB is not configured" }
+        return AdbTransfer.usb(current, executable)
+    }
+
+    suspend fun queryTcpIpPort(target: IDevice? = device): TcpIpPortStatus {
+        val current = target ?: return TcpIpPortStatus.Unknown
+        val output = queryShell(
+            "printf 'service=%s\\npersist=%s\\n' \"\$(getprop service.adb.tcp.port)\" \"\$(getprop persist.adb.tcp.port)\"",
+            current
+        )
+        return parseTcpIpPortStatus(output)
     }
 
     /**
@@ -537,3 +552,27 @@ object DeviceOperate {
 }
 
 internal fun quoteShellArgument(value: String): String = "'${value.replace("'", "'\\''")}'"
+
+sealed interface TcpIpPortStatus {
+    data class Enabled(val port: Int) : TcpIpPortStatus
+    data object Disabled : TcpIpPortStatus
+    data object Unknown : TcpIpPortStatus
+}
+
+internal fun parseTcpIpPortStatus(output: String): TcpIpPortStatus {
+    var serviceValue: String? = null
+    var persistValue: String? = null
+    for (line in output.lineSequence()) {
+        when {
+            line.startsWith("service=") -> serviceValue = line.removePrefix("service=").trim()
+            line.startsWith("persist=") -> persistValue = line.removePrefix("persist=").trim()
+        }
+    }
+    val service = serviceValue ?: return TcpIpPortStatus.Unknown
+    if (service.isNotEmpty()) {
+        val port = service.toIntOrNull()?.takeIf { it in 1..65535 }
+        return if (port != null) TcpIpPortStatus.Enabled(port) else TcpIpPortStatus.Disabled
+    }
+    val persistPort = persistValue?.toIntOrNull()?.takeIf { it in 1..65535 }
+    return if (persistPort != null) TcpIpPortStatus.Enabled(persistPort) else TcpIpPortStatus.Disabled
+}

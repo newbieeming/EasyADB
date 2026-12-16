@@ -88,6 +88,11 @@ object PreferencesUtil {
     const val PREFERENCES_DEBUG_DEFAULT_TAB = "settings.debug.default_tab"
 
     /**
+     * 主页 - 无线调试端口记忆值（默认 5555）
+     */
+    const val PREFERENCES_WIRELESS_DEBUG_PORT = "home.wireless_debug_port"
+
+    /**
      * 调试 - 快捷指令输入框内容（JSON Map<uuid, value>）
      */
     const val PREFERENCES_DEBUG_SHORTCUT_INPUTS = "debug.shortcuts.input_values"
@@ -139,6 +144,12 @@ object PreferencesUtil {
      * 上次自动检查更新时间戳（ms）
      */
     const val PREFERENCES_LAST_UPDATE_CHECK_MS = "settings.update.last_check_ms"
+
+    /**
+     * 首页与应用页左右分栏比例（左侧占比）
+     */
+    const val PREFERENCES_HOME_SPLIT_RATIO = "layout.home.split_ratio"
+    const val PREFERENCES_APP_SPLIT_RATIO = "layout.app.split_ratio"
 
     /**
      * 窗口大小模式

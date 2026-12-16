@@ -41,9 +41,11 @@ import com.android.ddmlib.IDevice
 import kotlinx.coroutines.launch
 import me.newbieeming.LocalSnackbarHostState
 import me.newbieeming.LocalWindowActive
+import me.newbieeming.component.APP_DEFAULT_SPLIT_RATIO
 import me.newbieeming.component.DetailField
 import me.newbieeming.component.DesktopTooltip
 import me.newbieeming.component.PaneHeader
+import me.newbieeming.component.ResizableHorizontalSplitPane
 import me.newbieeming.component.TooltipIconButton
 import me.newbieeming.component.WorkspaceEmpty
 import me.newbieeming.component.WorkspaceSearch
@@ -60,6 +62,7 @@ import me.newbieeming.ddmlib.loadApkMetadata
 import me.newbieeming.ddmlib.loadInfo
 import me.newbieeming.screen.empty.EmptyScreen
 import me.newbieeming.theme.LocalDesktopTokens
+import me.newbieeming.util.PreferencesUtil
 
 @Composable
 fun AppScreen(
@@ -97,7 +100,7 @@ fun AppScreen(
             device = device,
             state = state,
             onEvent = viewModel::onEvent,
-            inlineDetails = maxWidth >= 800.dp && !taskPaneOpen,
+            inlineDetails = maxWidth >= 760.dp && !taskPaneOpen,
             taskPaneOpen = taskPaneOpen,
             onCloseTaskPane = onCloseTaskPane,
             onOpenFileLocation = { path -> onOpenFileLocation(device, path) }
@@ -183,9 +186,74 @@ private fun AppWorkspace(
         if (process != null) ProcessDetails(process, state.isRoot, { selectedKey = null }, operate)
     }
 
+    val loadingNames = !processes && state.isLoadingLabels
+    var splitFraction by remember {
+        mutableStateOf(
+            PreferencesUtil.get(
+                PreferencesUtil.PREFERENCES_APP_SPLIT_RATIO,
+                APP_DEFAULT_SPLIT_RATIO
+            ).takeIf { it.isFinite() && it in 0.05f..0.95f } ?: APP_DEFAULT_SPLIT_RATIO
+        )
+    }
+    val listState = rememberLazyListState()
+    val listPane: @Composable () -> Unit = {
+        val listModifier = Modifier.fillMaxSize().background(tokens.canvas)
+        val noResults = if (processes) running.isEmpty() else apps.isEmpty()
+        if (noResults) {
+            if (!state.isLoading) WorkspaceEmpty(
+                icon, uiString(if (loadingNames) "app.loadingNames" else "app.noResults"), modifier = listModifier
+            )
+            else Spacer(listModifier)
+        } else {
+            Box(listModifier) {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    state = listState,
+                    contentPadding = PaddingValues(vertical = 2.dp)
+                ) {
+                    if (processes) {
+                        items(running, key = { it.pid }) { entry ->
+                            AppRow(
+                                title = entry.name,
+                                subtitle = uiString("app.processSummary", entry.pid, entry.user),
+                                icon = icon,
+                                selected = entry.pid == selectedKey,
+                                onClick = {
+                                    if (taskPaneOpen) onCloseTaskPane()
+                                    selectedKey = entry.pid
+                                },
+                                trailing = uiString("app.processUsage", entry.cpu, entry.mem)
+                            )
+                            HorizontalDivider(thickness = 1.dp, color = tokens.rule.copy(alpha = 0.5f))
+                        }
+                    } else {
+                        items(apps, key = { it.packageName }) { entry ->
+                            val label = archives[entry]?.label
+                            AppRow(
+                                title = label ?: entry.packageName,
+                                subtitle = if (label == null) entry.path.takeIf { it.isNotBlank() } else entry.packageName,
+                                icon = icon,
+                                selected = entry.packageName == app?.packageName,
+                                onClick = {
+                                    if (taskPaneOpen) onCloseTaskPane()
+                                    selectedKey = entry.packageName
+                                    detailsDismissed = false
+                                }
+                            )
+                            HorizontalDivider(thickness = 1.dp, color = tokens.rule.copy(alpha = 0.5f))
+                        }
+                    }
+                }
+                VerticalScrollbar(
+                    adapter = rememberScrollbarAdapter(listState),
+                    modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 6.dp, horizontal = 3.dp)
+                )
+            }
+        }
+    }
+
     Column(Modifier.fillMaxSize().background(tokens.canvas)) {
         AppToolbar(state, onEvent)
-        val loadingNames = !processes && state.isLoadingLabels
         Box(Modifier.fillMaxWidth().height(2.dp), contentAlignment = Alignment.BottomCenter) {
             if (state.isLoading || loadingNames) {
                 LinearProgressIndicator(
@@ -198,68 +266,27 @@ private fun AppWorkspace(
             }
         }
         Box(Modifier.fillMaxWidth().weight(1f)) {
-            Row(Modifier.fillMaxSize()) {
-                val listModifier = Modifier.weight(1f).fillMaxHeight().background(tokens.canvas)
-                val noResults = if (processes) running.isEmpty() else apps.isEmpty()
-                if (noResults) {
-                    if (!state.isLoading) WorkspaceEmpty(
-                        icon, uiString(if (loadingNames) "app.loadingNames" else "app.noResults"), modifier = listModifier
-                    )
-                    else Spacer(listModifier)
-                } else {
-                    val listState = rememberLazyListState()
-                    Box(listModifier) {
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            state = listState,
-                            contentPadding = PaddingValues(vertical = 2.dp)
-                        ) {
-                            if (processes) {
-                                items(running, key = { it.pid }) { entry ->
-                                    AppRow(
-                                        title = entry.name,
-                                        subtitle = uiString("app.processSummary", entry.pid, entry.user),
-                                        icon = icon,
-                                        selected = entry.pid == selectedKey,
-                                        onClick = {
-                                            if (taskPaneOpen) onCloseTaskPane()
-                                            selectedKey = entry.pid
-                                        },
-                                        trailing = uiString("app.processUsage", entry.cpu, entry.mem)
-                                    )
-                                    HorizontalDivider(thickness = 1.dp, color = tokens.rule.copy(alpha = 0.5f))
-                                }
-                            } else {
-                                items(apps, key = { it.packageName }) { entry ->
-                                    val label = archives[entry]?.label
-                                    AppRow(
-                                        title = label ?: entry.packageName,
-                                        subtitle = if (label == null) entry.path.takeIf { it.isNotBlank() } else entry.packageName,
-                                        icon = icon,
-                                        selected = entry.packageName == app?.packageName,
-                                        onClick = {
-                                            if (taskPaneOpen) onCloseTaskPane()
-                                            selectedKey = entry.packageName
-                                            detailsDismissed = false
-                                        }
-                                    )
-                                    HorizontalDivider(thickness = 1.dp, color = tokens.rule.copy(alpha = 0.5f))
-                                }
-                            }
+            if (inlineDetails) {
+                ResizableHorizontalSplitPane(
+                    fraction = splitFraction,
+                    defaultFraction = APP_DEFAULT_SPLIT_RATIO,
+                    onFractionChange = { splitFraction = it },
+                    onFractionChangeFinished = {
+                        PreferencesUtil.set(PreferencesUtil.PREFERENCES_APP_SPLIT_RATIO, it)
+                    },
+                    minLeftWidth = 340.dp,
+                    minRightWidth = 280.dp,
+                    modifier = Modifier.fillMaxSize(),
+                    leftContent = { listPane() },
+                    rightContent = {
+                        Surface(Modifier.fillMaxSize(), color = tokens.panel) {
+                            if (app != null || process != null) details()
+                            else WorkspaceEmpty(icon, uiString(if (processes) "app.selectProcess" else "app.selectPackage"))
                         }
-                        VerticalScrollbar(
-                            adapter = rememberScrollbarAdapter(listState),
-                            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 6.dp, horizontal = 3.dp)
-                        )
                     }
-                }
-                if (inlineDetails) {
-                    VerticalDivider(thickness = 1.dp, color = tokens.rule)
-                    Surface(Modifier.width(340.dp).fillMaxHeight(), color = tokens.panel) {
-                        if (app != null || process != null) details()
-                        else WorkspaceEmpty(icon, uiString(if (processes) "app.selectProcess" else "app.selectPackage"))
-                    }
-                }
+                )
+            } else {
+                listPane()
             }
             if (!inlineDetails && !taskPaneOpen && (app != null || process != null)) {
                 Dialog(onDismissRequest = { selectedKey = null }) {

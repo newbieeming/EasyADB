@@ -108,8 +108,16 @@ object AdbTransfer {
         executeAdb(listOf(executable, "version"))
     }
 
-    internal suspend fun tcpip(device: IDevice, executable: String, port: Int) =
-        runInterruptible(Dispatchers.IO) { execute(executable, device, listOf("tcpip", port.toString())) }
+    internal suspend fun tcpip(device: IDevice, executable: String, port: Int): String =
+        runInterruptible(Dispatchers.IO) {
+            require(port in 1..65535) { "Port must be between 1 and 65535" }
+            execute(executable, device, listOf("tcpip", port.toString()))
+        }
+
+    internal suspend fun usb(device: IDevice, executable: String): String =
+        runInterruptible(Dispatchers.IO) {
+            execute(executable, device, listOf("usb"))
+        }
 
     internal suspend fun disconnect(executable: String, serial: String) = runInterruptible(Dispatchers.IO) {
         require(isWirelessAdbSerial(serial)) { "A specific wireless ADB device is required" }

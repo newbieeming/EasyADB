@@ -11,6 +11,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import me.newbieeming.ddmlib.DeviceOperate
+import me.newbieeming.ddmlib.TcpIpPortStatus
 import me.newbieeming.ddmlib.androidVersion
 import me.newbieeming.ddmlib.batteryLevel
 import me.newbieeming.ddmlib.cpuCoreSize
@@ -31,11 +32,23 @@ data class HomeUiState(
     val storage: HomeStorage? = null,
     val currentActivity: String? = null,
     val isWireless: Boolean = false,
+    val tcpIpStatus: TcpIpPortStatus = TcpIpPortStatus.Unknown,
+    val tcpIpBusy: Boolean = false,
+    val rememberedWirelessPort: Int = 5555,
     val pointerLocation: Boolean = false,
     val showTouches: Boolean = false,
     val keyEventList: List<Triple<String, ImageVector, Int>> = emptyList(),
     val actionList: List<HomeActionItem> = emptyList()
-)
+) {
+    val tcpIpPort: Int?
+        get() = (tcpIpStatus as? TcpIpPortStatus.Enabled)?.port
+}
+
+internal fun parseValidPortInput(raw: String): Int? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty() || !trimmed.all(Char::isDigit)) return null
+    return trimmed.toIntOrNull()?.takeIf { it in 1..65535 }
+}
 
 data class HomeStorage(val capacity: Long, val used: Long, val available: Long)
 

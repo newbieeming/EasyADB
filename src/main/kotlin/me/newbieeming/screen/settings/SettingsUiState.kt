@@ -4,7 +4,6 @@ import me.newbieeming.Config
 import me.newbieeming.model.Environment
 import me.newbieeming.module.ManagedTool
 import me.newbieeming.module.ToolInstallProgress
-import me.newbieeming.module.UpdateInfo
 import me.newbieeming.theme.AppearanceMode
 import me.newbieeming.theme.ThemePreset
 
@@ -27,10 +26,6 @@ internal data class SettingsUiState(
     val trayMonochromeEnabled: Boolean = true,
     val debugDefaultTab: Config.DebugDefaultTab = Config.DebugDefaultTab.Shortcuts,
     val autoCheckUpdates: Boolean = true,
-    val checkingUpdate: Boolean = false,
-    val updateStatusMessage: String? = null,
-    val updateError: String? = null,
-    val availableUpdate: UpdateInfo? = null,
     val switchingAdb: Boolean = false,
     val adbError: String? = null,
     val adbVersion: String? = null,

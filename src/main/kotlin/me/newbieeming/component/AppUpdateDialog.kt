@@ -9,6 +9,8 @@ import androidx.compose.foundation.LocalScrollbarStyle
 import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
@@ -23,9 +25,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalUriHandler
@@ -39,21 +48,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import me.newbieeming.Config
 import me.newbieeming.module.*
 import me.newbieeming.theme.DesktopTokens
 import me.newbieeming.theme.LocalDesktopTokens
-import me.newbieeming.util.PreferencesUtil
-import me.newbieeming.util.PreferencesUtil.PREFERENCES_SKIPPED_UPDATE_VERSION
-import java.nio.file.Files
-import java.nio.file.Path
 import kotlin.math.roundToInt
 import kotlin.system.exitProcess
 
@@ -139,113 +137,36 @@ private fun buildInlineMarkdown(text: String, tokens: DesktopTokens): AnnotatedS
     if (cursor < text.length) append(text.substring(cursor))
 }
 
+/**
+ * In-window non-blocking update overlay placed below the top bar so the window remains draggable
+ * and clicking outside hides the popup without interrupting background downloads.
+ */
 @Composable
-internal fun AppUpdateDialog(
-    info: UpdateInfo,
-    showSkipButton: Boolean = true,
-    onDismiss: () -> Unit
+internal fun AppUpdateOverlay(
+    state: AppUpdateUiState,
+    onDismiss: () -> Unit,
+    onSkip: () -> Unit,
+    onStartDownload: (forceRedownload: Boolean) -> Unit,
+    onCancelDownload: () -> Unit,
+    onInstall: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
+    val info = state.availableUpdate ?: return
     val tokens = LocalDesktopTokens.current
-    val scope = rememberCoroutineScope()
     val uriHandler = LocalUriHandler.current
-    val exitApp = LocalExitApplication.current
 
-    var downloadJob by remember(info.tagName) { mutableStateOf<Job?>(null) }
-    var progress by remember(info.tagName) { mutableStateOf<UpdateDownloadProgress?>(null) }
-    var downloadedFile by remember(info.tagName) { mutableStateOf<Path?>(null) }
-    var fromLocalCache by remember(info.tagName) { mutableStateOf(false) }
-    var checkingCache by remember(info.tagName) { mutableStateOf(info.asset != null) }
-    var isInstalling by remember(info.tagName) { mutableStateOf(false) }
-    var errorMessage by remember(info.tagName) { mutableStateOf<String?>(null) }
-    var openedExternal by remember(info.tagName) { mutableStateOf(false) }
-
-    val isDownloading = downloadJob?.isActive == true
+    val phase = state.phase
+    val isDownloading = phase is UpdateDownloadPhase.Downloading
+    val isInstalling = phase is UpdateDownloadPhase.Installing
     val isBusy = isDownloading || isInstalling
+    val checkingCache = phase is UpdateDownloadPhase.CheckingCache
+    val readyPhase = phase as? UpdateDownloadPhase.Ready
+    val openedExternalPhase = phase as? UpdateDownloadPhase.OpenedExternal
+    val downloadedFile = readyPhase?.file ?: openedExternalPhase?.file
     val installAction = remember(info.tagName, info.asset?.name, info.installKind) {
         AppUpdater.preferredInstallAction(info)
     }
     val sections = remember(info.releaseNotes) { parseReleaseNotes(info.releaseNotes) }
-
-    LaunchedEffect(info.tagName, info.asset?.name, info.asset?.size, info.sha256) {
-        if (info.asset == null) {
-            checkingCache = false
-            return@LaunchedEffect
-        }
-        checkingCache = true
-        try {
-            AppUpdater.findVerifiedCachedDownload(info)?.let {
-                downloadedFile = it
-                fromLocalCache = true
-            }
-        } finally {
-            checkingCache = false
-        }
-    }
-
-    fun cancelAndDismiss() {
-        downloadJob?.cancel()
-        onDismiss()
-    }
-
-    fun startDownload(forceRedownload: Boolean = false) {
-        if (isBusy) return
-        val previousFile = downloadedFile
-        val previousFromCache = fromLocalCache
-        errorMessage = null
-        downloadedFile = null
-        fromLocalCache = false
-        openedExternal = false
-        downloadJob = scope.launch {
-            try {
-                downloadedFile = AppUpdater.downloadUpdate(info, Config.buildVersion, forceRedownload) { progress = it }
-                fromLocalCache = false
-                progress = null
-            } catch (e: CancellationException) {
-                progress = null
-                if (previousFile != null && Files.isRegularFile(previousFile)) {
-                    downloadedFile = previousFile
-                    fromLocalCache = previousFromCache
-                }
-                throw e
-            } catch (e: Exception) {
-                progress = null
-                errorMessage = uiString("settings.update.dialog.downloadFailed", e.message.orEmpty())
-            } finally {
-                downloadJob = null
-            }
-        }
-    }
-
-    fun triggerInstall() {
-        val file = downloadedFile ?: return
-        if (isBusy) return
-        errorMessage = null
-        isInstalling = true
-        scope.launch {
-            try {
-                val exists = withContext(Dispatchers.IO) { Files.isRegularFile(file) }
-                if (!exists) {
-                    downloadedFile = null
-                    fromLocalCache = false
-                    openedExternal = false
-                    errorMessage = uiString("settings.update.dialog.installFailed", "Downloaded file does not exist")
-                    return@launch
-                }
-                if (openedExternal) {
-                    withContext(Dispatchers.IO) { AppUpdater.openDownloadedFileLocation(file) }
-                    return@launch
-                }
-                when (withContext(Dispatchers.IO) { AppUpdater.installUpdate(file, info.installKind) }) {
-                    InstallOutcome.Restarting, InstallOutcome.ExitToInstall -> exitApp()
-                    is InstallOutcome.OpenedExternal -> openedExternal = true
-                }
-            } catch (e: Exception) {
-                errorMessage = uiString("settings.update.dialog.installFailed", e.message.orEmpty())
-            } finally {
-                isInstalling = false
-            }
-        }
-    }
 
     val buttonShape = RoundedCornerShape(tokens.controlRadius)
     val notesScroll = rememberScrollState()
@@ -256,17 +177,41 @@ internal fun AppUpdateDialog(
         unhoverColor = tokens.muted.copy(alpha = 0.35f),
         hoverColor = tokens.muted.copy(alpha = 0.65f)
     )
+    val scrimInteraction = remember { MutableInteractionSource() }
+    val cardInteraction = remember { MutableInteractionSource() }
+    val scrimColor = Color.Black.copy(alpha = if (tokens.isDark) 0.56f else 0.34f)
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
 
-    Dialog(
-        onDismissRequest = { if (!isBusy) cancelAndDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .focusRequester(focusRequester)
+            .focusable()
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.Escape) {
+                    onDismiss()
+                    true
+                } else {
+                    false
+                }
+            }
+            .background(scrimColor)
+            .clickable(interactionSource = scrimInteraction, indication = null, onClick = onDismiss),
+        contentAlignment = Alignment.Center
     ) {
         Surface(
             shape = RoundedCornerShape(tokens.surfaceRadius + 2.dp),
             color = tokens.card,
             border = BorderStroke(1.dp, tokens.rule),
             shadowElevation = if (tokens.isDark) 16.dp else 12.dp,
-            modifier = Modifier.padding(24.dp).widthIn(min = 460.dp, max = 560.dp).fillMaxWidth()
+            modifier = Modifier
+                .padding(24.dp)
+                .widthIn(min = 460.dp, max = 560.dp)
+                .fillMaxWidth()
+                .clickable(interactionSource = cardInteraction, indication = null, onClick = {})
         ) {
             Column(Modifier.fillMaxWidth()) {
                 // Header
@@ -330,13 +275,16 @@ internal fun AppUpdateDialog(
                         }
                     }
 
-                    if (!isBusy) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.size(30.dp).clip(buttonShape).pointerHoverIcon(PointerIcon.Hand).clickable { cancelAndDismiss() }
-                        ) {
-                            Icon(Icons.Outlined.Close, uiString("action.close"), tint = tokens.muted, modifier = Modifier.size(17.dp))
-                        }
+                    // Always allow dismissing the overlay without interrupting background downloads
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .size(30.dp)
+                            .clip(buttonShape)
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable(onClick = onDismiss)
+                    ) {
+                        Icon(Icons.Outlined.Close, uiString("action.close"), tint = tokens.muted, modifier = Modifier.size(17.dp))
                     }
                 }
 
@@ -370,23 +318,34 @@ internal fun AppUpdateDialog(
                     modifier = Modifier.fillMaxWidth().padding(start = 24.dp, end = 24.dp, top = 6.dp, bottom = 20.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    val statusSnapshot: UpdateStatusSnapshot = when {
-                        errorMessage != null -> UpdateStatusSnapshot.Error(errorMessage.orEmpty())
-                        progress != null -> UpdateStatusSnapshot.Downloading(info.asset?.name.orEmpty(), progress!!)
-                        downloadedFile != null -> UpdateStatusSnapshot.Ready(
-                            fileName = downloadedFile!!.fileName.toString(),
-                            fromCache = fromLocalCache,
+                    val statusSnapshot: UpdateStatusSnapshot = when (phase) {
+                        is UpdateDownloadPhase.Error -> UpdateStatusSnapshot.Error(phase.message)
+                        is UpdateDownloadPhase.Downloading -> UpdateStatusSnapshot.Downloading(info.asset?.name.orEmpty(), phase.progress)
+                        is UpdateDownloadPhase.Ready -> UpdateStatusSnapshot.Ready(
+                            fileName = phase.file.fileName.toString(),
+                            fromCache = phase.fromCache,
                             sizeText = info.asset?.takeIf { it.size > 0L }?.let { formatBytes(it.size) }
                         )
-                        info.asset == null -> UpdateStatusSnapshot.NoAsset
-                        else -> UpdateStatusSnapshot.Idle(
-                            assetName = info.asset.name,
-                            trailingText = when {
-                                checkingCache -> uiString("settings.update.dialog.verifyingCache")
-                                info.asset.size > 0L -> formatBytes(info.asset.size)
-                                else -> "GitHub Release"
-                            }
+                        is UpdateDownloadPhase.OpenedExternal -> UpdateStatusSnapshot.Ready(
+                            fileName = phase.file.fileName.toString(),
+                            fromCache = false,
+                            sizeText = info.asset?.takeIf { it.size > 0L }?.let { formatBytes(it.size) }
                         )
+                        UpdateDownloadPhase.Installing -> UpdateStatusSnapshot.Installing
+                        UpdateDownloadPhase.CheckingCache, UpdateDownloadPhase.Idle -> {
+                            if (info.asset == null) {
+                                UpdateStatusSnapshot.NoAsset
+                            } else {
+                                UpdateStatusSnapshot.Idle(
+                                    assetName = info.asset.name,
+                                    trailingText = when {
+                                        checkingCache -> uiString("settings.update.dialog.verifyingCache")
+                                        info.asset.size > 0L -> formatBytes(info.asset.size)
+                                        else -> "GitHub Release"
+                                    }
+                                )
+                            }
+                        }
                     }
                     AnimatedContent(
                         targetState = statusSnapshot,
@@ -405,6 +364,12 @@ internal fun AppUpdateDialog(
                                 trailing = snapshot.sizeText,
                                 trailingColor = tokens.muted
                             )
+                            UpdateStatusSnapshot.Installing -> FooterStatusRow(
+                                icon = Icons.Outlined.SystemUpdateAlt,
+                                iconTint = tokens.accent,
+                                text = uiString("nav.update.installing"),
+                                textColor = tokens.ink
+                            )
                             UpdateStatusSnapshot.NoAsset -> FooterStatusRow(Icons.Outlined.Info, tokens.statusWarn, uiString("settings.update.dialog.noAsset"), tokens.muted, maxLines = 2)
                             is UpdateStatusSnapshot.Idle -> FooterStatusRow(
                                 icon = Icons.Outlined.Inventory2,
@@ -418,15 +383,24 @@ internal fun AppUpdateDialog(
                     }
 
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                            if (!isBusy) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            if (isDownloading) {
+                                Text(
+                                    text = uiString("settings.update.dialog.backgroundHint"),
+                                    fontSize = 11.5.sp,
+                                    color = tokens.muted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            } else if (!isInstalling) {
                                 if (downloadedFile != null && info.asset != null) {
-                                    QuietFooterAction(uiString("settings.update.dialog.redownload"), tokens.muted) { startDownload(forceRedownload = true) }
-                                } else if (showSkipButton) {
-                                    QuietFooterAction(uiString("settings.update.dialog.skip"), tokens.muted) {
-                                        PreferencesUtil.set(PREFERENCES_SKIPPED_UPDATE_VERSION, info.version)
-                                        onDismiss()
-                                    }
+                                    QuietFooterAction(uiString("settings.update.dialog.redownload"), tokens.muted) { onStartDownload(true) }
+                                } else if (state.dialogShowSkipButton) {
+                                    QuietFooterAction(uiString("settings.update.dialog.skip"), tokens.muted, onClick = onSkip)
                                 }
                                 if (info.asset != null) {
                                     QuietFooterAction(uiString("settings.update.dialog.github"), tokens.muted, external = true) {
@@ -436,11 +410,11 @@ internal fun AppUpdateDialog(
                             }
                         }
 
-                        Spacer(Modifier.weight(1f))
+                        Spacer(Modifier.width(12.dp))
 
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             OutlinedButton(
-                                onClick = { if (isDownloading) downloadJob?.cancel() else cancelAndDismiss() },
+                                onClick = { if (isDownloading) onCancelDownload() else onDismiss() },
                                 enabled = !isInstalling,
                                 shape = buttonShape,
                                 border = BorderStroke(1.dp, tokens.rule),
@@ -457,16 +431,16 @@ internal fun AppUpdateDialog(
                             if (!isDownloading) {
                                 val (icon, labelKey, enabled, onClick) = when {
                                     downloadedFile != null -> {
-                                        val action = if (openedExternal) InstallAction.OpenDownloadedFile else installAction
+                                        val action = if (openedExternalPhase != null) InstallAction.OpenDownloadedFile else installAction
                                         val (ic, key) = when (action) {
-                                            InstallAction.SelfUpdateAndRestart -> Icons.Outlined.SystemUpdateAlt to "settings.update.dialog.installNow"
+                                            InstallAction.SelfUpdateAndRestart -> Icons.Outlined.SystemUpdateAlt to "settings.update.dialog.installOverwrite"
                                             InstallAction.LaunchInstallerAndExit -> Icons.Outlined.SystemUpdateAlt to "settings.update.dialog.installAndExit"
                                             InstallAction.OpenExternalInstaller -> Icons.Outlined.SystemUpdateAlt to "settings.update.dialog.openInstaller"
                                             InstallAction.OpenDownloadedFile -> Icons.Outlined.FolderOpen to "settings.update.dialog.openFolder"
                                         }
-                                        PrimaryActionSpec(ic, key, !isInstalling) { triggerInstall() }
+                                        PrimaryActionSpec(ic, key, !isInstalling, onInstall)
                                     }
-                                    info.asset != null -> PrimaryActionSpec(Icons.Outlined.Download, "settings.update.dialog.downloadNow", !checkingCache && !isInstalling) { startDownload(false) }
+                                    info.asset != null -> PrimaryActionSpec(Icons.Outlined.Download, "settings.update.dialog.downloadNow", !checkingCache && !isInstalling) { onStartDownload(false) }
                                     else -> PrimaryActionSpec(Icons.AutoMirrored.Outlined.OpenInNew, "settings.update.dialog.openRelease", true) { runCatching { uriHandler.openUri(info.htmlUrl) } }
                                 }
                                 Button(
@@ -477,9 +451,19 @@ internal fun AppUpdateDialog(
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                                     modifier = Modifier.height(34.dp).pointerHoverIcon(PointerIcon.Hand)
                                 ) {
-                                    Icon(icon, null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text(uiString(labelKey), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                    if (isInstalling) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 1.8.dp,
+                                            color = tokens.onAccent
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(uiString("nav.update.installing"), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                    } else {
+                                        Icon(icon, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text(uiString(labelKey), fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                    }
                                 }
                             }
                         }
@@ -494,6 +478,7 @@ private sealed interface UpdateStatusSnapshot {
     data class Error(val message: String) : UpdateStatusSnapshot
     data class Downloading(val assetName: String, val progress: UpdateDownloadProgress) : UpdateStatusSnapshot
     data class Ready(val fileName: String, val fromCache: Boolean, val sizeText: String?) : UpdateStatusSnapshot
+    data object Installing : UpdateStatusSnapshot
     data object NoAsset : UpdateStatusSnapshot
     data class Idle(val assetName: String, val trailingText: String) : UpdateStatusSnapshot
 }
