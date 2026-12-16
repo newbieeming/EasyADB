@@ -23,7 +23,9 @@ import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.automirrored.outlined.Article
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DataObject
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -58,29 +60,40 @@ internal data class FileSortState(
     val ascending: Boolean = true
 )
 
-private val sizeWidth = 84.dp
-private val timeWidth = 136.dp
-private val permWidth = 104.dp
-private val trailingActionWidth = 32.dp
-private val scrollbarReserve = 10.dp
+internal val fileListStartInset = 8.dp
+internal val fileListEndInset = 14.dp
+internal val fileRowHorizontalPadding = 10.dp
+private val fileRowMinHeight = 48.dp
+private val fileIconBadgeSize = 30.dp
+private val fileIconToNameGap = 12.dp
+private val sizeWidth = 76.dp
+private val timeWidth = 132.dp
+private val permWidth = 92.dp
+private val compactTrailingWidth = 32.dp
+private val expandedTrailingWidth = 90.dp
 
 @Composable
 internal fun FileColumnLabels(
     showDetailsColumns: Boolean,
     showPermissions: Boolean,
+    showQuickActions: Boolean,
     selecting: Boolean,
     sort: FileSortState,
     onSortChange: (FileSortColumn) -> Unit
 ) {
     val tokens = LocalDesktopTokens.current
-    val leadingWidth = if (selecting) 62.dp else 30.dp
+    val leadingWidth = (if (selecting) 32.dp else 0.dp) + fileIconBadgeSize + fileIconToNameGap
+    val trailingWidth = if (showQuickActions && !selecting) expandedTrailingWidth else compactTrailingWidth
 
     Column(Modifier.fillMaxWidth().background(tokens.panel)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(34.dp)
-                .padding(start = 12.dp + leadingWidth, end = 12.dp + trailingActionWidth + scrollbarReserve),
+                .height(38.dp)
+                .padding(
+                    start = fileListStartInset + fileRowHorizontalPadding + leadingWidth,
+                    end = fileListEndInset + fileRowHorizontalPadding + trailingWidth
+                ),
             verticalAlignment = Alignment.CenterVertically
         ) {
             SortableColumnHeader(
@@ -113,7 +126,7 @@ internal fun FileColumnLabels(
                 Text(
                     text = uiString("file.column.permissions"),
                     modifier = Modifier.width(permWidth).padding(start = 12.dp),
-                    fontSize = 11.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.Medium,
                     color = tokens.muted,
                     maxLines = 1,
@@ -153,7 +166,7 @@ private fun SortableColumnHeader(
     ) {
         Text(
             text = label,
-            fontSize = 11.sp,
+            fontSize = 11.5.sp,
             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
             color = if (active || hovered) tokens.ink else tokens.muted,
             maxLines = 1,
@@ -176,6 +189,7 @@ internal fun FileContent(
     file: DeviceFileEntry,
     showDetailsColumns: Boolean,
     showPermissions: Boolean,
+    showQuickActions: Boolean,
     selecting: Boolean,
     selected: Boolean,
     inspected: Boolean,
@@ -193,19 +207,23 @@ internal fun FileContent(
     val timestamp = "${file.date} ${file.time}".trim()
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
+    val activeRow = hovered || menuOpen
 
+    val rowShape = RoundedCornerShape((tokens.controlRadius + 2.dp).coerceAtMost(8.dp))
     val rowBackground = when {
         selected || inspected -> tokens.accentSoft
-        hovered -> tokens.controlFill
+        activeRow -> tokens.controlFill
         else -> Color.Transparent
     }
     val monoStyle = TextStyle(
         fontFamily = FontFamily.Monospace,
-        fontSize = 11.5.sp,
+        fontSize = 12.sp,
         fontFeatureSettings = "tnum",
         color = tokens.muted
     )
     val (iconVector, iconTint) = fileSemanticIcon(file, tokens)
+    val iconBadgeBackground = iconTint.copy(alpha = if (tokens.isDark) 0.15f else 0.12f)
+    val trailingWidth = if (showQuickActions && !selecting) expandedTrailingWidth else compactTrailingWidth
 
     val dismissMenu: () -> Unit = { menuOpen = false }
     val menuContent: @Composable ColumnScope.() -> Unit = {
@@ -233,11 +251,16 @@ internal fun FileContent(
         )
     }
 
-    Box {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = fileListStartInset, end = fileListEndInset)
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 38.dp)
+                .heightIn(min = fileRowMinHeight)
+                .clip(rowShape)
                 .background(rowBackground)
                 .hoverable(interactionSource)
                 .pointerHoverIcon(PointerIcon.Hand)
@@ -262,7 +285,7 @@ internal fun FileContent(
                         }
                     )
                 }
-                .padding(start = 12.dp, end = 12.dp + scrollbarReserve, top = 5.dp, bottom = 5.dp),
+                .padding(horizontal = fileRowHorizontalPadding, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (selecting) {
@@ -274,7 +297,13 @@ internal fun FileContent(
                 }
                 Spacer(Modifier.width(8.dp))
             }
-            Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
+            Box(
+                modifier = Modifier
+                    .size(fileIconBadgeSize)
+                    .clip(rowShape)
+                    .background(iconBadgeBackground),
+                contentAlignment = Alignment.Center
+            ) {
                 Icon(
                     imageVector = iconVector,
                     contentDescription = uiString(fileKindKey(file.type)),
@@ -282,7 +311,7 @@ internal fun FileContent(
                     modifier = Modifier.size(18.dp)
                 )
             }
-            Spacer(Modifier.width(10.dp))
+            Spacer(Modifier.width(fileIconToNameGap))
 
             Row(
                 modifier = Modifier.weight(1f),
@@ -293,7 +322,7 @@ internal fun FileContent(
                     modifier = Modifier.weight(1f, fill = false),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    fontSize = 13.sp,
+                    fontSize = 13.5.sp,
                     fontWeight = if (file.isDirectory) FontWeight.Medium else FontWeight.Normal,
                     color = tokens.ink
                 )
@@ -302,7 +331,7 @@ internal fun FileContent(
                         imageVector = Icons.Filled.Star,
                         contentDescription = uiString("favorites.title"),
                         tint = tokens.fileIcons.favorite,
-                        modifier = Modifier.padding(start = 6.dp).size(13.dp)
+                        modifier = Modifier.padding(start = 6.dp).size(14.dp)
                     )
                 }
             }
@@ -326,45 +355,43 @@ internal fun FileContent(
                 Text(
                     text = file.permissions.ifBlank { "—" },
                     modifier = Modifier.width(permWidth).padding(start = 12.dp),
-                    style = monoStyle,
+                    style = monoStyle.copy(color = tokens.muted.copy(alpha = 0.85f)),
                     maxLines = 1
                 )
             }
 
-            Box(
-                modifier = Modifier.width(trailingActionWidth),
-                contentAlignment = Alignment.CenterEnd
+            Row(
+                modifier = Modifier.width(trailingWidth),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End)
             ) {
-                val moreLabel = uiString("action.moreFor", file.name)
-                val btnInteraction = remember { MutableInteractionSource() }
-                val btnHovered by btnInteraction.collectIsHoveredAsState()
-                val btnShape = RoundedCornerShape(tokens.controlRadius)
-                FileTooltip(moreLabel) {
-                    Box(
-                        modifier = Modifier
-                            .size(26.dp)
-                            .clip(btnShape)
-                            .background(if (btnHovered) tokens.card else Color.Transparent)
-                            .hoverable(btnInteraction)
-                            .clickable {
-                                menuPosition = null
-                                menuOpen = true
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.MoreVert,
-                            contentDescription = moreLabel,
-                            tint = if (btnHovered) tokens.ink else tokens.muted,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
+                if (showQuickActions && !selecting && activeRow) {
+                    FileRowActionButton(
+                        icon = Icons.Outlined.Download,
+                        label = uiString("file.download"),
+                        onClick = { onOperation(FileUiEvent.FileOperation.DownloadFiles(listOf(file))) }
+                    )
+                    FileRowActionButton(
+                        icon = Icons.Outlined.ContentCopy,
+                        label = uiString("file.copyPath"),
+                        onClick = { onEvent(FileUiEvent.UI.CopyPath(file.absolutePath)) }
+                    )
                 }
-                DropdownMenu(
-                    expanded = menuOpen && menuPosition == null,
-                    onDismissRequest = dismissMenu,
-                    content = menuContent
-                )
+                Box {
+                    FileRowActionButton(
+                        icon = Icons.Default.MoreVert,
+                        label = uiString("action.moreFor", file.name),
+                        onClick = {
+                            menuPosition = null
+                            menuOpen = true
+                        }
+                    )
+                    DropdownMenu(
+                        expanded = menuOpen && menuPosition == null,
+                        onDismissRequest = dismissMenu,
+                        content = menuContent
+                    )
+                }
             }
         }
 
@@ -373,6 +400,37 @@ internal fun FileContent(
             Box(Modifier.absoluteOffset { position.round() }) {
                 DropdownMenu(expanded = menuOpen, onDismissRequest = dismissMenu, content = menuContent)
             }
+        }
+    }
+}
+
+@Composable
+private fun FileRowActionButton(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    val tokens = LocalDesktopTokens.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val hovered by interactionSource.collectIsHoveredAsState()
+    val shape = RoundedCornerShape(tokens.controlRadius)
+    FileTooltip(label) {
+        Box(
+            modifier = Modifier
+                .size(28.dp)
+                .clip(shape)
+                .background(if (hovered) tokens.card else Color.Transparent)
+                .hoverable(interactionSource)
+                .pointerHoverIcon(PointerIcon.Hand)
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (hovered) tokens.ink else tokens.muted,
+                modifier = Modifier.size(16.dp)
+            )
         }
     }
 }
