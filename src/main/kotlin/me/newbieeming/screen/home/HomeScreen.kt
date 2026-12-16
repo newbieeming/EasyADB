@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -19,6 +21,7 @@ import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Remove
 import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material3.*
@@ -40,12 +43,16 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.android.ddmlib.IDevice
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import me.newbieeming.Config
 import me.newbieeming.LocalSnackbarHostState
@@ -53,6 +60,7 @@ import me.newbieeming.component.DesktopTooltip
 import me.newbieeming.component.uiString
 import me.newbieeming.ddmlib.ClipboardUtil
 import me.newbieeming.ddmlib.DeviceManager
+import me.newbieeming.ddmlib.TcpIpPortStatus
 import me.newbieeming.screen.empty.EmptyScreen
 import me.newbieeming.screen.tasks.fileSize
 import me.newbieeming.theme.DesktopTokens
@@ -69,6 +77,13 @@ fun HomeScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val activeDevice by DeviceManager.device.collectAsState()
+    val snackbar = LocalSnackbarHostState.current
+    LaunchedEffect(viewModel, snackbar) {
+        viewModel.toastEvents.collectLatest { message ->
+            snackbar.currentSnackbarData?.dismiss()
+            snackbar.showSnackbar(message)
+        }
+    }
     val device = state.device
     if (device == null || device !== activeDevice) {
         EmptyScreen(onOpenSettings = onOpenSettings)
@@ -76,7 +91,6 @@ fun HomeScreen(
     }
 
     val tokens = LocalDesktopTokens.current
-    val snackbar = LocalSnackbarHostState.current
     val scope = rememberCoroutineScope()
     val copiedMessage = uiString("home.copied")
     val copyToClipboard: (String) -> Unit = { value ->
@@ -180,7 +194,7 @@ private fun LeftWorkbenchPane(
         HorizontalDivider(thickness = 1.dp, color = tokens.rule)
         StorageSection(storage = state.storage, tokens = tokens, onOpenFiles = onOpenFiles)
         HorizontalDivider(thickness = 1.dp, color = tokens.rule)
-        QuickActionsSection(state = state, tokens = tokens, onEvent = onEvent)
+        QuickActionsSection(state = state, tokens = tokens, onCopy = onCopy, onEvent = onEvent)
     }
 }
 
@@ -596,12 +610,24 @@ private val shortcutActions = listOf(
 private fun QuickActionsSection(
     state: HomeUiState,
     tokens: DesktopTokens,
+    onCopy: (String) -> Unit,
     onEvent: (HomeUiEvent) -> Unit
 ) {
     var pendingAction by remember { mutableStateOf<Pair<HomeActionItem, IDevice>?>(null) }
+    var wirelessPortDialogDevice by remember { mutableStateOf<IDevice?>(null) }
+    LaunchedEffect(state.device) {
+        if (wirelessPortDialogDevice !== state.device) {
+            wirelessPortDialogDevice = null
+        }
+    }
     val execute: (HomeActionItem) -> Unit = { item ->
         state.device?.let { device ->
-            if (item.needsConfirmation) {
+            if (item.action == HomeAction.WIFI_ADB) {
+                if (DeviceManager.device.value === device) {
+                    wirelessPortDialogDevice = device
+                    onEvent(HomeUiEvent.SystemFeature.RefreshWirelessPort(device))
+                }
+            } else if (item.needsConfirmation) {
                 pendingAction = item to device
             } else if (DeviceManager.device.value === device) {
                 onEvent(HomeUiEvent.Action.ExecuteAction(item.action))
@@ -628,40 +654,94 @@ private fun QuickActionsSection(
                 ) {
                     rowItems.forEach { item ->
                         val isReboot = item.action == HomeAction.REBOOT
-                        Surface(
-                            onClick = { execute(item) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(34.dp)
-                                .pointerHoverIcon(PointerIcon.Hand),
-                            shape = RoundedCornerShape(tokens.controlRadius),
-                            color = if (isReboot) tokens.statusDangerSoft else tokens.card,
-                            border = BorderStroke(
-                                width = 1.dp,
-                                color = if (isReboot) tokens.statusDanger.copy(alpha = 0.55f) else tokens.rule
-                            )
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = item.icon,
-                                    contentDescription = null,
-                                    tint = if (isReboot) tokens.statusDanger else tokens.muted,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = uiString(item.titleKey),
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = if (isReboot) tokens.statusDanger else tokens.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                        val isWifiPort = item.action == HomeAction.WIFI_ADB
+                        val activeTcpPort = if (isWifiPort) state.tcpIpPort else null
+                        val isWifiPortEnabled = activeTcpPort != null
+                        val label = when {
+                            isWifiPort && activeTcpPort != null -> uiString("home.wirelessPort.buttonActive", activeTcpPort)
+                            isWifiPort -> uiString("home.wirelessPort.button")
+                            else -> uiString(item.titleKey)
+                        }
+                        val tooltip = if (isWifiPort) {
+                            when (val status = state.tcpIpStatus) {
+                                is TcpIpPortStatus.Enabled -> uiString("home.wirelessPort.tooltipActive", status.port)
+                                TcpIpPortStatus.Disabled -> uiString("home.wirelessPort.tooltip")
+                                TcpIpPortStatus.Unknown -> uiString("home.wirelessPort.tooltipUnknown")
                             }
+                        } else {
+                            null
+                        }
+                        val buttonSurfaceColor = when {
+                            isReboot -> tokens.statusDangerSoft
+                            isWifiPortEnabled -> tokens.statusOnlineSoft
+                            else -> tokens.card
+                        }
+                        val buttonBorderColor = when {
+                            isReboot -> tokens.statusDanger.copy(alpha = 0.55f)
+                            isWifiPortEnabled -> tokens.statusOnline.copy(alpha = 0.55f)
+                            else -> tokens.rule
+                        }
+                        val buttonIconTint = when {
+                            isReboot -> tokens.statusDanger
+                            isWifiPortEnabled -> tokens.statusOnline
+                            else -> tokens.muted
+                        }
+                        val buttonTextColor = when {
+                            isReboot -> tokens.statusDanger
+                            isWifiPortEnabled -> tokens.statusOnline
+                            else -> tokens.ink
+                        }
+
+                        val buttonContent: @Composable (Modifier) -> Unit = { buttonModifier ->
+                            Surface(
+                                onClick = { execute(item) },
+                                modifier = buttonModifier
+                                    .height(34.dp)
+                                    .pointerHoverIcon(PointerIcon.Hand),
+                                shape = RoundedCornerShape(tokens.controlRadius),
+                                color = buttonSurfaceColor,
+                                border = BorderStroke(width = 1.dp, color = buttonBorderColor)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (isWifiPort && state.tcpIpBusy) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(13.dp),
+                                            strokeWidth = 1.6.dp,
+                                            color = if (isWifiPortEnabled) tokens.statusOnline else tokens.accent
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = item.icon,
+                                            contentDescription = null,
+                                            tint = buttonIconTint,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        text = label,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = buttonTextColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+
+                        if (tooltip != null) {
+                            Box(modifier = Modifier.weight(1f)) {
+                                DesktopTooltip(text = tooltip) {
+                                    buttonContent(Modifier.fillMaxWidth())
+                                }
+                            }
+                        } else {
+                            buttonContent(Modifier.weight(1f))
                         }
                     }
                     repeat(4 - rowItems.size) {
@@ -670,6 +750,19 @@ private fun QuickActionsSection(
                 }
             }
         }
+    }
+
+    wirelessPortDialogDevice?.takeIf { it === state.device }?.let { dialogDevice ->
+        WirelessPortDialog(
+            targetDevice = dialogDevice,
+            state = state,
+            tokens = tokens,
+            onCopy = onCopy,
+            onEnable = { port -> onEvent(HomeUiEvent.SystemFeature.EnableWirelessPort(dialogDevice, port)) },
+            onDisable = { onEvent(HomeUiEvent.SystemFeature.DisableWirelessPort(dialogDevice)) },
+            onConnect = { address -> onEvent(HomeUiEvent.SystemFeature.ConnectWirelessAddress(dialogDevice, address)) },
+            onDismiss = { wirelessPortDialogDevice = null }
+        )
     }
 
     pendingAction?.let { (item, device) ->
@@ -702,6 +795,352 @@ private fun QuickActionsSection(
                 TextButton(onClick = { pendingAction = null }) { Text(uiString("button.cancel")) }
             }
         )
+    }
+}
+
+@Composable
+private fun WirelessPortDialog(
+    targetDevice: IDevice,
+    state: HomeUiState,
+    tokens: DesktopTokens,
+    onCopy: (String) -> Unit,
+    onEnable: (Int) -> Unit,
+    onDisable: () -> Unit,
+    onConnect: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val serial = targetDevice.serialNumber
+    val modelName = state.details?.name?.removeSuffix("-$serial").orEmpty().ifBlank { serial }
+    val status = state.tcpIpStatus
+    val activePort = state.tcpIpPort
+    var portText by remember(targetDevice) {
+        mutableStateOf((activePort ?: state.rememberedWirelessPort).toString())
+    }
+    var userEdited by remember(targetDevice) { mutableStateOf(false) }
+    LaunchedEffect(activePort) {
+        if (!userEdited && activePort != null) {
+            portText = activePort.toString()
+        }
+    }
+
+    val parsedPort = parseValidPortInput(portText)
+    val validPort = parsedPort != null
+    val previewPort = parsedPort ?: state.rememberedWirelessPort
+    val ip = state.ipAddress?.takeIf { it.isNotBlank() }
+    val activeAddress = if (activePort != null && ip != null) "$ip:$activePort" else null
+    val submitEnable = {
+        if (!state.tcpIpBusy && parsedPort != null) {
+            onEnable(parsedPort)
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(tokens.surfaceRadius),
+            color = tokens.card,
+            border = BorderStroke(1.dp, tokens.rule),
+            shadowElevation = if (tokens.isDark) 12.dp else 8.dp,
+            modifier = Modifier.widthIn(min = 390.dp, max = 450.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Wifi,
+                        contentDescription = null,
+                        tint = if (activePort != null) tokens.statusOnline else tokens.ink,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = uiString("home.wirelessPort.dialogTitle"),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = tokens.ink,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (activePort != null) tokens.statusOnlineSoft else tokens.controlFill
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            if (activePort != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .clip(CircleShape)
+                                        .background(tokens.statusOnline)
+                                )
+                            }
+                            Text(
+                                text = when (status) {
+                                    is TcpIpPortStatus.Enabled -> uiString("home.wirelessPort.statusOn", status.port)
+                                    TcpIpPortStatus.Disabled -> uiString("home.wirelessPort.statusOff")
+                                    TcpIpPortStatus.Unknown -> uiString("home.wirelessPort.statusUnknown")
+                                },
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = if (activePort != null) tokens.statusOnline else tokens.muted,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = uiString("home.wirelessPort.description"),
+                        fontSize = 12.sp,
+                        color = tokens.muted
+                    )
+                    if (serial.isNotBlank()) {
+                        Text(
+                            text = if (modelName != serial) "$modelName · $serial" else serial,
+                            fontSize = 11.5.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = tokens.muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = portText,
+                        onValueChange = { input ->
+                            userEdited = true
+                            portText = input.replace("\n", "").replace("\r", "").take(16)
+                        },
+                        label = { Text(uiString("home.wirelessPort.portLabel")) },
+                        placeholder = { Text(HomeViewModel.DEFAULT_WIRELESS_PORT.toString()) },
+                        singleLine = true,
+                        enabled = !state.tcpIpBusy,
+                        isError = portText.isNotEmpty() && !validPort,
+                        supportingText = if (portText.isNotEmpty() && !validPort) {
+                            { Text(uiString("home.wirelessPort.invalidPort")) }
+                        } else {
+                            null
+                        },
+                        trailingIcon = if (portText != HomeViewModel.DEFAULT_WIRELESS_PORT.toString()) {
+                            {
+                                TextButton(
+                                    onClick = {
+                                        userEdited = true
+                                        portText = HomeViewModel.DEFAULT_WIRELESS_PORT.toString()
+                                    },
+                                    enabled = !state.tcpIpBusy,
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = HomeViewModel.DEFAULT_WIRELESS_PORT.toString(),
+                                        fontSize = 11.sp,
+                                        fontFamily = FontFamily.Monospace
+                                    )
+                                }
+                            }
+                        } else {
+                            null
+                        },
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(onDone = { submitEnable() }),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    Surface(
+                        shape = RoundedCornerShape(tokens.controlRadius),
+                        color = tokens.controlFill,
+                        border = BorderStroke(1.dp, tokens.rule),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        SelectionContainer {
+                            Text(
+                                text = "adb -s $serial tcpip $previewPort",
+                                fontSize = 11.5.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = tokens.muted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (activeAddress != null) {
+                    Surface(
+                        shape = RoundedCornerShape(tokens.controlRadius),
+                        color = tokens.panel,
+                        border = BorderStroke(1.dp, tokens.rule),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = uiString("home.wirelessPort.connectAddress"),
+                                    fontSize = 11.sp,
+                                    color = tokens.muted
+                                )
+                                SelectionContainer {
+                                    Text(
+                                        text = activeAddress,
+                                        fontSize = 12.5.sp,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.Medium,
+                                        color = tokens.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            CopyIconButton(
+                                tooltip = uiString("home.wirelessPort.copyAddress"),
+                                tokens = tokens,
+                                onClick = { onCopy(activeAddress) }
+                            )
+                            if (!state.isWireless) {
+                                Surface(
+                                    onClick = { if (!state.tcpIpBusy) onConnect(activeAddress) },
+                                    enabled = !state.tcpIpBusy,
+                                    shape = RoundedCornerShape(tokens.controlRadius),
+                                    color = tokens.accentSoft,
+                                    border = BorderStroke(1.dp, tokens.accent.copy(alpha = 0.4f)),
+                                    modifier = Modifier.pointerHoverIcon(PointerIcon.Hand)
+                                ) {
+                                    Text(
+                                        text = uiString("home.wirelessPort.connectNow"),
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = tokens.accent,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (status == TcpIpPortStatus.Unknown) {
+                    Surface(
+                        shape = RoundedCornerShape(tokens.controlRadius),
+                        color = tokens.controlFill,
+                        border = BorderStroke(1.dp, tokens.rule),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = uiString("home.wirelessPort.statusUnknownHint"),
+                            fontSize = 11.5.sp,
+                            color = tokens.muted,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+
+                if (state.isWireless && status != TcpIpPortStatus.Disabled) {
+                    Surface(
+                        shape = RoundedCornerShape(tokens.controlRadius),
+                        color = tokens.statusDangerSoft,
+                        border = BorderStroke(1.dp, tokens.statusDanger.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = uiString("home.wirelessPort.wirelessDisableHint"),
+                            fontSize = 11.5.sp,
+                            color = tokens.statusDanger,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (status != TcpIpPortStatus.Disabled) {
+                        Surface(
+                            onClick = { if (!state.tcpIpBusy) onDisable() },
+                            enabled = !state.tcpIpBusy,
+                            shape = RoundedCornerShape(tokens.controlRadius),
+                            color = tokens.statusDangerSoft,
+                            border = BorderStroke(1.dp, tokens.statusDanger.copy(alpha = 0.55f)),
+                            modifier = Modifier.height(34.dp).pointerHoverIcon(PointerIcon.Hand)
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = uiString("home.wirelessPort.disable"),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = tokens.statusDanger
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.weight(1f))
+
+                    TextButton(
+                        onClick = onDismiss,
+                        enabled = !state.tcpIpBusy
+                    ) {
+                        Text(uiString("action.close"), fontSize = 12.sp)
+                    }
+
+                    val primaryLabel = when {
+                        activePort == null -> uiString("home.wirelessPort.enable")
+                        parsedPort != null && parsedPort != activePort -> uiString("home.wirelessPort.switchPort")
+                        else -> uiString("home.wirelessPort.restartPort")
+                    }
+                    Button(
+                        onClick = submitEnable,
+                        enabled = !state.tcpIpBusy && validPort,
+                        shape = RoundedCornerShape(tokens.controlRadius),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = tokens.accent,
+                            contentColor = tokens.onAccent
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+                        modifier = Modifier.height(34.dp).pointerHoverIcon(PointerIcon.Hand)
+                    ) {
+                        if (state.tcpIpBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 1.8.dp,
+                                color = tokens.onAccent
+                            )
+                        } else {
+                            Text(
+                                text = primaryLabel,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

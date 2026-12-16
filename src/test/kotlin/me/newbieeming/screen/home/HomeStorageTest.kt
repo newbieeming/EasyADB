@@ -20,4 +20,18 @@ class HomeStorageTest {
         assertNull(parseHomeStorage("none 0 0 0 0% /data"))
         assertNull(parseHomeStorage("none 100 150 20 150% /data"))
     }
+
+    @Test
+    fun parsesStrictWirelessPortInputsWithoutSilentTruncation() {
+        assertEquals(5555, parseValidPortInput("5555"))
+        assertEquals(5555, parseValidPortInput(" 5555 "))
+        assertEquals(1, parseValidPortInput("1"))
+        assertEquals(65535, parseValidPortInput("65535"))
+        assertNull(parseValidPortInput(""))
+        assertNull(parseValidPortInput("0"))
+        assertNull(parseValidPortInput("65536"))
+        assertNull(parseValidPortInput("100000"))
+        assertNull(parseValidPortInput("-5555"))
+        assertNull(parseValidPortInput("5555a"))
+    }
 }

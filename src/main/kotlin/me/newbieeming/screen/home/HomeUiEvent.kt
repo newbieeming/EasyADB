@@ -1,5 +1,7 @@
 package me.newbieeming.screen.home
 
+import com.android.ddmlib.IDevice
+
 sealed class HomeUiEvent {
     // 设备控制相关事件
     sealed class DeviceControl : HomeUiEvent() {
@@ -19,6 +21,10 @@ sealed class HomeUiEvent {
     sealed class SystemFeature : HomeUiEvent() {
         data object OpenSettings : SystemFeature()
         data object OpenWifiAdb : SystemFeature()
+        data class EnableWirelessPort(val target: IDevice, val port: Int) : SystemFeature()
+        data class DisableWirelessPort(val target: IDevice) : SystemFeature()
+        data class ConnectWirelessAddress(val target: IDevice, val address: String) : SystemFeature()
+        data class RefreshWirelessPort(val target: IDevice) : SystemFeature()
         data object ScreenShot : SystemFeature()
     }
 
