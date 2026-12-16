@@ -51,6 +51,7 @@ import me.newbieeming.component.CloseConfirmDialog
 import me.newbieeming.component.LocalExitApplication
 import me.newbieeming.component.SystemTrayEffect
 import me.newbieeming.component.TrayDeviceDetails
+import me.newbieeming.component.buildMultiResolutionWindowIcons
 import me.newbieeming.component.launchAdbShellTerminal
 import me.newbieeming.component.uiString
 import me.newbieeming.ddmlib.AdbServerConnection
@@ -419,7 +420,7 @@ fun main() {
             } else {
                 WindowDecoration.SystemDefault
             },
-            icon = painterResource(if (hostOs.isMacOS) "icon/logo_macos.png" else "icon/logo.ico"),
+            icon = painterResource(if (hostOs.isMacOS) "icon/logo_macos.png" else "icon/logo.png"),
             init = { window ->
                 awtWindow = window
                 window.minimumSize = Dimension(
@@ -440,6 +441,18 @@ fun main() {
                 }
             },
         ) {
+            if (!hostOs.isMacOS) {
+                LaunchedEffect(window) {
+                    runCatching {
+                        Thread.currentThread().contextClassLoader
+                            .getResourceAsStream("icon/logo.png")
+                            ?.use(ImageIO::read)
+                            ?.let(::buildMultiResolutionWindowIcons)
+                            ?.takeIf { it.isNotEmpty() }
+                            ?.let { window.iconImages = it }
+                    }
+                }
+            }
             if (hostOs.isMacOS) {
                 DisposableEffect(window) {
                     val desktop = Desktop.getDesktop()

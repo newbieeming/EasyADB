@@ -305,28 +305,67 @@ class AppUpdaterTest {
     }
 
     @Test
-    fun `detectInstallKind identifies dev, WindowsInno, WindowsPortable, and WindowsMsi`() {
+    fun `detectInstallKind prioritizes portable marker, then Inno, then Windows MSI registry, then legacy heuristics`() {
         val devExe = Path.of("C:/Users/Test/.jdks/jdk-17/bin/java.exe")
         assertEquals(InstallKind.DevOrUnknown, AppUpdater.detectInstallKind(OS.Windows, devExe))
 
-        val innoDir = Files.createTempDirectory("easyadb-inno-detect-test")
+        val tempDir = Files.createTempDirectory("easyadb-install-detect-test")
         try {
-            val exe = Files.writeString(innoDir.resolve("EasyADB.exe"), "")
-            assertEquals(InstallKind.WindowsPortable, AppUpdater.detectInstallKind(OS.Windows, exe))
+            val exe = Files.writeString(tempDir.resolve("EasyADB.exe"), "")
+            // Legacy portable without .portable marker (writable non-ProgramFiles, no Inno, no MSI)
+            assertEquals(
+                InstallKind.WindowsPortable,
+                AppUpdater.detectInstallKind(OS.Windows, exe, windowsMsiCheck = { false })
+            )
 
-            Files.writeString(innoDir.resolve("unins000.exe"), "")
-            assertEquals(InstallKind.WindowsInno, AppUpdater.detectInstallKind(OS.Windows, exe))
+            // Custom-path MSI installed into a writable non-ProgramFiles dir is detected via MSI registry
+            assertEquals(
+                InstallKind.WindowsMsi,
+                AppUpdater.detectInstallKind(OS.Windows, exe, windowsMsiCheck = { true })
+            )
+
+            // Inno uninstaller identifies WindowsInno
+            Files.writeString(tempDir.resolve("unins000.exe"), "")
+            assertEquals(
+                InstallKind.WindowsInno,
+                AppUpdater.detectInstallKind(OS.Windows, exe, windowsMsiCheck = { false })
+            )
+
+            // Explicit .portable marker always wins (even if dir is read-only or inside Program Files)
+            Files.writeString(tempDir.resolve(AppUpdater.PORTABLE_MARKER_FILE), "portable\n")
+            assertEquals(
+                InstallKind.WindowsPortable,
+                AppUpdater.detectInstallKind(
+                    os = OS.Windows,
+                    executablePath = exe,
+                    isWritableCheck = { false },
+                    windowsMsiCheck = { true }
+                )
+            )
         } finally {
-            innoDir.toFile().deleteRecursively()
+            tempDir.toFile().deleteRecursively()
         }
 
-        val fakeExe = Path.of("D:/Apps/EasyADB/EasyADB.exe")
+        val programFilesExe = Path.of("C:/Program Files/EasyADB/EasyADB.exe")
+        assertEquals(
+            InstallKind.WindowsPortable,
+            AppUpdater.detectInstallKind(
+                os = OS.Windows,
+                executablePath = programFilesExe,
+                portableMarkerCheck = { true },
+                innoUninstallerCheck = { false },
+                windowsMsiCheck = { false },
+                isWritableCheck = { false }
+            )
+        )
         assertEquals(
             InstallKind.WindowsMsi,
             AppUpdater.detectInstallKind(
                 os = OS.Windows,
-                executablePath = fakeExe,
+                executablePath = Path.of("D:/Apps/EasyADB/EasyADB.exe"),
+                portableMarkerCheck = { false },
                 innoUninstallerCheck = { false },
+                windowsMsiCheck = { false },
                 isWritableCheck = { false }
             )
         )
@@ -334,9 +373,37 @@ class AppUpdaterTest {
             InstallKind.WindowsInno,
             AppUpdater.detectInstallKind(
                 os = OS.Windows,
-                executablePath = fakeExe,
+                executablePath = Path.of("D:/Apps/EasyADB/EasyADB.exe"),
+                portableMarkerCheck = { false },
                 innoUninstallerCheck = { true },
+                windowsMsiCheck = { false },
                 isWritableCheck = { false }
+            )
+        )
+
+        // Linux & macOS honor explicit .portable marker even under /opt or /Applications
+        assertEquals(
+            InstallKind.LinuxPortable,
+            AppUpdater.detectInstallKind(
+                os = OS.Linux,
+                executablePath = Path.of("/opt/EasyADB/bin/EasyADB"),
+                portableMarkerCheck = { true }
+            )
+        )
+        assertEquals(
+            InstallKind.LinuxDeb,
+            AppUpdater.detectInstallKind(
+                os = OS.Linux,
+                executablePath = Path.of("/opt/easyadb/bin/EasyADB"),
+                portableMarkerCheck = { false }
+            )
+        )
+        assertEquals(
+            InstallKind.MacOsPortable,
+            AppUpdater.detectInstallKind(
+                os = OS.MacOS,
+                executablePath = Path.of("/Applications/EasyADB.app/Contents/MacOS/EasyADB"),
+                portableMarkerCheck = { true }
             )
         )
     }
@@ -542,7 +609,35 @@ class AppUpdaterTest {
         )
         assertEquals(
             InstallAction.SelfUpdateAndRestart,
-            AppUpdater.preferredInstallAction(info = winPortableInfo, os = OS.Windows)
+            AppUpdater.preferredInstallAction(
+                info = winPortableInfo,
+                os = OS.Windows,
+                executablePath = Path.of("D:/Tools/EasyADB/EasyADB.exe"),
+                existsCheck = { true },
+                isWritableCheck = { true }
+            )
+        )
+        assertEquals(
+            InstallAction.OpenDownloadedFile,
+            AppUpdater.preferredInstallAction(
+                info = winPortableInfo,
+                os = OS.Windows,
+                executablePath = Path.of("C:/Program Files/EasyADB/EasyADB.exe"),
+                existsCheck = { true },
+                isWritableCheck = { false }
+            )
+        )
+        // Writable dir with read-only EasyADB.exe must also fall back safely
+        val roExe = Path.of("D:/Tools/EasyADB/EasyADB.exe")
+        assertEquals(
+            InstallAction.OpenDownloadedFile,
+            AppUpdater.preferredInstallAction(
+                info = winPortableInfo,
+                os = OS.Windows,
+                executablePath = roExe,
+                existsCheck = { true },
+                isWritableCheck = { it != roExe.toAbsolutePath().normalize() }
+            )
         )
 
         val linuxPortableInfo = macDmgInfo.copy(
@@ -626,6 +721,7 @@ class AppUpdaterTest {
         assertTrue(script.contains("'REBOOT=ReallySuppress'"))
         assertTrue(script.contains("'MSIRESTARTMANAGERCONTROL=Disable'"))
         assertTrue(script.contains("'MSIFASTINSTALL=7'"))
+        assertTrue(script.contains("INSTALLDIR=\""))
         assertTrue(script.contains("WindowsInstaller.Installer"))
         assertTrue(script.contains("SELECT Name FROM _Storages WHERE Name ="))
         assertTrue(script.contains("TRANSFORMS=:\$lcid"))
@@ -802,6 +898,8 @@ class AppUpdaterTest {
         assertTrue(script.contains("NEW_STAGE="))
         assertTrue(script.contains("BACKUP_STAGE="))
         assertTrue(script.contains("rollback()"))
+        assertTrue(script.contains(".portable"))
+        assertTrue(script.contains("[ -d \"\$TARGET_DIR/.portable\" ]"))
         assertFalse(script.contains("rm -rf \"\${'$'}TARGET_DIR/bin\"".replace("\${'$'}", "\$")))
         assertFalse(script.contains("rm -rf \"\$TARGET_DIR/\$sub\""))
     }

@@ -68,6 +68,7 @@ import me.newbieeming.theme.toMaterial3Shapes
 import me.newbieeming.util.WindowsTaskbarUtil
 import org.jetbrains.skiko.OS
 import org.jetbrains.skiko.hostOs
+import java.awt.BasicStroke
 import java.awt.Color as AwtColor
 import java.awt.Desktop
 import java.awt.Font
@@ -85,6 +86,8 @@ import java.awt.event.MouseEvent
 import java.awt.event.WindowAdapter
 import java.awt.event.WindowEvent
 import java.awt.event.WindowFocusListener
+import java.awt.geom.AffineTransform
+import java.awt.geom.RoundRectangle2D
 import java.awt.image.BaseMultiResolutionImage
 import java.awt.image.BufferedImage
 import java.awt.Image as AwtImage
@@ -370,6 +373,11 @@ internal fun SystemTrayEffect(
             .getResourceAsStream("icon/android.png")
             ?.use(ImageIO::read)
     }
+    val coloredTrayIcon = remember {
+        Thread.currentThread().contextClassLoader
+            .getResourceAsStream("icon/logo.png")
+            ?.use(ImageIO::read)
+    }
 
     var trayIconState by remember { mutableStateOf<TrayIcon?>(null) }
     var popupVisible by remember { mutableStateOf(false) }
@@ -388,7 +396,14 @@ internal fun SystemTrayEffect(
         val icon = trayIconState ?: return@LaunchedEffect
         val base = baseImage ?: return@LaunchedEffect
         lastAppliedTrayDark = isTrayDark
-        icon.image = createPlatformTrayIconImage(base, onlineCount, showBadge, monochrome, isTrayDark)
+        icon.image = createPlatformTrayIconImage(
+            baseImage = base,
+            count = onlineCount,
+            showBadge = showBadge,
+            monochrome = monochrome,
+            isDarkTheme = isTrayDark,
+            coloredIconImage = coloredTrayIcon
+        )
         icon.toolTip = if (onlineCount > 0) {
             uiString("tray.tooltip.connected", onlineCount)
         } else {
@@ -468,7 +483,14 @@ internal fun SystemTrayEffect(
 
         val initialCount = snapshotState.value.connections.count { it.state == IDevice.DeviceState.ONLINE && !it.detached }
         val trayIcon = TrayIcon(
-            createPlatformTrayIconImage(image, initialCount, showBadge, monochrome, isTrayDark),
+            createPlatformTrayIconImage(
+                baseImage = image,
+                count = initialCount,
+                showBadge = showBadge,
+                monochrome = monochrome,
+                isDarkTheme = isTrayDark,
+                coloredIconImage = coloredTrayIcon
+            ),
             "EasyADB",
             null
         ).apply {
@@ -484,7 +506,12 @@ internal fun SystemTrayEffect(
                                 it.state == IDevice.DeviceState.ONLINE && !it.detached
                             }
                             trayIconState?.image = createPlatformTrayIconImage(
-                                image, currentCount, currentShowBadge, currentMonochrome, currentDark
+                                baseImage = image,
+                                count = currentCount,
+                                showBadge = currentShowBadge,
+                                monochrome = currentMonochrome,
+                                isDarkTheme = currentDark,
+                                coloredIconImage = coloredTrayIcon
                             )
                         }
                     }
@@ -1061,20 +1088,52 @@ internal fun resolveTrayClickAction(
     }
 }
 
+internal val WINDOWS_TRAY_ICON_SIZES = listOf(16, 20, 24, 28, 32, 36, 40, 48, 64)
+internal val WINDOWS_WINDOW_ICON_SIZES = listOf(16, 20, 24, 28, 32, 36, 40, 48, 56, 64, 72, 80, 96, 128, 256)
+
+internal fun buildMultiResolutionWindowIcons(source: BufferedImage): List<BufferedImage> =
+    WINDOWS_WINDOW_ICON_SIZES.map { size -> scaleImageProgressive(source, size, size) }
+
 internal fun createPlatformTrayIconImage(
     baseImage: BufferedImage,
     count: Int,
     showBadge: Boolean,
     monochrome: Boolean = false,
     isDarkTheme: Boolean = true,
-    os: OS = hostOs
+    os: OS = hostOs,
+    coloredIconImage: BufferedImage? = null
 ): AwtImage {
     if (os.isMacOS) {
         val img1x = renderTrayIconImage(baseImage, count, showBadge, monochrome, isDarkTheme, os, targetHeight = 21)
         val img2x = renderTrayIconImage(baseImage, count, showBadge, monochrome, isDarkTheme, os, targetHeight = 42)
         return BaseMultiResolutionImage(img1x, img2x)
     }
-    return renderTrayIconImage(baseImage, count, showBadge, monochrome, isDarkTheme, os)
+    if (os.isWindows) {
+        // Provide exact 1:1 resolution variants matching WTrayIconPeer's 16dp*scale target sizes (100%..300% DPI)
+        // so Windows never falls back to jagged nearest-neighbor downscaling.
+        val variants = WINDOWS_TRAY_ICON_SIZES.map { size ->
+            renderTrayIconImage(
+                baseImage = baseImage,
+                count = count,
+                showBadge = showBadge,
+                monochrome = monochrome,
+                isDarkTheme = isDarkTheme,
+                os = os,
+                targetHeight = size,
+                coloredIconImage = coloredIconImage
+            )
+        }
+        return BaseMultiResolutionImage(*variants.toTypedArray())
+    }
+    return renderTrayIconImage(
+        baseImage = baseImage,
+        count = count,
+        showBadge = showBadge,
+        monochrome = monochrome,
+        isDarkTheme = isDarkTheme,
+        os = os,
+        coloredIconImage = coloredIconImage
+    )
 }
 
 internal fun renderTrayIconImage(
@@ -1084,10 +1143,15 @@ internal fun renderTrayIconImage(
     monochrome: Boolean = false,
     isDarkTheme: Boolean = true,
     os: OS = hostOs,
-    targetHeight: Int? = null
+    targetHeight: Int? = null,
+    coloredIconImage: BufferedImage? = null
 ): BufferedImage {
     val foreground = if (isDarkTheme || os.isMacOS) AwtColor.WHITE else AwtColor(0x1C, 0x1B, 0x1F)
-    val sourceImage = if (monochrome) renderMonochromeSilhouette(baseImage, foreground) else baseImage
+    val sourceImage = when {
+        monochrome -> renderMonochromeSilhouette(baseImage, foreground)
+        !os.isMacOS -> normalizeColoredTrayArtwork(baseImage)
+        else -> baseImage
+    }
     val bounds = measureOpaqueBounds(sourceImage)
     val contentW = (bounds.maxX - bounds.minX + 1).coerceAtLeast(1)
     val contentH = (bounds.maxY - bounds.minY + 1).coerceAtLeast(1)
@@ -1159,32 +1223,38 @@ internal fun renderTrayIconImage(
         return out
     }
 
+    val size = (targetHeight ?: maxOf(sourceImage.width, sourceImage.height, 64)).coerceAtLeast(16)
+
     if (!showBadge || count <= 0) {
-        if (!monochrome) return sourceImage
-        val size = maxOf(sourceImage.width, sourceImage.height, 64)
+        if (!monochrome && coloredIconImage != null) {
+            return renderColoredAppTileTrayIcon(
+                appIcon = coloredIconImage,
+                size = size,
+                isDarkTheme = isDarkTheme
+            )
+        }
         val out = BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB)
         val g = out.createGraphics()
         try {
             g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
             g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-            val scale = (size * 0.66) / contentH
-            val drawW = (contentW * scale).roundToInt().coerceAtMost(size - 4)
-            val drawH = (contentH * scale).roundToInt().coerceAtMost(size - 4)
+            g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
+            val maxW = (size * 0.94).coerceAtLeast(1.0)
+            val maxH = (size * if (monochrome) 0.80 else 0.86).coerceAtLeast(1.0)
+            val scale = minOf(maxW / contentW, maxH / contentH)
+            val drawW = (contentW * scale).roundToInt().coerceIn(1, size)
+            val drawH = (contentH * scale).roundToInt().coerceIn(1, size)
             val drawX = (size - drawW) / 2
             val drawY = (size - drawH) / 2
-            g.drawImage(
-                sourceImage,
-                drawX, drawY, drawX + drawW, drawY + drawH,
-                bounds.minX, bounds.minY, bounds.maxX + 1, bounds.maxY + 1,
-                null
-            )
+            val cropped = cropImage(sourceImage, bounds)
+            val scaled = scaleImageProgressive(cropped, drawW, drawH)
+            g.drawImage(scaled, drawX, drawY, null)
         } finally {
             g.dispose()
         }
         return out
     }
 
-    val size = maxOf(sourceImage.width, sourceImage.height, 64)
     val text = if (count > 99) "99+" else count.toString()
 
     val out = BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB)
@@ -1194,40 +1264,180 @@ internal fun renderTrayIconImage(
         g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
         g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON)
 
-        val targetIconW = (size * 0.625).roundToInt().coerceAtLeast(1)
-        val scale = minOf(targetIconW.toDouble() / contentW, (size * 0.62) / contentH)
-        val drawW = (contentW * scale).roundToInt().coerceAtLeast(1)
-        val drawH = (contentH * scale).roundToInt().coerceAtLeast(1)
-        val drawX = 1
-        val drawY = (size - drawH) / 2
-        g.drawImage(
-            sourceImage,
-            drawX, drawY, drawX + drawW, drawY + drawH,
-            bounds.minX, bounds.minY, bounds.maxX + 1, bounds.maxY + 1,
-            null
-        )
+        val padLeft = if (size >= 24) 1 else 0
+        val padRight = if (size >= 24) 1 else 0
+        val gap = (size * 0.0625f).roundToInt().coerceAtLeast(1)
 
-        val gap = (size * 0.0625f).roundToInt().coerceAtLeast(3)
-        val availableW = (size - (drawX + drawW) - gap - 2).coerceAtLeast(12)
-        var fontSize = (size * 0.425f).roundToInt().coerceAtLeast(12)
+        // Measure count text first so small canvases (16x16 / 20x20) allocate enough room without clipping "99" or "99+".
+        val maxTextW = (size - padLeft - padRight - gap - (size * 0.36).roundToInt().coerceAtLeast(5))
+            .coerceAtLeast(5)
+        var fontSize = (size * 0.44f).roundToInt().coerceAtLeast(7)
         var font = Font(Font.SANS_SERIF, Font.BOLD, fontSize)
         var gv = font.createGlyphVector(g.fontRenderContext, text)
         var vb = gv.visualBounds
-        while (vb.width > availableW && fontSize > 10) {
-            fontSize -= 2
+        while (vb.width > maxTextW && fontSize > 6) {
+            fontSize -= 1
             font = Font(Font.SANS_SERIF, Font.BOLD, fontSize)
             gv = font.createGlyphVector(g.fontRenderContext, text)
             vb = gv.visualBounds
         }
+        val textScale = if (vb.width > maxTextW && vb.width > 0.0) {
+            (maxTextW / vb.width).coerceIn(0.45, 1.0)
+        } else {
+            1.0
+        }
+        val renderedTextW = kotlin.math.ceil(vb.width * textScale).toInt().coerceAtLeast(1)
+        val renderedTextH = vb.height * textScale
 
-        g.font = font
-        g.color = foreground
-        val textX = (drawX + drawW + gap + (availableW - vb.width) / 2.0 - vb.x).toFloat()
+        val maxIconW = (size - padLeft - padRight - gap - renderedTextW)
+            .coerceIn(4, (size * 0.64).roundToInt().coerceAtLeast(4))
+        val scale = minOf(maxIconW.toDouble() / contentW, (size * 0.72) / contentH)
+        val drawW = (contentW * scale).roundToInt().coerceIn(1, maxIconW)
+        val drawH = (contentH * scale).roundToInt().coerceIn(1, size)
+        val drawX = padLeft
+        val drawY = (size - drawH) / 2
+        val cropped = cropImage(sourceImage, bounds)
+        val scaled = scaleImageProgressive(cropped, drawW, drawH)
+        g.drawImage(scaled, drawX, drawY, null)
+
+        val remainingW = (size - (drawX + drawW) - gap - padRight).coerceAtLeast(renderedTextW)
+        val targetLeft = (drawX + drawW + gap + (remainingW - renderedTextW) / 2.0)
+            .coerceAtMost((size - padRight - renderedTextW).toDouble().coerceAtLeast(0.0))
         val opticalCenterY = drawY + drawH * 0.53
-        val textY = (opticalCenterY - vb.height / 2.0 - vb.y).toFloat()
-        g.fill(gv.getOutline(textX, textY))
+        val targetTop = (opticalCenterY - renderedTextH / 2.0)
+            .coerceIn(0.0, (size - renderedTextH).coerceAtLeast(0.0))
+
+        g.color = foreground
+        val outline = gv.getOutline(0f, 0f)
+        val tx = AffineTransform().apply {
+            translate(targetLeft - vb.x * textScale, targetTop - vb.y * textScale)
+            if (textScale < 1.0) {
+                scale(textScale, textScale)
+            }
+        }
+        g.fill(tx.createTransformedShape(outline))
     } finally {
         g.dispose()
+    }
+    return out
+}
+
+private fun renderColoredAppTileTrayIcon(
+    appIcon: BufferedImage,
+    size: Int,
+    isDarkTheme: Boolean
+): BufferedImage {
+    val out = BufferedImage(size, size, BufferedImage.TYPE_INT_ARGB)
+    val g = out.createGraphics()
+    try {
+        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+        g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
+        val pad = if (size >= 24) 1 else 0
+        val drawSize = (size - pad * 2).coerceAtLeast(1)
+        val scaled = scaleImageProgressive(appIcon, drawSize, drawSize)
+        g.drawImage(scaled, pad, pad, null)
+        if (!isDarkTheme) {
+            val arc = drawSize * 0.42f
+            g.color = AwtColor(0x94, 0xA3, 0xB8, 170)
+            g.stroke = BasicStroke(if (size >= 32) 1.25f else 1f)
+            g.draw(
+                RoundRectangle2D.Float(
+                    pad + 0.5f,
+                    pad + 0.5f,
+                    (drawSize - 1).coerceAtLeast(1).toFloat(),
+                    (drawSize - 1).coerceAtLeast(1).toFloat(),
+                    arc,
+                    arc
+                )
+            )
+        }
+    } finally {
+        g.dispose()
+    }
+    return out
+}
+
+private fun cropImage(source: BufferedImage, bounds: OpaqueBounds): BufferedImage {
+    val w = (bounds.maxX - bounds.minX + 1).coerceAtLeast(1)
+    val h = (bounds.maxY - bounds.minY + 1).coerceAtLeast(1)
+    if (bounds.minX == 0 && bounds.minY == 0 && w == source.width && h == source.height) {
+        return source
+    }
+    return source.getSubimage(bounds.minX, bounds.minY, w, h)
+}
+
+private fun scaleImageProgressive(source: BufferedImage, targetW: Int, targetH: Int): BufferedImage {
+    val dstW = targetW.coerceAtLeast(1)
+    val dstH = targetH.coerceAtLeast(1)
+    var current = source
+    while (current.width > dstW * 2 || current.height > dstH * 2) {
+        val nextW = (current.width / 2).coerceAtLeast(dstW)
+        val nextH = (current.height / 2).coerceAtLeast(dstH)
+        if (nextW == current.width && nextH == current.height) break
+        val step = BufferedImage(nextW, nextH, BufferedImage.TYPE_INT_ARGB)
+        val g = step.createGraphics()
+        try {
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+            g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
+            g.drawImage(current, 0, 0, nextW, nextH, null)
+        } finally {
+            g.dispose()
+        }
+        current = step
+    }
+    if (current.width == dstW && current.height == dstH) {
+        return current
+    }
+    val out = BufferedImage(dstW, dstH, BufferedImage.TYPE_INT_ARGB)
+    val g = out.createGraphics()
+    try {
+        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
+        g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY)
+        g.drawImage(current, 0, 0, dstW, dstH, null)
+    } finally {
+        g.dispose()
+    }
+    return out
+}
+
+internal fun normalizeColoredTrayArtwork(baseImage: BufferedImage): BufferedImage {
+    val w = baseImage.width
+    val h = baseImage.height
+    var maxGreenAlpha = 0
+    for (y in 0 until h) {
+        for (x in 0 until w) {
+            val argb = baseImage.getRGB(x, y)
+            val a = (argb ushr 24) and 0xFF
+            val r = (argb ushr 16) and 0xFF
+            val g = (argb ushr 8) and 0xFF
+            val b = argb and 0xFF
+            if (g - maxOf(r, b) > 12 && a > maxGreenAlpha) {
+                maxGreenAlpha = a
+            }
+        }
+    }
+    // Only boost alpha when artwork body is genuinely semi-transparent (like android.png's ~137/255 alpha).
+    if (maxGreenAlpha == 0 || maxGreenAlpha >= 240) return baseImage
+    val boost = 255.0 / maxGreenAlpha.toDouble()
+    val out = BufferedImage(w, h, BufferedImage.TYPE_INT_ARGB)
+    for (y in 0 until h) {
+        for (x in 0 until w) {
+            val argb = baseImage.getRGB(x, y)
+            val a = (argb ushr 24) and 0xFF
+            if (a == 0) continue
+            val r = (argb ushr 16) and 0xFF
+            val g = (argb ushr 8) and 0xFF
+            val b = argb and 0xFF
+            val outAlpha = if (g - maxOf(r, b) > 4) {
+                (a * boost).roundToInt().coerceIn(0, 255)
+            } else {
+                a
+            }
+            out.setRGB(x, y, (outAlpha shl 24) or (argb and 0x00FFFFFF))
+        }
     }
     return out
 }

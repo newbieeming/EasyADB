@@ -130,6 +130,18 @@ val releaseAppDir = layout.buildDirectory.dir("compose/binaries/main-release/app
 val releaseMsiDir = layout.buildDirectory.dir("compose/binaries/main-release/msi")
 val releaseInnoDir = layout.buildDirectory.dir("compose/binaries/main-release/inno")
 
+val preparePortableMarker = tasks.register("preparePortableMarker") {
+    group = "compose desktop"
+    description = "Generates the .portable marker file packaged exclusively into portable archives."
+    val markerFile = layout.buildDirectory.file("compose/tmp/portable-marker/.portable")
+    outputs.file(markerFile)
+    doLast {
+        val file = markerFile.get().asFile
+        file.parentFile.mkdirs()
+        file.writeText("EasyADB portable distribution marker\n", Charsets.UTF_8)
+    }
+}
+
 tasks.withType<AbstractJLinkTask>().configureEach {
     // Compose Desktop already defaults stripDebug, noHeaderFiles, noManPages, and stripNativeCommands to true.
     stripJreFonts.set(true)
@@ -168,8 +180,11 @@ when {
         tasks.register<Zip>("packageReleasePortable") {
             group = "compose desktop"
             description = "Packages a portable Windows ZIP archive from the release app image."
-            dependsOn("createReleaseDistributable")
+            dependsOn("createReleaseDistributable", preparePortableMarker)
             from(releaseAppDir)
+            from(preparePortableMarker.map { it.outputs.files.singleFile }) {
+                into(appName)
+            }
             destinationDirectory.set(portableDir)
             archiveFileName.set("${appName}-${appVersion}-windows-${hostArch}-portable.zip")
         }
@@ -366,9 +381,12 @@ when {
         tasks.register<Tar>("packageReleasePortable") {
             group = "compose desktop"
             description = "Packages a portable Linux tar.gz archive from the release app image."
-            dependsOn("createReleaseDistributable")
+            dependsOn("createReleaseDistributable", preparePortableMarker)
             compression = Compression.GZIP
             from(releaseAppDir)
+            from(preparePortableMarker.map { it.outputs.files.singleFile }) {
+                into(appName)
+            }
             destinationDirectory.set(portableDir)
             archiveFileName.set("${appName}-${appVersion}-linux-${hostArch}-portable.tar.gz")
         }

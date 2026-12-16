@@ -2,6 +2,12 @@ package me.newbieeming.module
 
 import com.google.gson.Gson
 import com.google.gson.annotations.SerializedName
+import com.sun.jna.Memory
+import com.sun.jna.NativeLibrary
+import com.sun.jna.Pointer
+import com.sun.jna.WString
+import com.sun.jna.ptr.IntByReference
+import com.sun.jna.ptr.PointerByReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runInterruptible
 import me.newbieeming.Config
@@ -313,6 +319,15 @@ internal object AppUpdater {
         ProcessHandle.current().info().command().orElse(null)?.let { Path.of(it).toAbsolutePath().normalize() }
     }.getOrNull()
 
+    internal const val PORTABLE_MARKER_FILE = ".portable"
+
+    internal fun hasPortableMarker(dir: Path?): Boolean {
+        if (dir == null || !Files.isDirectory(dir)) return false
+        return runCatching {
+            Files.isRegularFile(dir.resolve(PORTABLE_MARKER_FILE), NOFOLLOW_LINKS)
+        }.getOrDefault(false)
+    }
+
     internal fun hasInnoUninstaller(dir: Path?): Boolean {
         if (dir == null || !Files.isDirectory(dir)) return false
         return runCatching {
@@ -326,6 +341,94 @@ internal object AppUpdater {
         }.getOrDefault(false)
     }
 
+    internal fun hasWindowsMsiInstallAt(dir: Path?): Boolean {
+        if (!hostOs.isWindows || dir == null) return false
+        return runCatching {
+            val targetPath = dir.toAbsolutePath().normalize().toString().trimEnd('\\', '/')
+            if (targetPath.isEmpty()) return false
+            val advapi32 = NativeLibrary.getInstance("advapi32")
+            val regOpenKeyExW = advapi32.getFunction("RegOpenKeyExW")
+            val regEnumKeyExW = advapi32.getFunction("RegEnumKeyExW")
+            val regGetValueW = advapi32.getFunction("RegGetValueW")
+            val regCloseKey = advapi32.getFunction("RegCloseKey")
+
+            val hkeyLocalMachine = Pointer.createConstant(0x80000002.toInt().toLong())
+            val hkeyCurrentUser = Pointer.createConstant(0x80000001.toInt().toLong())
+            val uninstallSubKey = WString("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall")
+            val keyRead = 0x20019
+            val keyWow6464 = 0x0100
+            val keyWow6432 = 0x0200
+            val rrfRtRegDword = 0x00000010
+            val rrfRtRegSz = 0x00000002
+            val errorSuccess = 0
+
+            val roots = listOf(
+                hkeyLocalMachine to (keyRead or keyWow6464),
+                hkeyLocalMachine to (keyRead or keyWow6432),
+                hkeyCurrentUser to (keyRead or keyWow6464),
+                hkeyCurrentUser to (keyRead or keyWow6432)
+            )
+            val winInstallerVal = WString("WindowsInstaller")
+            val displayNameVal = WString("DisplayName")
+            val installLocationVal = WString("InstallLocation")
+            val nameBuf = Memory(512L)
+            val dwordBuf = Memory(4L)
+            val strBuf = Memory(2048L)
+
+            for ((root, access) in roots) {
+                val hKeyRef = PointerByReference()
+                val openStatus = regOpenKeyExW.invokeInt(arrayOf(root, uninstallSubKey, 0, access, hKeyRef))
+                if (openStatus != errorSuccess) continue
+                val hKey = hKeyRef.value ?: continue
+                try {
+                    var index = 0
+                    while (true) {
+                        val nameLen = IntByReference(256)
+                        val enumStatus = regEnumKeyExW.invokeInt(
+                            arrayOf(hKey, index, nameBuf, nameLen, null, null, null, null)
+                        )
+                        if (enumStatus != errorSuccess) break
+                        index++
+                        val subName = nameBuf.getWideString(0)
+                        if (subName.isEmpty()) continue
+                        val subW = WString(subName)
+
+                        val dwordSize = IntByReference(4)
+                        val wiStatus = regGetValueW.invokeInt(
+                            arrayOf(hKey, subW, winInstallerVal, rrfRtRegDword, null, dwordBuf, dwordSize)
+                        )
+                        if (wiStatus != errorSuccess || dwordBuf.getInt(0) != 1) continue
+
+                        val dnSize = IntByReference(strBuf.size().toInt())
+                        val dnStatus = regGetValueW.invokeInt(
+                            arrayOf(hKey, subW, displayNameVal, rrfRtRegSz, null, strBuf, dnSize)
+                        )
+                        if (dnStatus != errorSuccess) continue
+                        val displayName = strBuf.getWideString(0).trim()
+                        if (!displayName.equals("EasyADB", ignoreCase = true)) continue
+
+                        val locSize = IntByReference(strBuf.size().toInt())
+                        val locStatus = regGetValueW.invokeInt(
+                            arrayOf(hKey, subW, installLocationVal, rrfRtRegSz, null, strBuf, locSize)
+                        )
+                        if (locStatus != errorSuccess) continue
+                        val rawLoc = strBuf.getWideString(0).trim().trim('"')
+                        if (rawLoc.isEmpty()) continue
+                        val normalizedLoc = runCatching {
+                            Path.of(rawLoc).toAbsolutePath().normalize().toString().trimEnd('\\', '/')
+                        }.getOrNull() ?: continue
+                        if (normalizedLoc.equals(targetPath, ignoreCase = true)) {
+                            return true
+                        }
+                    }
+                } finally {
+                    regCloseKey.invokeInt(arrayOf(hKey))
+                }
+            }
+            false
+        }.getOrDefault(false)
+    }
+
     private fun isInWindowsProgramFiles(executablePath: Path?): Boolean {
         if (executablePath == null) return false
         val normalizedExe = executablePath.toAbsolutePath().normalize()
@@ -336,32 +439,57 @@ internal object AppUpdater {
         return programFiles.any { normalizedExe.startsWith(it) }
     }
 
+    private fun resolveLinuxCandidateRoot(executablePath: Path?): Path? {
+        val exe = executablePath?.toAbsolutePath()?.normalize() ?: return null
+        val parent = exe.parent ?: return null
+        return if (parent.fileName?.toString().equals("bin", ignoreCase = true)) {
+            parent.parent
+        } else {
+            parent
+        }
+    }
+
     fun detectInstallKind(
         os: OS = hostOs,
         executablePath: Path? = currentExecutablePath(),
+        portableMarkerCheck: (Path?) -> Boolean = ::hasPortableMarker,
         innoUninstallerCheck: (Path?) -> Boolean = ::hasInnoUninstaller,
+        windowsMsiCheck: (Path?) -> Boolean = ::hasWindowsMsiInstallAt,
         isWritableCheck: (Path) -> Boolean = { Files.isWritable(it) }
     ): InstallKind {
         val exeName = executablePath?.fileName?.toString()?.lowercase().orEmpty()
-        val full = executablePath?.toString()?.lowercase().orEmpty()
+        val full = executablePath?.toString()?.replace('\\', '/')?.lowercase().orEmpty()
         val isBundledApp = exeName.startsWith("easyadb")
         if (!isBundledApp) return InstallKind.DevOrUnknown
         return when {
             os.isWindows -> {
                 val parentDir = executablePath?.parent
-                if (innoUninstallerCheck(parentDir)) {
-                    InstallKind.WindowsInno
-                } else {
-                    val inProgramFiles = isInWindowsProgramFiles(executablePath)
-                    val parentWritable = parentDir?.let(isWritableCheck) ?: false
-                    if (!inProgramFiles && parentWritable) InstallKind.WindowsPortable else InstallKind.WindowsMsi
+                when {
+                    portableMarkerCheck(parentDir) -> InstallKind.WindowsPortable
+                    innoUninstallerCheck(parentDir) -> InstallKind.WindowsInno
+                    windowsMsiCheck(parentDir) -> InstallKind.WindowsMsi
+                    else -> {
+                        val inProgramFiles = isInWindowsProgramFiles(executablePath)
+                        val parentWritable = parentDir?.let(isWritableCheck) ?: false
+                        if (!inProgramFiles && parentWritable) InstallKind.WindowsPortable else InstallKind.WindowsMsi
+                    }
                 }
             }
             os.isMacOS -> {
-                if (full.contains("/applications/")) InstallKind.MacOsDmg else InstallKind.MacOsPortable
+                val appParent = resolveMacAppBundle(executablePath)?.parent
+                when {
+                    portableMarkerCheck(appParent) -> InstallKind.MacOsPortable
+                    full.contains("/applications/") -> InstallKind.MacOsDmg
+                    else -> InstallKind.MacOsPortable
+                }
             }
             os.isLinux -> {
-                if (full.startsWith("/opt/")) InstallKind.LinuxDeb else InstallKind.LinuxPortable
+                val candidateRoot = resolveLinuxCandidateRoot(executablePath)
+                when {
+                    portableMarkerCheck(candidateRoot) -> InstallKind.LinuxPortable
+                    full.startsWith("/opt/") -> InstallKind.LinuxDeb
+                    else -> InstallKind.LinuxPortable
+                }
             }
             else -> InstallKind.DevOrUnknown
         }
@@ -710,8 +838,17 @@ internal object AppUpdater {
         val nameLower = info.asset?.name?.lowercase().orEmpty()
         if (nameLower.isEmpty()) return InstallAction.OpenDownloadedFile
         return when {
-            info.installKind == InstallKind.WindowsPortable && nameLower.endsWith(".zip") ->
-                InstallAction.SelfUpdateAndRestart
+            info.installKind == InstallKind.WindowsPortable && nameLower.endsWith(".zip") -> {
+                val exeNormalized = executablePath?.toAbsolutePath()?.normalize()
+                val appDir = exeNormalized?.parent
+                val dirBlocked = appDir != null && existsCheck(appDir) && !isWritableCheck(appDir)
+                val exeBlocked = exeNormalized != null && existsCheck(exeNormalized) && !isWritableCheck(exeNormalized)
+                if (dirBlocked || exeBlocked) {
+                    InstallAction.OpenDownloadedFile
+                } else {
+                    InstallAction.SelfUpdateAndRestart
+                }
+            }
             os.isWindows && info.installKind != InstallKind.DevOrUnknown &&
                 (nameLower.endsWith(".msi") || nameLower.endsWith(".exe")) ->
                 InstallAction.SelfUpdateAndRestart
@@ -835,6 +972,10 @@ internal object AppUpdater {
                     ?: throw IOException("Cannot locate current executable path")
                 val appDir = exePath.parent
                     ?: throw IOException("Cannot locate application directory")
+                if (!Files.isWritable(appDir) || (Files.exists(exePath, NOFOLLOW_LINKS) && !Files.isWritable(exePath))) {
+                    openInFileManager(file)
+                    return InstallOutcome.OpenedExternal(file)
+                }
                 val stagingDir = updatesDir.resolve("staging-${System.currentTimeMillis()}").normalize()
                 extractZipSafely(file, stagingDir)
                 val extractedRoot = findExtractedAppRoot(stagingDir, exePath.fileName.toString())
@@ -1221,7 +1362,10 @@ internal object AppUpdater {
                     }
                 }
                 if (-not ${d}unlocked) {
-                    Write-UpdateLog "Target executable ${d}targetExe is still locked; aborting portable update cleanly"
+                    Write-UpdateLog "Target executable ${d}targetExe is still locked or read-only; aborting portable update cleanly and recovering app"
+                    if (Test-Path -LiteralPath ${d}targetExe) {
+                        Start-Process -FilePath ${d}targetExe
+                    }
                     return
                 }
 
@@ -1456,6 +1600,12 @@ internal object AppUpdater {
                     'MSIRESTARTMANAGERCONTROL=Disable',
                     'MSIFASTINSTALL=7'
                 )
+                if (-not [string]::IsNullOrWhiteSpace(${d}InstallDir)) {
+                    ${d}cleanInstallDir = ${d}InstallDir.TrimEnd('\')
+                    if (${d}cleanInstallDir) {
+                        ${d}msiArgs += ('INSTALLDIR="{0}"' -f ${d}cleanInstallDir)
+                    }
+                }
                 if (${d}hasTransform -and ${d}lcid) {
                     ${d}msiArgs += "TRANSFORMS=:${d}lcid"
                 }
@@ -2039,6 +2189,13 @@ internal object AppUpdater {
             fi
             if [ -f "${'$'}SRC_DIR/lib/EasyADB.png" ]; then
               MANAGED_ITEMS="${'$'}MANAGED_ITEMS lib/EasyADB.png"
+            fi
+            if [ -f "${'$'}SRC_DIR/.portable" ]; then
+              if [ -d "${'$'}TARGET_DIR/.portable" ]; then
+                echo "Skipping .portable marker update: existing target .portable is a directory"
+              else
+                MANAGED_ITEMS="${'$'}MANAGED_ITEMS .portable"
+              fi
             fi
 
             for rel in ${'$'}MANAGED_ITEMS; do

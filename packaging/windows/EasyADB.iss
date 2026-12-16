@@ -67,9 +67,10 @@ Name: "chinesetraditional"; MessagesFile: "inno-langs\ChineseTraditional.isl"
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [InstallDelete]
-; Clean obsolete JARs and runtime files when upgrading in-place without touching user config (%USERPROFILE%\.easyAdb)
+; Clean obsolete JARs, runtime files, and any stale portable marker when upgrading in-place without touching user config (%USERPROFILE%\.easyAdb)
 Type: filesandordirs; Name: "{app}\app"
 Type: filesandordirs; Name: "{app}\runtime"
+Type: files; Name: "{app}\.portable"
 
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

@@ -144,6 +144,20 @@ jobs:
             [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($db)
             [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($inst)
           }
+          if (Test-Path "build/compose/binaries/main-release/app/EasyADB/.portable") {
+            throw "releaseAppDir must not contain .portable marker (would leak into MSI/Inno)"
+          }
+          $portableZip = Get-ChildItem "build/compose/binaries/main-release/portable/*-portable.zip" | Select-Object -First 1
+          if (-not $portableZip) { throw "No portable ZIP produced" }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($portableZip.FullName)
+          try {
+            $markerEntry = $zip.Entries | Where-Object { $_.FullName -eq 'EasyADB/.portable' }
+            if (-not $markerEntry) { throw "Missing EasyADB/.portable marker in $($portableZip.Name)" }
+            Write-Host "Portable ZIP verified OK: contains EasyADB/.portable"
+          } finally {
+            $zip.Dispose()
+          }
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
