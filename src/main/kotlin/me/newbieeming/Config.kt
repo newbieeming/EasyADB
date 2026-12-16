@@ -9,7 +9,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import me.newbieeming.locale.PropertiesLocalization
+import me.newbieeming.theme.AppearanceMode
+import me.newbieeming.theme.CustomThemeRepository
+import me.newbieeming.theme.ThemeDefinition
+import me.newbieeming.theme.ThemePreferencesStore
+import me.newbieeming.theme.ThemePreset
+import me.newbieeming.theme.ThemeStore
 import me.newbieeming.util.PreferencesUtil
+import java.io.File
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_APPEARANCE_MODE
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_AUTO_CHECK_UPDATES
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_CLOSE_BEHAVIOR
@@ -51,32 +58,6 @@ object Config {
         Scrcpy("debug.tab.scrcpy")
     }
 
-    enum class ThemePreset(
-        val titleKey: String,
-        val descKey: String,
-        val badgeKey: String? = null
-    ) {
-        PrecisionRuled(
-            "theme.preset.precisionRuled",
-            "theme.preset.precisionRuled.desc",
-            "theme.preset.badge.default"
-        ),
-        ObsidianBlue(
-            "theme.preset.obsidianBlue",
-            "theme.preset.obsidianBlue.desc"
-        ),
-        TransitIndigo(
-            "theme.preset.transitIndigo",
-            "theme.preset.transitIndigo.desc"
-        )
-    }
-
-    enum class AppearanceMode(val titleKey: String) {
-        System("theme.system"),
-        Light("theme.light"),
-        Dark("theme.night")
-    }
-
     enum class NavBarPosition(val titleKey: String) {
         Left("settings.nav.left"),
         Top("settings.nav.top")
@@ -103,36 +84,43 @@ object Config {
 
     val windowState = _windowState.asStateFlow()
 
-    private val _themePreset = MutableStateFlow(loadThemePreset())
-    val themePreset = _themePreset.asStateFlow()
+    val themeStore: ThemeStore by lazy {
+        ThemeStore(
+            preferences = object : ThemePreferencesStore {
+                override fun getSelectedThemeId(): String? =
+                    PreferencesUtil.get(PREFERENCES_THEME_PRESET, "").takeIf { it.isNotBlank() }
 
-    private fun loadThemePreset(): ThemePreset {
-        val name = PreferencesUtil.get(PREFERENCES_THEME_PRESET, ThemePreset.PrecisionRuled.name)
-        return ThemePreset.entries.firstOrNull { it.name == name } ?: ThemePreset.PrecisionRuled
+                override fun setSelectedThemeId(id: String) {
+                    PreferencesUtil.set(PREFERENCES_THEME_PRESET, id)
+                }
+
+                override fun getAppearanceMode(): AppearanceMode {
+                    val saved = PreferencesUtil.get(PREFERENCES_APPEARANCE_MODE, "")
+                    AppearanceMode.entries.firstOrNull { it.name == saved }?.let { return it }
+                    return when (PreferencesUtil.get(PREFERENCES_THEME, "")) {
+                        "theme.light", "浅色", "浅色模式", "Light Mode", "Light" -> AppearanceMode.Light
+                        "theme.night", "深色", "深色模式", "Dark Mode", "Dark" -> AppearanceMode.Dark
+                        else -> AppearanceMode.System
+                    }
+                }
+
+                override fun setAppearanceMode(mode: AppearanceMode) {
+                    PreferencesUtil.set(PREFERENCES_APPEARANCE_MODE, mode.name)
+                }
+            },
+            repository = CustomThemeRepository(File(appStorageAbsolutePath, "themes"))
+        )
     }
 
-    fun setThemePreset(preset: ThemePreset) {
-        PreferencesUtil.set(PREFERENCES_THEME_PRESET, preset.name)
-        _themePreset.update { preset }
-    }
+    val activeTheme get() = themeStore.activeTheme
+    val selectedThemeId get() = themeStore.selectedThemeId
+    val appearanceMode get() = themeStore.appearanceMode
 
-    private val _appearanceMode = MutableStateFlow(loadAppearanceMode())
-    val appearanceMode = _appearanceMode.asStateFlow()
+    fun setThemeId(themeId: String) = themeStore.selectTheme(themeId)
 
-    private fun loadAppearanceMode(): AppearanceMode {
-        val saved = PreferencesUtil.get(PREFERENCES_APPEARANCE_MODE, "")
-        AppearanceMode.entries.firstOrNull { it.name == saved }?.let { return it }
-        return when (PreferencesUtil.get(PREFERENCES_THEME, "")) {
-            "theme.light", "浅色", "浅色模式", "Light Mode", "Light" -> AppearanceMode.Light
-            "theme.night", "深色", "深色模式", "Dark Mode", "Dark" -> AppearanceMode.Dark
-            else -> AppearanceMode.System
-        }
-    }
+    fun setThemePreset(preset: ThemePreset) = themeStore.selectPreset(preset)
 
-    fun setAppearanceMode(mode: AppearanceMode) {
-        PreferencesUtil.set(PREFERENCES_APPEARANCE_MODE, mode.name)
-        _appearanceMode.update { mode }
-    }
+    fun setAppearanceMode(mode: AppearanceMode) = themeStore.setAppearanceMode(mode)
 
     private val _navBarPosition = MutableStateFlow(loadNavBarPosition())
     val navBarPosition = _navBarPosition.asStateFlow()

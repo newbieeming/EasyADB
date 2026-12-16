@@ -5,13 +5,15 @@ import me.newbieeming.model.Environment
 import me.newbieeming.module.ManagedTool
 import me.newbieeming.module.ToolInstallProgress
 import me.newbieeming.module.UpdateInfo
+import me.newbieeming.theme.AppearanceMode
+import me.newbieeming.theme.ThemePreset
 
 internal data class SettingsUiState(
     val adbEnvironment: Environment,
     val adbExecutable: String?,
     val installedTools: Map<ManagedTool, String?>,
-    val themePreset: Config.ThemePreset = Config.ThemePreset.PrecisionRuled,
-    val appearanceMode: Config.AppearanceMode = Config.AppearanceMode.System,
+    val themePreset: ThemePreset = ThemePreset.PrecisionRuled,
+    val appearanceMode: AppearanceMode = AppearanceMode.System,
     val navBarPosition: Config.NavBarPosition = Config.NavBarPosition.Top,
     val scrcpyEnvironment: Environment = Environment.System,
     val scrcpyManagedPath: String? = null,
@@ -33,5 +35,6 @@ internal data class SettingsUiState(
     val adbError: String? = null,
     val adbVersion: String? = null,
     val toolDownload: Pair<ManagedTool, ToolInstallProgress>? = null,
-    val toolError: Pair<ManagedTool, String>? = null
+    val toolError: Pair<ManagedTool, String>? = null,
+    val resetError: String? = null
 )

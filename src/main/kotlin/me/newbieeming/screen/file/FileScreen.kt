@@ -11,7 +11,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
@@ -246,6 +246,7 @@ private fun FileBrowser(
             (if (showDetails) detailsWidth + 1.dp else 0.dp)
         val showDetailsColumns = tableWidth >= 460.dp
         val showPermissions = tableWidth >= 620.dp
+        val showQuickActions = tableWidth >= 680.dp
 
         val details: @Composable (DeviceFileEntry) -> Unit = { entry ->
             FileInspector(
@@ -314,6 +315,7 @@ private fun FileBrowser(
                         FileColumnLabels(
                             showDetailsColumns = showDetailsColumns,
                             showPermissions = showPermissions,
+                            showQuickActions = showQuickActions,
                             selecting = state.isSelectionMode,
                             sort = sortState,
                             onSortChange = { clicked ->
@@ -327,13 +329,15 @@ private fun FileBrowser(
                         Box(Modifier.fillMaxWidth().weight(1f)) {
                             LazyColumn(
                                 state = listState,
-                                modifier = Modifier.fillMaxSize()
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(vertical = 4.dp)
                             ) {
-                                items(sortedChildren, key = { it.absolutePath }) { entry ->
+                                itemsIndexed(sortedChildren, key = { _, entry -> entry.absolutePath }) { index, entry ->
                                     FileContent(
                                         file = entry,
                                         showDetailsColumns = showDetailsColumns,
                                         showPermissions = showPermissions,
+                                        showQuickActions = showQuickActions,
                                         selecting = state.isSelectionMode,
                                         selected = entry.absolutePath in state.selectedFilePaths,
                                         inspected = showDetails && entry.absolutePath == inspectedPath,
@@ -347,7 +351,16 @@ private fun FileBrowser(
                                         onRename = { prompt = FilePrompt.Name(state, entry) },
                                         onDelete = { prompt = FilePrompt.Delete(state, listOf(entry)) }
                                     )
-                                    HorizontalDivider(thickness = 1.dp, color = tokens.rule.copy(alpha = 0.55f))
+                                    if (index < sortedChildren.lastIndex) {
+                                        HorizontalDivider(
+                                            modifier = Modifier.padding(
+                                                start = fileListStartInset + fileRowHorizontalPadding,
+                                                end = fileListEndInset + fileRowHorizontalPadding
+                                            ),
+                                            thickness = 1.dp,
+                                            color = tokens.rule.copy(alpha = if (tokens.isDark) 0.32f else 0.45f)
+                                        )
+                                    }
                                 }
                             }
                             VerticalScrollbar(
@@ -730,7 +743,10 @@ private fun FileInspector(
                     val size = metadata?.size ?: entry.size.toLongOrNull()
                     DetailField(
                         uiString("file.column.size"),
-                        size?.let { "${fileSize(it)} · ${uiString("file.bytes", it)}" }.orEmpty()
+                        size?.let {
+                            if (it < 1024L) fileSize(it)
+                            else "${fileSize(it)} · ${uiString("file.bytes", it)}"
+                        }.orEmpty()
                     )
                 }
                 if (!entry.isDirectory && entry.name.endsWith(".apk", ignoreCase = true)) {

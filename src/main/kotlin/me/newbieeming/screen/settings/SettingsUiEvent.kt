@@ -3,12 +3,14 @@ package me.newbieeming.screen.settings
 import me.newbieeming.Config
 import me.newbieeming.model.Environment
 import me.newbieeming.module.ManagedTool
+import me.newbieeming.theme.AppearanceMode
+import me.newbieeming.theme.ThemePreset
 
 internal sealed class SettingsUiEvent {
     // 主题设置相关事件
     sealed class ThemeSettings : SettingsUiEvent() {
-        data class UpdateThemePreset(val preset: Config.ThemePreset) : ThemeSettings()
-        data class UpdateAppearanceMode(val mode: Config.AppearanceMode) : ThemeSettings()
+        data class UpdateThemePreset(val preset: ThemePreset) : ThemeSettings()
+        data class UpdateAppearanceMode(val mode: AppearanceMode) : ThemeSettings()
     }
 
     // ADB环境设置相关事件

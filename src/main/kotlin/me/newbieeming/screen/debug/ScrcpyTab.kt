@@ -41,7 +41,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import me.newbieeming.component.uiString
 import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.screen.empty.EmptyScreen
-import me.newbieeming.screen.theme.RuledSegmentedControl
+import me.newbieeming.theme.ui.RuledSegmentedControl
 import me.newbieeming.theme.LocalDesktopTokens
 
 @Composable
