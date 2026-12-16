@@ -1,5 +1,12 @@
 package me.newbieeming.screen.navigation
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -20,8 +27,11 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.outlined.ArrowDownward
+import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.SystemUpdateAlt
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -61,6 +71,7 @@ import me.newbieeming.LocalDialogState
 import me.newbieeming.LocalSnackbarHostState
 import me.newbieeming.component.DesktopTooltip
 import me.newbieeming.component.GlobalDialog
+import me.newbieeming.component.LocalExitApplication
 import me.newbieeming.component.WirelessAdbDialog
 import me.newbieeming.component.uiString
 import me.newbieeming.ddmlib.AdbServerConnection
@@ -68,7 +79,11 @@ import me.newbieeming.ddmlib.ApkInstallOptions
 import me.newbieeming.ddmlib.DeviceConnection
 import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.model.DialogState
+import me.newbieeming.module.AppUpdateController
+import me.newbieeming.module.AppUpdateUiState
 import me.newbieeming.module.ScrcpySessionManager
+import me.newbieeming.module.UpdateDownloadPhase
+import kotlin.math.roundToInt
 import me.newbieeming.screen.app.AppScreen
 import me.newbieeming.screen.debug.DebugScreen
 import me.newbieeming.screen.file.FileKeyboard
@@ -117,6 +132,8 @@ fun NaviScreen(
         }
     }
     val tasks by AdbTasks.tasks.collectAsState()
+    val updateState by AppUpdateController.state.collectAsState()
+    val exitApp = LocalExitApplication.current
     val snackbar = remember { SnackbarHostState() }
     val dialog = remember { mutableStateOf(DialogState()) }
     var tasksOpen by remember { mutableStateOf(false) }
@@ -180,9 +197,9 @@ fun NaviScreen(
     CompositionLocalProvider(LocalSnackbarHostState provides snackbar, LocalDialogState provides dialog) {
         BoxWithConstraints(
             Modifier.fillMaxSize().onPreviewKeyEvent {
-                state.currentRoute == FileRoute && fileKeyboard.preview?.invoke(it) == true
+                !updateState.dialogVisible && state.currentRoute == FileRoute && fileKeyboard.preview?.invoke(it) == true
             }.onKeyEvent {
-                state.currentRoute == FileRoute && fileKeyboard.unhandled?.invoke(it) == true
+                !updateState.dialogVisible && state.currentRoute == FileRoute && fileKeyboard.unhandled?.invoke(it) == true
             }.dragAndDropTarget(
                 shouldStartDragAndDrop = ::acceptsFileDrop,
                 target = dragTarget
@@ -210,8 +227,10 @@ fun NaviScreen(
                             activeTasks = tasks.count { it.status.active },
                             hasFailure = tasks.any { it.status == TaskStatus.Failed },
                             tasksOpen = tasksOpen,
+                            updateState = updateState,
                             windowChrome = windowChrome,
                             onToggleNavPosition = {
+                                if (updateState.dialogVisible) AppUpdateController.dismissDialog()
                                 val next = if (navPosition == Config.NavBarPosition.Top) {
                                     Config.NavBarPosition.Left
                                 } else {
@@ -219,10 +238,32 @@ fun NaviScreen(
                                 }
                                 Config.setNavBarPosition(next)
                             },
-                            onSelectRoute = { viewModel.onEvent(NaviUiEvent.Navigation.SelectDestination(it)) },
-                            onEvent = viewModel::onEvent,
+                            onSelectRoute = {
+                                if (updateState.dialogVisible) AppUpdateController.dismissDialog()
+                                viewModel.onEvent(NaviUiEvent.Navigation.SelectDestination(it))
+                            },
+                            onEvent = { event ->
+                                if (updateState.dialogVisible) AppUpdateController.dismissDialog()
+                                viewModel.onEvent(event)
+                            },
                             onDisconnect = { disconnectTarget = it },
-                            onTasks = { tasksOpen = !tasksOpen }
+                            onTasks = {
+                                if (updateState.dialogVisible) AppUpdateController.dismissDialog()
+                                tasksOpen = !tasksOpen
+                            },
+                            onUpdateClick = {
+                                when {
+                                    updateState.isInstalling -> Unit
+                                    updateState.isReadyToInstall -> {
+                                        AppUpdateController.installReadyUpdate(
+                                            formatFailed = { uiString("settings.update.dialog.installFailed", it) },
+                                            onExitApplication = exitApp
+                                        )
+                                    }
+                                    updateState.dialogVisible -> AppUpdateController.dismissDialog()
+                                    else -> AppUpdateController.openDialog(showSkipButton = true)
+                                }
+                            }
                         )
                     }
                     HorizontalDivider(thickness = 1.dp, color = tokens.rule)
@@ -336,12 +377,14 @@ private fun SlimWorkspaceTopBar(
     activeTasks: Int,
     hasFailure: Boolean,
     tasksOpen: Boolean,
+    updateState: AppUpdateUiState,
     windowChrome: WindowChromeActions?,
     onToggleNavPosition: () -> Unit,
     onSelectRoute: (NaviRoute) -> Unit,
     onEvent: (NaviUiEvent) -> Unit,
     onDisconnect: (DeviceConnection) -> Unit,
-    onTasks: () -> Unit
+    onTasks: () -> Unit,
+    onUpdateClick: () -> Unit
 ) {
     val tokens = LocalDesktopTokens.current
     val primaryDestinations = remember(destinations) {
@@ -409,6 +452,13 @@ private fun SlimWorkspaceTopBar(
                 onDisconnect = onDisconnect,
                 onOpenSettings = { onSelectRoute(SettingsRoute) }
             )
+            if (updateState.hasActiveUpdate) {
+                UpdateTopBarButton(
+                    state = updateState,
+                    compact = compact,
+                    onClick = onUpdateClick
+                )
+            }
             TasksIconButton(
                 activeTasks = activeTasks,
                 hasFailure = hasFailure,
@@ -613,6 +663,194 @@ private fun TasksIconButton(
                     .size(6.dp)
                     .background(tokens.statusDanger, CircleShape)
             )
+        }
+    }
+}
+
+@Composable
+private fun UpdateTopBarButton(
+    state: AppUpdateUiState,
+    compact: Boolean,
+    onClick: () -> Unit
+) {
+    val info = state.availableUpdate ?: return
+    val tokens = LocalDesktopTokens.current
+    val phase = state.phase
+    val shape = RoundedCornerShape(tokens.controlRadius)
+
+    when (phase) {
+        is UpdateDownloadPhase.Ready -> {
+            val tooltip = uiString("nav.update.installReady", info.version)
+            val interactionSource = remember { MutableInteractionSource() }
+            val hovered by interactionSource.collectIsHoveredAsState()
+            DesktopTooltip(tooltip) {
+                Surface(
+                    onClick = onClick,
+                    shape = shape,
+                    color = if (hovered) tokens.accent.copy(alpha = 0.88f) else tokens.accent,
+                    modifier = Modifier
+                        .height(28.dp)
+                        .hoverable(interactionSource)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = if (compact) 7.dp else 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.SystemUpdateAlt,
+                            contentDescription = tooltip,
+                            tint = tokens.onAccent,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        if (!compact) {
+                            Text(
+                                text = uiString("nav.update.installButton"),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tokens.onAccent,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        UpdateDownloadPhase.Installing -> {
+            val tooltip = uiString("nav.update.installing")
+            DesktopTooltip(tooltip) {
+                Surface(
+                    shape = shape,
+                    color = tokens.accentSoft,
+                    border = BorderStroke(1.dp, tokens.accent.copy(alpha = 0.4f)),
+                    modifier = Modifier.size(30.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 1.8.dp,
+                            color = tokens.accent
+                        )
+                    }
+                }
+            }
+        }
+
+        is UpdateDownloadPhase.Downloading -> {
+            val fraction = phase.progress.fraction
+            val pct = ((fraction ?: 0f) * 100f).roundToInt()
+            val tooltip = if (fraction != null) {
+                uiString("nav.update.downloading", info.version, pct)
+            } else {
+                uiString("nav.update.downloadingIndeterminate", info.version)
+            }
+            val animatedFraction by animateFloatAsState(
+                targetValue = fraction ?: 0f,
+                animationSpec = tween(durationMillis = 120),
+                label = "update-ring-fraction"
+            )
+            val indeterminateAngle = if (fraction == null) {
+                val infinite = rememberInfiniteTransition(label = "update-ring-indeterminate")
+                infinite.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 360f,
+                    animationSpec = infiniteRepeatable(
+                        animation = tween(durationMillis = 1100, easing = LinearEasing),
+                        repeatMode = RepeatMode.Restart
+                    ),
+                    label = "update-ring-angle"
+                ).value
+            } else {
+                0f
+            }
+            val interactionSource = remember { MutableInteractionSource() }
+            val hovered by interactionSource.collectIsHoveredAsState()
+            val bg = when {
+                state.dialogVisible -> tokens.controlFill
+                hovered -> tokens.controlFill.copy(alpha = 0.7f)
+                else -> Color.Transparent
+            }
+            DesktopTooltip(tooltip) {
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(bg)
+                        .hoverable(interactionSource)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable(onClick = onClick),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(Modifier.fillMaxSize().padding(2.dp)) {
+                        val strokePx = 2.1.dp.toPx()
+                        val inset = strokePx / 2f
+                        val arcSize = Size(size.width - strokePx, size.height - strokePx)
+                        val topLeft = Offset(inset, inset)
+                        drawArc(
+                            color = tokens.rule,
+                            startAngle = 0f,
+                            sweepAngle = 360f,
+                            useCenter = false,
+                            topLeft = topLeft,
+                            size = arcSize,
+                            style = Stroke(width = strokePx)
+                        )
+                        if (fraction == null) {
+                            drawArc(
+                                color = tokens.accent,
+                                startAngle = indeterminateAngle - 90f,
+                                sweepAngle = 100f,
+                                useCenter = false,
+                                topLeft = topLeft,
+                                size = arcSize,
+                                style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                            )
+                        } else {
+                            drawArc(
+                                color = tokens.accent,
+                                startAngle = -90f,
+                                sweepAngle = (animatedFraction * 360f).coerceIn(6f, 360f),
+                                useCenter = false,
+                                topLeft = topLeft,
+                                size = arcSize,
+                                style = Stroke(width = strokePx, cap = StrokeCap.Round)
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = Icons.Outlined.ArrowDownward,
+                        contentDescription = tooltip,
+                        tint = tokens.accent,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+        }
+
+        else -> {
+            val isError = phase is UpdateDownloadPhase.Error
+            val tooltip = uiString("nav.update.available", info.version)
+            TopBarIconButton(
+                tooltip = tooltip,
+                selected = state.dialogVisible,
+                onClick = onClick
+            ) { _ ->
+                Icon(
+                    imageVector = Icons.Outlined.ArrowUpward,
+                    contentDescription = tooltip,
+                    tint = if (isError) tokens.statusDanger else tokens.accent,
+                    modifier = Modifier.size(17.dp)
+                )
+                Box(
+                    Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 4.dp, end = 4.dp)
+                        .size(6.dp)
+                        .background(if (isError) tokens.statusDanger else tokens.accent, CircleShape)
+                )
+            }
         }
     }
 }

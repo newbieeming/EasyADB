@@ -4,6 +4,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.window.WindowDraggableArea
 import androidx.compose.material3.MaterialTheme as Material3Theme
 import androidx.compose.runtime.Composable
@@ -45,7 +46,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import me.newbieeming.Config
 import me.newbieeming.LocalWindowActive
-import me.newbieeming.component.AppUpdateDialog
+import me.newbieeming.component.AppUpdateOverlay
 import me.newbieeming.component.CloseConfirmDialog
 import me.newbieeming.component.LocalExitApplication
 import me.newbieeming.component.SystemTrayEffect
@@ -55,14 +56,13 @@ import me.newbieeming.component.uiString
 import me.newbieeming.ddmlib.AdbServerConnection
 import me.newbieeming.ddmlib.AdbServerStatus
 import me.newbieeming.ddmlib.DeviceManager
+import me.newbieeming.module.AppUpdateController
 import me.newbieeming.module.AppUpdater
 import me.newbieeming.module.InitModule
 import me.newbieeming.module.InstallKind
 import me.newbieeming.module.ManagedTool
 import me.newbieeming.module.ManagedTools
 import me.newbieeming.module.ScrcpySessionManager
-import me.newbieeming.module.UpdateCheckResult
-import me.newbieeming.module.UpdateInfo
 import me.newbieeming.screen.home.DeviceOverviewCache
 import me.newbieeming.screen.loading.LoadingScreen
 import me.newbieeming.screen.navigation.NaviRoute
@@ -76,9 +76,7 @@ import me.newbieeming.theme.toMaterial3ColorScheme
 import me.newbieeming.theme.toMaterial3Shapes
 import me.newbieeming.util.ErrorLogger
 import me.newbieeming.util.PreferencesUtil
-import me.newbieeming.util.PreferencesUtil.PREFERENCES_LAST_UPDATE_CHECK_MS
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_LOADING_MIN_DURATION_MS
-import me.newbieeming.util.PreferencesUtil.PREFERENCES_SKIPPED_UPDATE_VERSION
 import me.newbieeming.util.ScreenshotHelper
 import me.newbieeming.util.MacTitleBarUtil
 import me.newbieeming.util.WindowsTitleBarUtil
@@ -136,7 +134,8 @@ fun FrameWindowScope.App(
     }
 
     var isReady by remember { mutableStateOf(false) }
-    var startupUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
+    val updateState by AppUpdateController.state.collectAsState()
+    val exitApp = LocalExitApplication.current
 
     // init() 与最短等待时长并发，两者都完成才切换到主界面
     // 最短时长 = 应用本身启动耗时 + 用户在设置中配置的额外时长
@@ -144,7 +143,7 @@ fun FrameWindowScope.App(
         val minDurationMs = PreferencesUtil.get(PREFERENCES_LOADING_MIN_DURATION_MS, 500)
         coroutineScope {
             val initJob = async(Dispatchers.IO) {
-                AppUpdater.cleanupStaleFiles()
+                AppUpdater.cleanupStaleFiles(Config.buildVersion)
                 InitModule.init()
             }
             val delayJob = async { delay(minDurationMs.toLong().milliseconds) }
@@ -155,23 +154,11 @@ fun FrameWindowScope.App(
     }
 
     LaunchedEffect(isReady) {
-        if (!isReady || !Config.autoCheckUpdates.value) return@LaunchedEffect
-        val now = System.currentTimeMillis()
-        val lastCheck = PreferencesUtil.get(PREFERENCES_LAST_UPDATE_CHECK_MS, 0L)
-        if (now - lastCheck < 12L * 3600L * 1000L) return@LaunchedEffect
-        when (val result = AppUpdater.checkForUpdates(Config.buildVersion)) {
-            is UpdateCheckResult.UpToDate, UpdateCheckResult.NoReleasesYet -> {
-                PreferencesUtil.set(PREFERENCES_LAST_UPDATE_CHECK_MS, now)
-            }
-            is UpdateCheckResult.UpdateAvailable -> {
-                PreferencesUtil.set(PREFERENCES_LAST_UPDATE_CHECK_MS, now)
-                val skipped = PreferencesUtil.get(PREFERENCES_SKIPPED_UPDATE_VERSION, "")
-                if (result.info.version != skipped) {
-                    startupUpdate = result.info
-                }
-            }
-            is UpdateCheckResult.Error -> Unit
-        }
+        if (!isReady) return@LaunchedEffect
+        AppUpdateController.startLifecycleChecks(
+            autoCheckEnabled = { Config.autoCheckUpdates.value },
+            currentVersion = Config.buildVersion
+        )
     }
 
     CompositionLocalProvider(LocalDesktopTokens provides tokens) {
@@ -217,11 +204,26 @@ fun FrameWindowScope.App(
                         onConfirm = onConfirmCloseDialog
                     )
                 }
-                startupUpdate?.let { update ->
-                    AppUpdateDialog(
-                        info = update,
-                        showSkipButton = true,
-                        onDismiss = { startupUpdate = null }
+                if (isReady && updateState.dialogVisible && updateState.availableUpdate != null) {
+                    AppUpdateOverlay(
+                        state = updateState,
+                        onDismiss = { AppUpdateController.dismissDialog() },
+                        onSkip = { AppUpdateController.skipCurrentVersion() },
+                        onStartDownload = { forceRedownload ->
+                            AppUpdateController.startDownload(
+                                currentVersion = Config.buildVersion,
+                                forceRedownload = forceRedownload,
+                                formatFailed = { uiString("settings.update.dialog.downloadFailed", it) }
+                            )
+                        },
+                        onCancelDownload = { AppUpdateController.cancelDownload() },
+                        onInstall = {
+                            AppUpdateController.installReadyUpdate(
+                                formatFailed = { uiString("settings.update.dialog.installFailed", it) },
+                                onExitApplication = exitApp
+                            )
+                        },
+                        modifier = Modifier.fillMaxSize().padding(top = 51.dp)
                     )
                 }
             }
@@ -383,6 +385,13 @@ fun main() {
             visible = isWindowVisible,
             onCloseRequest = requestClose,
             onPreviewKeyEvent = { keyEvent ->
+                if (keyEvent.type == KeyEventType.KeyDown &&
+                    keyEvent.key == Key.Escape &&
+                    AppUpdateController.state.value.dialogVisible
+                ) {
+                    AppUpdateController.dismissDialog()
+                    return@SwingWindow true
+                }
                 val isCloseShortcut = keyEvent.type == KeyEventType.KeyDown &&
                         keyEvent.key == Key.W &&
                         !keyEvent.isAltPressed &&

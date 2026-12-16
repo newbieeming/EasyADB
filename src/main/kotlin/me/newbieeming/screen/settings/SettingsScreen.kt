@@ -31,9 +31,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
 import me.newbieeming.Config
 import me.newbieeming.LocalSnackbarHostState
-import me.newbieeming.component.AppUpdateDialog
 import me.newbieeming.component.uiString
 import me.newbieeming.model.Environment
+import me.newbieeming.module.AppUpdateController
 import me.newbieeming.module.ManagedTool
 import me.newbieeming.module.ManagedTools
 import me.newbieeming.module.ToolInstallProgress
@@ -52,6 +52,7 @@ internal fun SettingsScreen(
 ) {
     val tokens = LocalDesktopTokens.current
     val state by viewModel.uiState.collectAsState()
+    val updateState by AppUpdateController.state.collectAsState()
     var confirmReset by remember { mutableStateOf(false) }
 
     val scrollState = rememberScrollState()
@@ -91,27 +92,27 @@ internal fun SettingsScreen(
                     Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                         val subtitle = buildString {
                             append(Config.buildVersion)
-                            state.updateStatusMessage?.let { append(" · ").append(it) }
+                            updateState.lastCheckMessage?.let { append(" · ").append(it) }
                         }
                         SettingRow(uiString("settings.appVersion"), subtitle = subtitle) {
-                            if (state.checkingUpdate) {
+                            if (updateState.checkingUpdate) {
                                 CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                                 Spacer(Modifier.width(8.dp))
                             }
                             FilledTonalButton(
                                 onClick = { viewModel.onEvent(SettingsUiEvent.UpdateSettings.CheckNow) },
-                                enabled = !state.checkingUpdate
+                                enabled = !updateState.checkingUpdate
                             ) {
                                 Text(
                                     uiString(
-                                        if (state.checkingUpdate) "settings.update.checking"
+                                        if (updateState.checkingUpdate) "settings.update.checking"
                                         else "settings.update.check"
                                     )
                                 )
                             }
                         }
                     }
-                    state.updateError?.let { error ->
+                    updateState.lastCheckError?.let { error ->
                         Text(
                             error,
                             Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
@@ -166,14 +167,6 @@ internal fun SettingsScreen(
                 }
             },
             dismissButton = { TextButton(onClick = { confirmReset = false }) { Text(uiString("button.cancel")) } }
-        )
-    }
-
-    state.availableUpdate?.let { update ->
-        AppUpdateDialog(
-            info = update,
-            showSkipButton = false,
-            onDismiss = { viewModel.onEvent(SettingsUiEvent.UpdateSettings.DismissDialog) }
         )
     }
 }

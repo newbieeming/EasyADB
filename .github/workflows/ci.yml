@@ -19,9 +19,11 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            build-command: './gradlew.bat packageReleaseMsi packageReleasePortable'
+            build-command: './gradlew.bat packageReleaseCustomMsi packageReleaseInnoSetup packageReleasePortable'
             artifact-path: 'build/compose/binaries/main-release/msi/**'
             artifact-name: 'windows-msi'
+            inno-artifact-path: 'build/compose/binaries/main-release/inno/**'
+            inno-artifact-name: 'windows-inno'
             portable-artifact-name: 'windows-portable'
 
           - os: macos-latest
@@ -69,6 +71,18 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y fakeroot
 
+      - name: Ensure Inno Setup 6 is installed
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
+          $hasDefault = (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe") -or (Test-Path "C:\Program Files\Inno Setup 6\ISCC.exe")
+          if (-not $iscc -and -not $hasDefault) {
+            choco install innosetup -y --no-progress
+          } else {
+            Write-Host "Inno Setup 6 already installed."
+          }
+
       - name: Build application
         shell: bash
         run: |
@@ -83,11 +97,67 @@ jobs:
           done
           exit 1
 
+      - name: Verify MSI no-reboot properties and embedded transforms
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $msi = Get-ChildItem "build/compose/binaries/main-release/msi/*.msi" | Select-Object -First 1
+          if (-not $msi) { throw "No MSI produced" }
+          $bfInvoke = [System.Reflection.BindingFlags]::InvokeMethod
+          $bfGet = [System.Reflection.BindingFlags]::GetProperty
+          $inst = New-Object -ComObject WindowsInstaller.Installer
+          $db = $inst.GetType().InvokeMember('OpenDatabase', $bfInvoke, $null, $inst, @($msi.FullName, 0))
+          try {
+            $props = @{}
+            $view = $db.GetType().InvokeMember('OpenView', $bfInvoke, $null, $db, @('SELECT `Property`, `Value` FROM `Property`'))
+            $null = $view.GetType().InvokeMember('Execute', $bfInvoke, $null, $view, $null)
+            while ($true) {
+              $rec = $view.GetType().InvokeMember('Fetch', $bfInvoke, $null, $view, $null)
+              if ($null -eq $rec) { break }
+              $k = $rec.GetType().InvokeMember('StringData', $bfGet, $null, $rec, @(1))
+              $v = $rec.GetType().InvokeMember('StringData', $bfGet, $null, $rec, @(2))
+              $props[$k] = $v
+              [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($rec)
+            }
+            $null = $view.GetType().InvokeMember('Close', $bfInvoke, $null, $view, $null)
+            [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
+            if ($props['REBOOT'] -ne 'ReallySuppress') { throw "REBOOT property mismatch: $($props['REBOOT'])" }
+            if ($props['MSIFASTINSTALL'] -ne '7') { throw "MSIFASTINSTALL property mismatch: $($props['MSIFASTINSTALL'])" }
+            if ($props['MSIRESTARTMANAGERCONTROL'] -ne 'Disable') { throw "MSIRESTARTMANAGERCONTROL mismatch: $($props['MSIRESTARTMANAGERCONTROL'])" }
+
+            $storages = New-Object 'System.Collections.Generic.HashSet[string]'
+            $sView = $db.GetType().InvokeMember('OpenView', $bfInvoke, $null, $db, @('SELECT `Name` FROM `_Storages`'))
+            $null = $sView.GetType().InvokeMember('Execute', $bfInvoke, $null, $sView, $null)
+            while ($true) {
+              $rec = $sView.GetType().InvokeMember('Fetch', $bfInvoke, $null, $sView, $null)
+              if ($null -eq $rec) { break }
+              [void]$storages.Add([string]$rec.GetType().InvokeMember('StringData', $bfGet, $null, $rec, @(1)))
+              [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($rec)
+            }
+            $null = $sView.GetType().InvokeMember('Close', $bfInvoke, $null, $sView, $null)
+            [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($sView)
+            foreach ($lcid in @('2052', '1028')) {
+              if (-not $storages.Contains($lcid)) { throw "Missing embedded transform :$lcid" }
+            }
+            Write-Host "MSI verified OK: REBOOT=ReallySuppress, MSIFASTINSTALL=7, transforms=2052,1028"
+          } finally {
+            [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($db)
+            [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($inst)
+          }
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.artifact-name }}
           path: ${{ matrix.artifact-path }}
+          if-no-files-found: error
+
+      - name: Upload Inno Setup installer
+        if: matrix.inno-artifact-name != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.inno-artifact-name }}
+          path: ${{ matrix.inno-artifact-path }}
           if-no-files-found: error
 
       - name: Upload portable artifacts
