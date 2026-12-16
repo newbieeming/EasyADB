@@ -56,6 +56,7 @@ import androidx.compose.ui.window.PopupProperties
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
 import me.newbieeming.LocalSnackbarHostState
+import me.newbieeming.LocalWindowActive
 import me.newbieeming.component.DesktopTooltip
 import me.newbieeming.component.WorkspaceEmpty
 import me.newbieeming.component.WorkspaceSearch
@@ -84,8 +85,9 @@ internal fun LogcatTab(onOpenSettings: () -> Unit = {}, viewModel: LogcatViewMod
         viewModel.clearMessage()
     }
 
-    DisposableEffect(Unit) {
-        viewModel.setVisible(true)
+    val windowActive = LocalWindowActive.current
+    DisposableEffect(viewModel, windowActive) {
+        viewModel.setVisible(windowActive)
         onDispose { viewModel.setVisible(false) }
     }
 
@@ -96,20 +98,27 @@ internal fun LogcatTab(onOpenSettings: () -> Unit = {}, viewModel: LogcatViewMod
 
     val parsedFilter = remember(state.query) { LogcatFilter.parse(state.query) }
     val filtered = remember(state.entries, state.minLevel, parsedFilter, state.pidToPackage) {
-        state.entries.filter { entry ->
-            parsedFilter.matches(entry, state.minLevel, state.pidToPackage)
+        if (state.minLevel == LogLevel.Verbose && state.query.isBlank()) {
+            state.entries
+        } else {
+            state.entries.filter { entry ->
+                parsedFilter.matches(entry, state.minLevel, state.pidToPackage)
+            }
         }
     }
-    val knownPackages = remember(state.pidToPackage) {
-        state.pidToPackage.values.asSequence().filter { '.' in it }.distinct().sorted().toList()
-    }
-    val knownTags = remember(state.entries) {
-        state.entries.asSequence().map { it.tag }.filter { it.isNotBlank() }.distinct().take(40).toList()
-    }
-    val suggestions = remember(state.query, knownPackages, knownTags) {
-        logcatSuggestions(state.query, knownPackages, knownTags)
-    }
     var searchFocused by remember { mutableStateOf(false) }
+    val knownPackages = remember(searchFocused, state.pidToPackage) {
+        if (!searchFocused) emptyList()
+        else state.pidToPackage.values.asSequence().filter { '.' in it }.distinct().sorted().toList()
+    }
+    val knownTags = remember(searchFocused, state.entries) {
+        if (!searchFocused) emptyList()
+        else state.entries.asSequence().map { it.tag }.filter { it.isNotBlank() }.distinct().take(40).toList()
+    }
+    val suggestions = remember(searchFocused, state.query, knownPackages, knownTags) {
+        if (!searchFocused) emptyList()
+        else logcatSuggestions(state.query, knownPackages, knownTags)
+    }
     var searchSelection by remember { mutableStateOf(TextRange(state.query.length)) }
     val searchFieldValue = remember(state.query, searchSelection) {
         val len = state.query.length
@@ -156,7 +165,8 @@ internal fun LogcatTab(onOpenSettings: () -> Unit = {}, viewModel: LogcatViewMod
         }
     }
 
-    LaunchedEffect(filtered.size, state.autoScroll, state.paused) {
+    val lastEntryId = filtered.lastOrNull()?.id
+    LaunchedEffect(lastEntryId, state.autoScroll, state.paused) {
         if (state.autoScroll && !state.paused && filtered.isNotEmpty()) {
             listState.scrollToItem(filtered.lastIndex)
         }

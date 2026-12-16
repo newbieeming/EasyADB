@@ -17,6 +17,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.newbieeming.base.BaseViewModel
+import me.newbieeming.ddmlib.ApkMetadata
 import me.newbieeming.ddmlib.AppInfo
 import me.newbieeming.ddmlib.DeviceFileEntry
 import me.newbieeming.ddmlib.DeviceManager
@@ -272,13 +273,32 @@ class AppViewModel : BaseViewModel<AppUiState>() {
         if (pending.isEmpty()) return
         _uiState.update { it.copy(isLoadingLabels = true) }
         labelJob = viewModelScope.launch {
+            val batch = LinkedHashMap<AppInfo, ApkMetadata?>(LABEL_BATCH_SIZE)
+            var lastFlushMs = System.currentTimeMillis()
+            fun flushBatch() {
+                if (batch.isEmpty()) return
+                val snapshotBatch = LinkedHashMap(batch)
+                batch.clear()
+                _uiState.update { it.copy(appMetadata = it.appMetadata + snapshotBatch) }
+            }
             for (app in pending) {
                 val archive = app.loadApkMetadata(target)
                 ensureActive()
                 if (DeviceManager.device.value !== target) return@launch
-                _uiState.update { it.copy(appMetadata = it.appMetadata + (app to archive)) }
+                batch[app] = archive
+                val now = System.currentTimeMillis()
+                if (batch.size >= LABEL_BATCH_SIZE || now - lastFlushMs >= LABEL_FLUSH_INTERVAL_MS) {
+                    flushBatch()
+                    lastFlushMs = now
+                }
             }
+            flushBatch()
             _uiState.update { it.copy(isLoadingLabels = false) }
         }
+    }
+
+    private companion object {
+        const val LABEL_BATCH_SIZE = 8
+        const val LABEL_FLUSH_INTERVAL_MS = 150L
     }
 }

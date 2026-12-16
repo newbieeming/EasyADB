@@ -56,3 +56,6 @@ val LocalSnackbarHostState = staticCompositionLocalOf<SnackbarHostState> {
 val LocalDialogState = staticCompositionLocalOf<MutableState<DialogState>> {
     error("No DialogState provided")
 }
+
+// 窗口前台活跃状态（非隐藏且非最小化）
+val LocalWindowActive = staticCompositionLocalOf { true }

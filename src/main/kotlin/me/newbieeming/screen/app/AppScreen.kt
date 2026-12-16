@@ -40,6 +40,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.android.ddmlib.IDevice
 import kotlinx.coroutines.launch
 import me.newbieeming.LocalSnackbarHostState
+import me.newbieeming.LocalWindowActive
 import me.newbieeming.component.DetailField
 import me.newbieeming.component.DesktopTooltip
 import me.newbieeming.component.PaneHeader
@@ -71,9 +72,16 @@ fun AppScreen(
     val state by viewModel.uiState.collectAsState()
     val activeDevice by DeviceManager.device.collectAsState()
     val snackbar = LocalSnackbarHostState.current
-    DisposableEffect(viewModel) {
-        viewModel.onEvent(AppUiEvent.Lifecycle.Show)
-        onDispose { viewModel.onEvent(AppUiEvent.Lifecycle.Dispose) }
+    val windowActive = LocalWindowActive.current
+    DisposableEffect(viewModel, windowActive) {
+        if (windowActive) {
+            viewModel.onEvent(AppUiEvent.Lifecycle.Show)
+        }
+        onDispose {
+            if (windowActive) {
+                viewModel.onEvent(AppUiEvent.Lifecycle.Dispose)
+            }
+        }
     }
     LaunchedEffect(state.message) {
         if (state.message.isNotBlank()) {
@@ -115,19 +123,29 @@ private fun AppWorkspace(
     var selectedKey by remember(device, state.mode) { mutableStateOf<String?>(null) }
     var detailsDismissed by remember(device, state.mode, state.filter) { mutableStateOf(false) }
     var confirmation by remember(device) { mutableStateOf<Pair<String, AppUiEvent.AppOperation>?>(null) }
-    val filter = remember(state.filter) {
-        val query = state.filter.trim()
-        val regex = runCatching { Regex(query, RegexOption.IGNORE_CASE) }.getOrNull()
-        val matches: (String) -> Boolean = { regex?.containsMatchIn(it) ?: it.contains(query, ignoreCase = true) }
-        matches
+    val query = remember(state.filter) { state.filter.trim() }
+    val filter = remember(query) {
+        if (query.isEmpty()) null
+        else {
+            val regex = runCatching { Regex(query, RegexOption.IGNORE_CASE) }.getOrNull()
+            val matches: (String) -> Boolean = { regex?.containsMatchIn(it) ?: it.contains(query, ignoreCase = true) }
+            matches
+        }
     }
     val inspectedArchives = remember(device) { mutableStateMapOf<AppInfo, ApkMetadata>() }
-    val archives = state.appMetadata + inspectedArchives.toMap()
-    val apps = remember(state.appList, filter, archives) {
-        state.appList.filter { entry -> filter(entry.packageName) || archives[entry]?.label?.let(filter) == true }
+    val archives by remember(state.appMetadata, inspectedArchives) {
+        derivedStateOf {
+            if (inspectedArchives.isEmpty()) state.appMetadata
+            else state.appMetadata + inspectedArchives.toMap()
+        }
     }
-    val running = remember(state.processList, filter) {
-        state.processList.filter { filter(it.name) || state.filter.isNotBlank() && it.pid == state.filter.trim() }
+    val apps = remember(state.appList, filter, archives) {
+        if (filter == null) state.appList
+        else state.appList.filter { entry -> filter(entry.packageName) || archives[entry]?.label?.let(filter) == true }
+    }
+    val running = remember(state.processList, filter, query) {
+        if (filter == null) state.processList
+        else state.processList.filter { filter(it.name) || it.pid == query }
     }
     val app = if (processes || detailsDismissed) null else {
         apps.firstOrNull { it.packageName == selectedKey } ?: apps.firstOrNull().takeIf { inlineDetails }

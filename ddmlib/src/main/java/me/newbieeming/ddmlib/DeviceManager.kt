@@ -16,6 +16,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -23,6 +24,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.DataInputStream
 import java.net.Inet4Address
 import java.net.InetSocketAddress
@@ -46,10 +48,16 @@ data class AdbServerStatus(
 object DeviceManager {
     private const val TAG = "DeviceManager"
     private const val SERVER_STATUS_INTERVAL_MS = 1_000L
+    private const val BACKGROUND_SERVER_STATUS_INTERVAL_MS = 5_000L
+    private val _windowActive = MutableStateFlow(true)
     private val _adbExecutablePath = MutableStateFlow<String?>(null)
     val adbExecutablePath = _adbExecutablePath.asStateFlow()
     private val coroutineScope =
         CoroutineScope(Dispatchers.IO + SupervisorJob() + CoroutineName(TAG))
+
+    fun setWindowActive(active: Boolean) {
+        _windowActive.value = active
+    }
 
     @Volatile
     private var initializingAdb = false
@@ -59,9 +67,11 @@ object DeviceManager {
     val adbServerStatus = flow {
         // DDMLib's device listeners may stay quiet when the service connects with no devices.
         while (true) {
+            val active = _windowActive.value
+            val intervalMs = if (active) SERVER_STATUS_INTERVAL_MS else BACKGROUND_SERVER_STATUS_INTERVAL_MS
             if (initializingAdb) {
                 emit(connectingStatus)
-                delay(SERVER_STATUS_INTERVAL_MS.milliseconds)
+                withTimeoutOrNull(intervalMs) { _windowActive.first { it != active } }
                 continue
             }
             val bridge = AndroidDebugBridge.getBridge()
@@ -74,7 +84,7 @@ object DeviceManager {
                 val connection = if (connected) AdbServerConnection.READY else AdbServerConnection.DISCONNECTED
                 emit(AdbServerStatus(connection, port, onlineCount))
             }
-            delay(SERVER_STATUS_INTERVAL_MS.milliseconds)
+            withTimeoutOrNull(intervalMs) { _windowActive.first { it != active } }
         }
     }.stateIn(
         coroutineScope,

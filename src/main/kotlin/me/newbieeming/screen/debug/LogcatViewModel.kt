@@ -76,22 +76,77 @@ internal fun loadInitialLogcatState(): LogcatUiState {
 }
 
 private const val MAX_LOG_LINES = 2500
+private const val UI_PUBLISH_INTERVAL_MS = 150L
 private val FILE_TS_FORMAT = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss")
+private val LOGCAT_WHITESPACE_REGEX = Regex("\\s+")
+
+internal class LogcatRingBuffer(private val capacity: Int = MAX_LOG_LINES) {
+    private val lock = Any()
+    private val deque = ArrayDeque<LogcatEntry>(capacity)
+    private val deferredRaw = ArrayDeque<String>(capacity)
+    private var version = 0L
+    private var publishedVersion = 0L
+
+    fun append(entry: LogcatEntry, parser: ((String) -> LogcatEntry)? = null) = synchronized(lock) {
+        if (deferredRaw.isNotEmpty() && parser != null) drainDeferredLocked(parser)
+        if (deque.size >= capacity) deque.removeFirst()
+        deque.addLast(entry)
+        version++
+    }
+
+    fun appendDeferredRaw(line: String) = synchronized(lock) {
+        if (deferredRaw.size >= capacity) deferredRaw.removeFirst()
+        deferredRaw.addLast(line)
+        version++
+    }
+
+    fun lastRaw(): String? = synchronized(lock) {
+        deferredRaw.lastOrNull() ?: deque.lastOrNull()?.raw
+    }
+
+    fun clear() = synchronized(lock) {
+        deque.clear()
+        deferredRaw.clear()
+        version++
+        publishedVersion = version
+    }
+
+    fun snapshotIfDirty(parser: (String) -> LogcatEntry): List<LogcatEntry>? = synchronized(lock) {
+        if (version == publishedVersion) return null
+        if (deferredRaw.isNotEmpty()) drainDeferredLocked(parser)
+        publishedVersion = version
+        ArrayList(deque)
+    }
+
+    private fun drainDeferredLocked(parser: (String) -> LogcatEntry) {
+        while (deferredRaw.isNotEmpty()) {
+            if (deque.size >= capacity) deque.removeFirst()
+            deque.addLast(parser(deferredRaw.removeFirst()))
+        }
+    }
+}
 
 internal class LogcatViewModel : BaseViewModel<LogcatUiState>() {
     override val _uiState = MutableStateFlow(loadInitialLogcatState())
 
     private var streamJob: Job? = null
     private var psJob: Job? = null
+    private var uiPublishJob: Job? = null
     private var recordJob: Job? = null
     private var timerJob: Job? = null
     private var activeRecordProcess: Process? = null
     private var activeRemotePath: String? = null
     private var activeLocalVideoPath: String? = null
     private var activePairedLogCapture = false
+    @Volatile
     private var visibleInUi = false
-    private var nextId = 1L
+    private val nextId = java.util.concurrent.atomic.AtomicLong(1L)
+    private val lineParser: (String) -> LogcatEntry = { parseLogcatLine(nextId.getAndIncrement(), it) }
 
+    private val logBuffer = LogcatRingBuffer(MAX_LOG_LINES)
+    private val bufferSyncLock = Any()
+    private val processLock = Any()
+    private var activeLogcatProcess: Process? = null
     private val captureLock = Any()
     private var logWriter: BufferedWriter? = null
 
@@ -100,8 +155,11 @@ internal class LogcatViewModel : BaseViewModel<LogcatUiState>() {
             DeviceManager.device.collectLatest { device ->
                 stopCaptureInternal()
                 stopRecordingInternal(discard = true)
-                _uiState.update { it.copy(device = device, entries = emptyList(), pidToPackage = emptyMap()) }
                 stopStreamJobs()
+                synchronized(bufferSyncLock) {
+                    logBuffer.clear()
+                    _uiState.update { it.copy(device = device, entries = emptyList(), pidToPackage = emptyMap()) }
+                }
                 syncBackgroundWork()
             }
         }
@@ -113,28 +171,82 @@ internal class LogcatViewModel : BaseViewModel<LogcatUiState>() {
         syncBackgroundWork()
     }
 
-    private fun syncBackgroundWork() {
+    private fun syncBackgroundWork(preserveEntries: Boolean = false) {
         val state = _uiState.value
         val device = state.device
-        val shouldRun = device != null && (visibleInUi || state.capturingLog || state.recording)
-        if (shouldRun) {
+        val shouldStream = device != null && ((visibleInUi && !state.paused) || state.capturingLog)
+        val shouldPollPs = device != null && visibleInUi
+        val shouldPublishUi = device != null && visibleInUi && !state.paused
+
+        if (shouldStream) {
             if (streamJob?.isActive != true) {
-                _uiState.update { it.copy(entries = emptyList()) }
-                streamJob = viewModelScope.launch(Dispatchers.IO) { streamLogcat(device) }
+                val keepEntries = preserveEntries || state.paused || (!visibleInUi && state.capturingLog)
+                val tailLines = if (keepEntries) 1 else MAX_LOG_LINES
+                val dedupeRaw = if (keepEntries) logBuffer.lastRaw() else null
+                if (!keepEntries) {
+                    synchronized(bufferSyncLock) {
+                        logBuffer.clear()
+                        _uiState.update { it.copy(entries = emptyList()) }
+                    }
+                }
+                streamJob = viewModelScope.launch(Dispatchers.IO) { streamLogcat(device, tailLines, dedupeRaw) }
             }
+        } else {
+            stopStreamJob()
+        }
+
+        if (shouldPollPs) {
             if (psJob?.isActive != true) {
                 psJob = viewModelScope.launch(Dispatchers.IO) { pollProcesses(device) }
             }
         } else {
-            stopStreamJobs()
+            psJob?.cancel()
+            psJob = null
+        }
+
+        if (shouldPublishUi) {
+            if (uiPublishJob?.isActive != true) {
+                uiPublishJob = viewModelScope.launch(Dispatchers.Default) { publishUiSnapshots(device) }
+            }
+        } else {
+            uiPublishJob?.cancel()
+            uiPublishJob = null
+        }
+    }
+
+    private fun stopStreamJob() {
+        streamJob?.cancel()
+        streamJob = null
+        val proc = synchronized(processLock) {
+            activeLogcatProcess.also { activeLogcatProcess = null }
+        }
+        if (proc != null && proc.isAlive) {
+            runCatching { proc.destroyForcibly() }
         }
     }
 
     private fun stopStreamJobs() {
-        streamJob?.cancel()
-        streamJob = null
+        stopStreamJob()
         psJob?.cancel()
         psJob = null
+        uiPublishJob?.cancel()
+        uiPublishJob = null
+    }
+
+    private fun publishSnapshotIfActive(device: IDevice) {
+        synchronized(bufferSyncLock) {
+            if (_uiState.value.device !== device || !visibleInUi || _uiState.value.paused) return
+            val snapshot = logBuffer.snapshotIfDirty(lineParser) ?: return
+            _uiState.update { if (it.device === device) it.copy(entries = snapshot) else it }
+        }
+    }
+
+    private suspend fun publishUiSnapshots(device: IDevice) {
+        publishSnapshotIfActive(device)
+        while (currentCoroutineContextIsActive()) {
+            delay(UI_PUBLISH_INTERVAL_MS)
+            publishSnapshotIfActive(device)
+        }
     }
 
     private suspend fun pollProcesses(device: IDevice) {
@@ -154,7 +266,7 @@ internal class LogcatViewModel : BaseViewModel<LogcatUiState>() {
             ?: DeviceOperate.queryShell("ps", device)
         val result = LinkedHashMap<String, String>()
         output.lineSequence().drop(1).forEach { line ->
-            val parts = line.trim().split(Regex("\\s+"))
+            val parts = line.trim().split(LOGCAT_WHITESPACE_REGEX)
             if (parts.size >= 2) {
                 val pid = parts.firstOrNull { it.all(Char::isDigit) } ?: return@forEach
                 val name = parts.last()
@@ -166,45 +278,80 @@ internal class LogcatViewModel : BaseViewModel<LogcatUiState>() {
         return result
     }
 
-    private suspend fun streamLogcat(device: IDevice) {
+    private suspend fun streamLogcat(device: IDevice, tailLines: Int, dedupeFirstRaw: String?) {
         val executable = DeviceManager.adbExecutablePath.value ?: return
-        val process = ProcessBuilder(listOf(executable, "-s", device.serialNumber, "logcat", "-v", "threadtime"))
-            .redirectErrorStream(true)
-            .start()
-        try {
-            process.outputStream.close()
-            val reader = process.inputStream.bufferedReader()
-            val pending = ArrayList<LogcatEntry>(64)
-            var lastFlush = System.currentTimeMillis()
-            while (true) {
-                val line = runInterruptible(Dispatchers.IO) { reader.readLine() } ?: break
-                writeCapturedLine(line)
-                if (!_uiState.value.paused) {
-                    pending.add(parseLogcatLine(nextId++, line))
-                    val now = System.currentTimeMillis()
-                    if (pending.size >= 32 || now - lastFlush >= 120L) {
-                        flushPending(pending)
-                        lastFlush = now
-                    }
-                }
-            }
-            if (pending.isNotEmpty()) flushPending(pending)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-        } finally {
-            if (process.isAlive) process.destroyForcibly()
+        val baseCmd = listOf(executable, "-s", device.serialNumber, "logcat", "-v", "threadtime")
+        val cmd = if (tailLines > 0) baseCmd + listOf("-T", tailLines.toString()) else baseCmd
+        if (!runLogcatCommand(device, cmd, dedupeFirstRaw) && tailLines > 0 && currentCoroutineContextIsActive()) {
+            runLogcatCommand(device, baseCmd, dedupeFirstRaw = null)
         }
     }
 
-    private fun flushPending(pending: MutableList<LogcatEntry>) {
-        if (pending.isEmpty()) return
-        val batch = pending.toList()
-        pending.clear()
-        _uiState.update { state ->
-            val combined = state.entries + batch
-            val trimmed = if (combined.size > MAX_LOG_LINES) combined.takeLast(MAX_LOG_LINES) else combined
-            state.copy(entries = trimmed)
+    private suspend fun runLogcatCommand(device: IDevice, command: List<String>, dedupeFirstRaw: String?): Boolean {
+        val currentJob = kotlinx.coroutines.currentCoroutineContext()[Job]
+        val process = ProcessBuilder(command)
+            .redirectErrorStream(true)
+            .start()
+        var staleProcess: Process? = null
+        val registered = synchronized(processLock) {
+            if (currentJob?.isActive != true) {
+                false
+            } else {
+                staleProcess = activeLogcatProcess
+                activeLogcatProcess = process
+                true
+            }
+        }
+        staleProcess?.let { stale ->
+            if (stale.isAlive) runCatching { stale.destroyForcibly() }
+        }
+        if (!registered) {
+            runCatching { process.destroyForcibly() }
+            return true
+        }
+        var receivedStructuredLog = false
+        var pendingDedupe = dedupeFirstRaw
+        try {
+            process.outputStream.close()
+            val reader = process.inputStream.bufferedReader()
+            while (currentCoroutineContextIsActive()) {
+                val line = runInterruptible(Dispatchers.IO) { reader.readLine() } ?: break
+                writeCapturedLine(line)
+                if (!_uiState.value.paused) {
+                    if (pendingDedupe != null && !line.startsWith("--------- beginning of ")) {
+                        val isDup = line == pendingDedupe
+                        pendingDedupe = null
+                        if (isDup) {
+                            receivedStructuredLog = true
+                            continue
+                        }
+                    }
+                    if (visibleInUi) {
+                        val entry = lineParser(line)
+                        if (entry.pid.isNotEmpty()) receivedStructuredLog = true
+                        logBuffer.append(entry, lineParser)
+                    } else {
+                        if (line.length > 18 && line[2] == '-' && line[5] == ' ') receivedStructuredLog = true
+                        logBuffer.appendDeferredRaw(line)
+                    }
+                }
+            }
+            publishSnapshotIfActive(device)
+            val exitCode = if (currentCoroutineContextIsActive()) {
+                runInterruptible(Dispatchers.IO) {
+                    if (process.waitFor(1, TimeUnit.SECONDS)) process.exitValue() else 0
+                }
+            } else 0
+            return exitCode == 0 || receivedStructuredLog
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return true
+        } finally {
+            synchronized(processLock) {
+                if (activeLogcatProcess === process) activeLogcatProcess = null
+            }
+            if (process.isAlive) runCatching { process.destroyForcibly() }
         }
     }
 
@@ -229,7 +376,10 @@ internal class LogcatViewModel : BaseViewModel<LogcatUiState>() {
         _uiState.update { it.copy(minLevel = level) }
     }
 
-    fun togglePause() = _uiState.update { it.copy(paused = !it.paused) }
+    fun togglePause() {
+        _uiState.update { it.copy(paused = !it.paused) }
+        syncBackgroundWork(preserveEntries = true)
+    }
 
     fun toggleAutoScroll() {
         val next = _uiState.updateAndGet { it.copy(autoScroll = !it.autoScroll) }.autoScroll
@@ -260,7 +410,10 @@ internal class LogcatViewModel : BaseViewModel<LogcatUiState>() {
 
     fun clearLogs() {
         val device = _uiState.value.device ?: return
-        _uiState.update { it.copy(entries = emptyList()) }
+        synchronized(bufferSyncLock) {
+            logBuffer.clear()
+            _uiState.update { it.copy(entries = emptyList()) }
+        }
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { DeviceOperate.shell("logcat -c", device) }
         }
@@ -321,6 +474,7 @@ internal class LogcatViewModel : BaseViewModel<LogcatUiState>() {
                 logWriter = BufferedWriter(FileWriter(file, true))
             }
             _uiState.update { it.copy(capturingLog = true, captureLogPath = file.absolutePath) }
+            syncBackgroundWork(preserveEntries = true)
             file.absolutePath
         }.onFailure { e ->
             _uiState.update { it.copy(message = e.message ?: e.javaClass.simpleName) }

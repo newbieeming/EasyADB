@@ -44,6 +44,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import me.newbieeming.Config
+import me.newbieeming.LocalWindowActive
 import me.newbieeming.component.AppUpdateDialog
 import me.newbieeming.component.CloseConfirmDialog
 import me.newbieeming.component.LocalExitApplication
@@ -54,12 +55,6 @@ import me.newbieeming.component.uiString
 import me.newbieeming.ddmlib.AdbServerConnection
 import me.newbieeming.ddmlib.AdbServerStatus
 import me.newbieeming.ddmlib.DeviceManager
-import me.newbieeming.ddmlib.DeviceOperate
-import me.newbieeming.ddmlib.androidVersion
-import me.newbieeming.ddmlib.batteryLevel
-import me.newbieeming.ddmlib.ipAddress
-import me.newbieeming.ddmlib.memorySize
-import me.newbieeming.ddmlib.wmSize
 import me.newbieeming.module.AppUpdater
 import me.newbieeming.module.InitModule
 import me.newbieeming.module.InstallKind
@@ -68,7 +63,7 @@ import me.newbieeming.module.ManagedTools
 import me.newbieeming.module.ScrcpySessionManager
 import me.newbieeming.module.UpdateCheckResult
 import me.newbieeming.module.UpdateInfo
-import me.newbieeming.screen.home.parseHomeStorage
+import me.newbieeming.screen.home.DeviceOverviewCache
 import me.newbieeming.screen.loading.LoadingScreen
 import me.newbieeming.screen.navigation.NaviRoute
 import me.newbieeming.screen.navigation.NaviScreen
@@ -278,42 +273,35 @@ fun main() {
         val mirroringSerials by ScrcpySessionManager.mirroringSerials.collectAsState()
         var trayDeviceDetails by remember { mutableStateOf<TrayDeviceDetails?>(null) }
         val trayScope = rememberCoroutineScope()
+        val windowActive = isWindowVisible && !windowState.isMinimized
+
+        LaunchedEffect(windowActive) {
+            DeviceManager.setWindowActive(windowActive)
+        }
 
         LaunchedEffect(selectedDevice) {
             val device = selectedDevice
             if (device == null) {
+                DeviceOverviewCache.clear()
                 trayDeviceDetails = null
                 return@LaunchedEffect
             }
-            trayDeviceDetails = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                runCatching {
-                    val androidVer = device.androidVersion?.takeIf { it.isNotBlank() }
-                    val apiLevel = device.getProperty("ro.build.version.sdk")?.takeIf { it.isNotBlank() }
-                    val battery = batteryLevel(device).lineSequence().map(String::trim)
-                        .firstOrNull { it.toIntOrNull()?.let { lvl -> lvl in 0..100 } == true }
-                        ?.let { "$it%" }
-                    val screen = listOf(wmSize(device), "${device.density} dpi")
-                        .filter(String::isNotBlank).joinToString(" · ").ifBlank { null }
-                    val memory = memorySize(device).trim().toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
-                        ?.let { uiString("home.memory.capacity", kotlin.math.ceil(it / 1024.0).toInt()) }
-                    val ip = ipAddress(device).takeIf { it.isNotBlank() }
-                    val storage = parseHomeStorage(DeviceOperate.queryShell("df -k /data", device))?.let {
-                        "${fileSize(it.used)} / ${fileSize(it.capacity)}"
-                    }
-                    val conn = connections.firstOrNull { it.device === device }
-                    TrayDeviceDetails(
-                        model = device.name,
-                        serial = device.serialNumber,
-                        androidVersion = androidVer,
-                        apiLevel = apiLevel,
-                        battery = battery,
-                        screen = screen,
-                        memory = memory,
-                        ip = ip,
-                        storageSummary = storage,
-                        wireless = conn?.wireless == true
-                    )
-                }.getOrNull()
+            val overview = DeviceOverviewCache.load(device)
+            if (DeviceManager.device.value !== device) return@LaunchedEffect
+            trayDeviceDetails = overview?.let { info ->
+                val conn = DeviceManager.connections.value.firstOrNull { it.device === device }
+                TrayDeviceDetails(
+                    model = device.name,
+                    serial = device.serialNumber,
+                    androidVersion = info.androidVersion,
+                    apiLevel = info.apiLevel,
+                    battery = info.batteryLevel?.let { "$it%" },
+                    screen = info.wmSize,
+                    memory = info.memoryGb?.let { uiString("home.memory.capacity", it) },
+                    ip = info.ipAddress.takeIf { it.isNotBlank() },
+                    storageSummary = info.storage?.let { "${fileSize(it.used)} / ${fileSize(it.capacity)}" },
+                    wireless = conn?.wireless == true
+                )
             }
         }
 
@@ -513,7 +501,8 @@ fun main() {
 
             CompositionLocalProvider(
                 LocalViewModelStoreOwner provides viewModelStoreOwner,
-                LocalExitApplication provides exitForUpdate
+                LocalExitApplication provides exitForUpdate,
+                LocalWindowActive provides windowActive
             ) {
                 App(
                     showCloseDialog = showCloseDialog,

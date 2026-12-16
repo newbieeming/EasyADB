@@ -52,22 +52,13 @@ internal fun ThemeScreen() {
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column(
-                    modifier = Modifier.weight(1f).padding(end = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(
-                        text = uiString("theme.page.title"),
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = tokens.ink
-                    )
-                    Text(
-                        text = uiString("theme.page.subtitle"),
-                        fontSize = 12.sp,
-                        color = tokens.muted
-                    )
-                }
+                Text(
+                    text = uiString("theme.page.title"),
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = tokens.ink,
+                    modifier = Modifier.weight(1f).padding(end = 16.dp)
+                )
                 RuledSegmentedControl(
                     options = Config.AppearanceMode.entries,
                     selected = appearanceMode,
