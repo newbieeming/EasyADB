@@ -199,7 +199,7 @@ internal fun archiveApkResources(content: ByteArray): ByteArray? {
         buffer.position(start + size)
     }
     if (buffer.hasRemaining() || "AndroidManifest.xml" !in entries) return null
-    val archive = ByteArrayOutputStream()
+    val archive = ByteArrayOutputStream(content.size + 512)
     ZipOutputStream(archive).use { zip ->
         zip.setLevel(Deflater.NO_COMPRESSION)
         entries.forEach { (name, range) ->

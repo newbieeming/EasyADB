@@ -55,7 +55,11 @@ compose.desktop {
         mainClass = "MainKt"
         jvmArgs += listOf(
             "-Djava.net.useSystemProxies=true",
-            "-Dbuild_version=${version}"
+            "-Dbuild_version=${version}",
+            "-XX:+UseG1GC",
+            "-XX:MinHeapFreeRatio=15",
+            "-XX:MaxHeapFreeRatio=35",
+            "-XX:G1PeriodicGCInterval=60000"
         )
 
         buildTypes.release{

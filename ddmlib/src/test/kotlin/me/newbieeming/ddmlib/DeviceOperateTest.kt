@@ -238,6 +238,48 @@ class DeviceOperateTest {
         )
     }
 
+    @Test
+    fun getProcessListParsesPrimaryAndFallbackTopOutputs() = runBlocking {
+        val primaryTop = """
+            Tasks: 120 total,   1 running, 119 sleeping
+            PID USER     %CPU   TIME+ %MEM  VIRT  RES  SHR NAME
+            1234 u0_a123  12.5 0:10.12  2.6   15G 210M 120M com.example.app
+            5678 system    3.1 1:20.00  1.9   12G 180M 100M system_server
+            1234 u0_a123  99.0 0:10.12  2.6   15G 210M 120M duplicate_ignored
+        """.trimIndent()
+        val primaryDevice = shellDevice { command, receiver, _ ->
+            assertTrue(command.startsWith("top -b -n 1 -o pid"))
+            val bytes = primaryTop.toByteArray()
+            receiver.addOutput(bytes, 0, bytes.size)
+            receiver.flush()
+        }
+        val primary = DeviceOperate.getProcessList("", primaryDevice)
+        assertEquals(2, primary.size)
+        assertEquals("1234", primary[0].pid)
+        assertEquals("u0_a123", primary[0].user)
+        assertEquals("12.5", primary[0].cpu)
+        assertEquals("2.6", primary[0].mem)
+        assertEquals("com.example.app", primary[0].name)
+
+        val fallbackTop = """
+            PID UID CPU% RSS ARGS
+            9012 root 4.2 88M /system/bin/surfaceflinger --verbose
+        """.trimIndent()
+        val fallbackDevice = shellDevice { command, receiver, _ ->
+            val output = if (command.startsWith("top -b")) "invalid option -o" else fallbackTop
+            val bytes = output.toByteArray()
+            receiver.addOutput(bytes, 0, bytes.size)
+            receiver.flush()
+        }
+        val fallback = DeviceOperate.getProcessList("", fallbackDevice)
+        assertEquals(1, fallback.size)
+        assertEquals("9012", fallback[0].pid)
+        assertEquals("root", fallback[0].user)
+        assertEquals("4.2", fallback[0].cpu)
+        assertEquals("88M", fallback[0].res)
+        assertEquals("/system/bin/surfaceflinger --verbose", fallback[0].args)
+    }
+
     private fun screenshotDevice(rawImage: RawImage?): IDevice = Proxy.newProxyInstance(
         IDevice::class.java.classLoader,
         arrayOf(IDevice::class.java)

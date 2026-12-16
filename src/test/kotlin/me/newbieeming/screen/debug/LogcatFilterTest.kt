@@ -85,4 +85,31 @@ class LogcatFilterTest {
         assertTrue(base.any { it.token == "is:crash" })
         assertEquals("package:", applyLogcatSuggestion("pack", "package:"))
     }
+
+    @Test
+    fun ringBufferCapsCapacityAndOnlySnapshotsWhenDirty() {
+        val buffer = LogcatRingBuffer(capacity = 3)
+        var nextId = 10L
+        val parse: (String) -> LogcatEntry = { line -> parseLogcatLine(nextId++, line) }
+        assertEquals(null, buffer.snapshotIfDirty(parse))
+
+        buffer.append(appError)
+        buffer.append(appTrace)
+        assertEquals(appTrace.raw, buffer.lastRaw())
+        assertEquals(listOf(1L, 2L), buffer.snapshotIfDirty(parse)?.map { it.id })
+        assertEquals(null, buffer.snapshotIfDirty(parse))
+
+        buffer.appendDeferredRaw(sysWarn.raw)
+        buffer.appendDeferredRaw(appDebug.raw)
+        assertEquals(appDebug.raw, buffer.lastRaw())
+        val merged = buffer.snapshotIfDirty(parse)
+        assertEquals(listOf(appTrace.raw, sysWarn.raw, appDebug.raw), merged?.map { it.raw })
+        assertEquals(null, buffer.snapshotIfDirty(parse))
+
+        buffer.clear()
+        assertEquals(null, buffer.lastRaw())
+        assertEquals(null, buffer.snapshotIfDirty(parse))
+        buffer.append(settingsInfo)
+        assertEquals(listOf(5L), buffer.snapshotIfDirty(parse)?.map { it.id })
+    }
 }

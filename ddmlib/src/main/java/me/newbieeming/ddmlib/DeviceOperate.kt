@@ -8,11 +8,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
 import java.awt.Image
 import java.awt.color.ICC_ColorSpace
 import java.awt.color.ICC_Profile
 import java.awt.image.BufferedImage
 import java.awt.image.DataBuffer
+import java.awt.image.DataBufferInt
 import java.awt.image.DirectColorModel
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -27,6 +29,7 @@ object DeviceOperate {
         get() = DeviceManager.device.value
 
     private const val SHELL_TIMEOUT_MS = 10_000L
+    private val WHITESPACE_REGEX = Regex("\\s+")
 
     /**
      * top命令查询的字段
@@ -148,10 +151,24 @@ object DeviceOperate {
      */
     internal fun toBufferedImage(rawImage: RawImage): BufferedImage {
         val image = createBufferedImage(rawImage)
+        val width = rawImage.width
+        val height = rawImage.height
         val bytesPerPixel = rawImage.bpp / 8
-        for (y in 0 until rawImage.height) {
-            for (x in 0 until rawImage.width) {
-                val argb = rawImage.getARGB((x + y * rawImage.width) * bytesPerPixel)
+        if (image.type == BufferedImage.TYPE_INT_ARGB) {
+            val pixels = (image.raster.dataBuffer as DataBufferInt).data
+            var dst = 0
+            var src = 0
+            val total = width * height
+            while (dst < total) {
+                pixels[dst++] = rawImage.getARGB(src)
+                src += bytesPerPixel
+            }
+            return image
+        }
+        for (y in 0 until height) {
+            val rowOffset = y * width
+            for (x in 0 until width) {
+                val argb = rawImage.getARGB((x + rowOffset) * bytesPerPixel)
                 image.setRGB(x, y, argb)
             }
         }
@@ -334,25 +351,27 @@ object DeviceOperate {
         val command = topColumns.joinToString(" -o ", "top -b -n 1 -o ", postfix)
         Log.d(TAG, "command = $command")
         val result = queryShell(command, target)
-        var processes = parseTopOutput(result, topColumns)
+        var processes = withContext(Dispatchers.Default) { parseTopOutput(result, topColumns) }
 
         // 如果第一次解析失败（可能是旧版 top），尝试通用 `top -n 1` 格式
         if (processes.isEmpty()) {
             val cmd = "top -n 1$postfix"
             val fallbackResult = queryShell(cmd, target)
-            val fallbackColumns = fallbackResult.split("\n")
-                .firstOrNull { it.trim().startsWith("PID") }
-                ?.trim()
-                ?.split("\\s+".toRegex())
-                ?.map { column ->
-                    when (column.lowercase()) {
-                        "cpu%" -> "%cpu"
-                        "uid" -> "user"
-                        "rss" -> "res"
-                        else -> column.lowercase()
-                    }
-                } ?: topColumns // 如果仍然无法解析，使用默认列名
-            processes = parseTopOutput(fallbackResult, fallbackColumns)
+            processes = withContext(Dispatchers.Default) {
+                val fallbackColumns = fallbackResult.lineSequence()
+                    .firstOrNull { it.trim().startsWith("PID") }
+                    ?.trim()
+                    ?.split(WHITESPACE_REGEX)
+                    ?.map { column ->
+                        when (column.lowercase()) {
+                            "cpu%" -> "%cpu"
+                            "uid" -> "user"
+                            "rss" -> "res"
+                            else -> column.lowercase()
+                        }
+                    } ?: topColumns
+                parseTopOutput(fallbackResult, fallbackColumns)
+            }
         }
         return processes
     }
@@ -360,48 +379,57 @@ object DeviceOperate {
     private fun parseTopOutput(output: String, columns: List<String>): List<ProcessInfo> {
         val lines = output.split("\n")
         var startIndex = 0
-
-        // 查找表头行（以 "PID" 开头）
         for (i in lines.indices) {
-            if (lines[i].trim().startsWith("PID") || lines[i].trim().endsWith("%host")) {
+            val trimmed = lines[i].trim()
+            if (trimmed.startsWith("PID") || trimmed.endsWith("%host")) {
                 startIndex = i + 1
                 break
             }
         }
-
         if (startIndex < lines.size && lines[startIndex].trim().startsWith("PID")) {
             startIndex += 1
         }
+        if (startIndex >= lines.size) return emptyList()
 
-        return lines.drop(startIndex)
-            .filter { it.trim().isNotEmpty() }
-            .map { line ->
-                val parts = line.trim().split("\\s+".toRegex())
-                val process = mutableMapOf<String, String>()
+        val pidIdx = columns.indexOf("pid")
+        val userIdx = columns.indexOf("user")
+        val cpuIdx = columns.indexOf("%cpu")
+        val timeIdx = columns.indexOf("time+")
+        val memIdx = columns.indexOf("%mem")
+        val virtIdx = columns.indexOf("virt")
+        val resIdx = columns.indexOf("res")
+        val shrIdx = columns.indexOf("shr")
+        val nameIdx = columns.indexOf("name")
+        val argsIdx = columns.indexOf("args")
 
-                columns.forEachIndexed { index, column ->
-                    process[column] = if (column == "args") {
-                        parts.drop(index).joinToString(" ")
-                    } else {
-                        parts.getOrNull(index) ?: ""
-                    }
-                }
-
+        val seenPids = HashSet<String>()
+        val result = ArrayList<ProcessInfo>(lines.size - startIndex)
+        for (i in startIndex until lines.size) {
+            val trimmed = lines[i].trim()
+            if (trimmed.isEmpty()) continue
+            val parts = trimmed.split(WHITESPACE_REGEX)
+            val pid = if (pidIdx >= 0) parts.getOrNull(pidIdx).orEmpty() else ""
+            if (pid.toIntOrNull()?.let { it > 0 } != true || !seenPids.add(pid)) continue
+            val args = if (argsIdx >= 0 && argsIdx < parts.size) {
+                parts.subList(argsIdx, parts.size).joinToString(" ")
+            } else ""
+            if (args == "top -b -n 1") continue
+            result.add(
                 ProcessInfo(
-                    pid = process["pid"] ?: "",
-                    user = process["user"] ?: "",
-                    cpu = process["%cpu"] ?: "",
-                    time = process["time+"] ?: "",
-                    mem = process["%mem"] ?: "",
-                    virt = process["virt"] ?: "",
-                    res = process["res"] ?: "",
-                    shr = process["shr"] ?: "",
-                    name = process["name"] ?: "",
-                    args = process["args"] ?: "",
+                    pid = pid,
+                    user = if (userIdx >= 0) parts.getOrNull(userIdx).orEmpty() else "",
+                    cpu = if (cpuIdx >= 0) parts.getOrNull(cpuIdx).orEmpty() else "",
+                    time = if (timeIdx >= 0) parts.getOrNull(timeIdx).orEmpty() else "",
+                    mem = if (memIdx >= 0) parts.getOrNull(memIdx).orEmpty() else "",
+                    virt = if (virtIdx >= 0) parts.getOrNull(virtIdx).orEmpty() else "",
+                    res = if (resIdx >= 0) parts.getOrNull(resIdx).orEmpty() else "",
+                    shr = if (shrIdx >= 0) parts.getOrNull(shrIdx).orEmpty() else "",
+                    name = if (nameIdx >= 0) parts.getOrNull(nameIdx).orEmpty() else "",
+                    args = args,
                 )
-            }
-            .filter { it.pid.toIntOrNull()?.let { pid -> pid > 0 } == true && it.args != "top -b -n 1" }
-            .distinctBy(ProcessInfo::pid)
+            )
+        }
+        return result
     }
 
     fun shell(command: String, target: IDevice? = device) =

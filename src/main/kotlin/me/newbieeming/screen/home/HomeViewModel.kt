@@ -10,6 +10,8 @@ import androidx.lifecycle.viewModelScope
 import com.android.ddmlib.IDevice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
@@ -22,15 +24,9 @@ import me.newbieeming.util.ScreenshotHelper
 import me.newbieeming.ddmlib.DeviceOperate.findCurrentActivity
 import me.newbieeming.ddmlib.Log
 import me.newbieeming.ddmlib.androidVersion
-import me.newbieeming.ddmlib.batteryLevel
 import me.newbieeming.ddmlib.buildDate
 import me.newbieeming.ddmlib.buildType
-import me.newbieeming.ddmlib.cpuCoreSize
-import me.newbieeming.ddmlib.ipAddress
-import me.newbieeming.ddmlib.memorySize
 import me.newbieeming.ddmlib.socModel
-import me.newbieeming.ddmlib.wmSize
-import kotlin.math.ceil
 
 class HomeViewModel : BaseViewModel<HomeUiState>() {
 
@@ -167,38 +163,36 @@ class HomeViewModel : BaseViewModel<HomeUiState>() {
                 }
                 if (device == null) return@collectLatest
                 try {
-                    val cores = cpuCoreSize(device).trim().toIntOrNull()?.takeIf { it > 0 }
-                        ?.let { getString("device.cores", it) }
-                    val overview = HomeDeviceDetails(
-                        device.name, device.androidVersion, device.getProperty("ro.build.version.sdk"),
-                        listOfNotNull(device.buildDate, device.buildType).joinToString(" · "),
-                        listOfNotNull(device.socModel, device.abis.joinToString(", "), cores).joinToString(" · ")
-                    )
-                    val screen = listOf(wmSize(device), "${device.density} dpi").filter(String::isNotBlank).joinToString(" · ")
-                    val ip = ipAddress(device)
-                    val memory = memorySize(device).trim().toDoubleOrNull()?.takeIf { it.isFinite() && it > 0 }
-                        ?.let { getString("home.memory.capacity", ceil(it / 1024.0).toInt()) }
-                    val battery = batteryLevel(device).lineSequence().map(String::trim)
-                        .firstOrNull { it.toIntOrNull()?.let { level -> level in 0..100 } == true }
-                    if (DeviceManager.device.value === device) {
+                    val snapshot = DeviceOverviewCache.load(device)
+                    if (snapshot != null && DeviceManager.device.value === device) {
+                        val cores = snapshot.cpuCores?.let { getString("device.cores", it) }
+                        val overview = HomeDeviceDetails(
+                            device.name,
+                            snapshot.androidVersion ?: device.androidVersion,
+                            snapshot.apiLevel ?: device.getProperty("ro.build.version.sdk"),
+                            listOfNotNull(device.buildDate, device.buildType).joinToString(" · "),
+                            listOfNotNull(device.socModel, device.abis.joinToString(", "), cores).joinToString(" · ")
+                        )
                         _uiState.update {
                             it.copy(
                                 details = overview,
-                                wmSize = screen,
-                                ipAddress = ip,
-                                memory = memory,
-                                batteryLevel = battery
+                                wmSize = snapshot.wmSize,
+                                ipAddress = snapshot.ipAddress,
+                                memory = snapshot.memoryGb?.let { gb -> getString("home.memory.capacity", gb) },
+                                batteryLevel = snapshot.batteryLevel,
+                                storage = snapshot.storage
                             )
                         }
                     }
-                    val storage = parseHomeStorage(DeviceOperate.queryShell("df -k /data", device))
-                    if (DeviceManager.device.value === device) {
-                        _uiState.update { it.copy(storage = storage) }
+                    val (pointerLocation, showTouches) = coroutineScope {
+                        val pointerDeferred = async {
+                            DeviceOperate.queryShell("settings get system pointer_location", device).trim() == "1"
+                        }
+                        val touchesDeferred = async {
+                            DeviceOperate.queryShell("settings get system show_touches", device).trim() == "1"
+                        }
+                        pointerDeferred.await() to touchesDeferred.await()
                     }
-                    val pointerLocation =
-                        DeviceOperate.queryShell("settings get system pointer_location", device).trim() == "1"
-                    val showTouches =
-                        DeviceOperate.queryShell("settings get system show_touches", device).trim() == "1"
                     if (DeviceManager.device.value === device) {
                         _uiState.update { current ->
                             current.copy(
