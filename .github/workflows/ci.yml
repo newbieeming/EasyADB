@@ -19,11 +19,9 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            build-command: './gradlew.bat packageReleaseCustomMsi packageReleaseInnoSetup packageReleasePortable'
-            artifact-path: 'build/compose/binaries/main-release/msi/**'
-            artifact-name: 'windows-msi'
-            inno-artifact-path: 'build/compose/binaries/main-release/inno/**'
-            inno-artifact-name: 'windows-inno'
+            build-command: './gradlew.bat packageReleaseInnoSetup packageReleasePortable'
+            artifact-path: 'build/compose/binaries/main-release/inno/**'
+            artifact-name: 'windows-inno'
             portable-artifact-name: 'windows-portable'
 
           - os: macos-latest
@@ -97,55 +95,17 @@ jobs:
           done
           exit 1
 
-      - name: Verify MSI no-reboot properties and embedded transforms
+      - name: Verify Windows Inno Setup and portable artifacts
         if: runner.os == 'Windows'
         shell: powershell
         run: |
-          $msi = Get-ChildItem "build/compose/binaries/main-release/msi/*.msi" | Select-Object -First 1
-          if (-not $msi) { throw "No MSI produced" }
-          $bfInvoke = [System.Reflection.BindingFlags]::InvokeMethod
-          $bfGet = [System.Reflection.BindingFlags]::GetProperty
-          $inst = New-Object -ComObject WindowsInstaller.Installer
-          $db = $inst.GetType().InvokeMember('OpenDatabase', $bfInvoke, $null, $inst, @($msi.FullName, 0))
-          try {
-            $props = @{}
-            $view = $db.GetType().InvokeMember('OpenView', $bfInvoke, $null, $db, @('SELECT `Property`, `Value` FROM `Property`'))
-            $null = $view.GetType().InvokeMember('Execute', $bfInvoke, $null, $view, $null)
-            while ($true) {
-              $rec = $view.GetType().InvokeMember('Fetch', $bfInvoke, $null, $view, $null)
-              if ($null -eq $rec) { break }
-              $k = $rec.GetType().InvokeMember('StringData', $bfGet, $null, $rec, @(1))
-              $v = $rec.GetType().InvokeMember('StringData', $bfGet, $null, $rec, @(2))
-              $props[$k] = $v
-              [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($rec)
-            }
-            $null = $view.GetType().InvokeMember('Close', $bfInvoke, $null, $view, $null)
-            [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($view)
-            if ($props['REBOOT'] -ne 'ReallySuppress') { throw "REBOOT property mismatch: $($props['REBOOT'])" }
-            if ($props['MSIFASTINSTALL'] -ne '7') { throw "MSIFASTINSTALL property mismatch: $($props['MSIFASTINSTALL'])" }
-            if ($props['MSIRESTARTMANAGERCONTROL'] -ne 'Disable') { throw "MSIRESTARTMANAGERCONTROL mismatch: $($props['MSIRESTARTMANAGERCONTROL'])" }
-
-            $storages = New-Object 'System.Collections.Generic.HashSet[string]'
-            $sView = $db.GetType().InvokeMember('OpenView', $bfInvoke, $null, $db, @('SELECT `Name` FROM `_Storages`'))
-            $null = $sView.GetType().InvokeMember('Execute', $bfInvoke, $null, $sView, $null)
-            while ($true) {
-              $rec = $sView.GetType().InvokeMember('Fetch', $bfInvoke, $null, $sView, $null)
-              if ($null -eq $rec) { break }
-              [void]$storages.Add([string]$rec.GetType().InvokeMember('StringData', $bfGet, $null, $rec, @(1)))
-              [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($rec)
-            }
-            $null = $sView.GetType().InvokeMember('Close', $bfInvoke, $null, $sView, $null)
-            [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($sView)
-            foreach ($lcid in @('2052', '1028')) {
-              if (-not $storages.Contains($lcid)) { throw "Missing embedded transform :$lcid" }
-            }
-            Write-Host "MSI verified OK: REBOOT=ReallySuppress, MSIFASTINSTALL=7, transforms=2052,1028"
-          } finally {
-            [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($db)
-            [void][System.Runtime.InteropServices.Marshal]::FinalReleaseComObject($inst)
+          $setupExe = Get-ChildItem "build/compose/binaries/main-release/inno/*-setup.exe" | Select-Object -First 1
+          if (-not $setupExe -or $setupExe.Length -le 0) {
+            throw "No non-empty Inno Setup installer (.exe) produced"
           }
+          Write-Host "Inno Setup installer verified OK: $($setupExe.Name) ($($setupExe.Length) bytes)"
           if (Test-Path "build/compose/binaries/main-release/app/EasyADB/.portable") {
-            throw "releaseAppDir must not contain .portable marker (would leak into MSI/Inno)"
+            throw "releaseAppDir must not contain .portable marker (would leak into Inno Setup installer)"
           }
           $portableZip = Get-ChildItem "build/compose/binaries/main-release/portable/*-portable.zip" | Select-Object -First 1
           if (-not $portableZip) { throw "No portable ZIP produced" }
@@ -164,14 +124,6 @@ jobs:
         with:
           name: ${{ matrix.artifact-name }}
           path: ${{ matrix.artifact-path }}
-          if-no-files-found: error
-
-      - name: Upload Inno Setup installer
-        if: matrix.inno-artifact-name != ''
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.inno-artifact-name }}
-          path: ${{ matrix.inno-artifact-path }}
           if-no-files-found: error
 
       - name: Upload portable artifacts

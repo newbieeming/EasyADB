@@ -149,8 +149,8 @@ EasyADB/
 
 ### 打包各平台安装包与便携包
 ```bash
-# Windows MSI 安装包
-./gradlew packageReleaseMsi
+# Windows EXE 安装包（Inno Setup）
+./gradlew packageReleaseInnoSetup
 
 # macOS DMG 安装包
 ./gradlew packageReleaseDmg

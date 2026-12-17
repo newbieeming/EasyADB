@@ -111,6 +111,12 @@ internal data class SemVer(
     }
 }
 
+internal enum class WindowsInstallScope {
+    None,
+    PerMachine,
+    PerUser
+}
+
 internal enum class InstallKind {
     WindowsPortable,
     WindowsMsi,
@@ -176,7 +182,7 @@ internal object AppUpdater {
     private const val PART_RETENTION_MS = 3600L * 1000L
     private const val OLD_PACKAGE_RETENTION_MS = 7L * 24L * 3600L * 1000L
     private val ARCH_TOKEN_REGEX = Regex(
-        "(?i)(?:^|[-_.])(x64|amd64|x86_64|arm64|aarch64)(?:[-_.]|$)"
+        "(?i)(?:^|(?<=[-_.]))(x86_64|amd64|x64|aarch64|arm64|x86|i386|i686|win32)(?:$|(?=[-_.]))"
     )
     private val DEB_PACKAGE_REGEX = Regex(
         "(?i)^easyadb_(.+)_(?:amd64|x64|x86_64|arm64|aarch64|all)\\.deb$"
@@ -320,6 +326,7 @@ internal object AppUpdater {
     }.getOrNull()
 
     internal const val PORTABLE_MARKER_FILE = ".portable"
+    internal const val INNO_UNINSTALL_KEY = "{E4A59D8F-9B6E-4C12-8A7E-5D2B7F8C3E1A}_is1"
 
     internal fun hasPortableMarker(dir: Path?): Boolean {
         if (dir == null || !Files.isDirectory(dir)) return false
@@ -341,11 +348,69 @@ internal object AppUpdater {
         }.getOrDefault(false)
     }
 
-    internal fun hasWindowsMsiInstallAt(dir: Path?): Boolean {
-        if (!hostOs.isWindows || dir == null) return false
+    internal fun hasWindowsMsiInstallAt(dir: Path?): Boolean =
+        detectWindowsMsiScopeAt(dir) != WindowsInstallScope.None
+
+    internal fun detectWindowsInnoScopeAt(dir: Path?): WindowsInstallScope {
+        if (!hostOs.isWindows || dir == null) return WindowsInstallScope.None
         return runCatching {
             val targetPath = dir.toAbsolutePath().normalize().toString().trimEnd('\\', '/')
-            if (targetPath.isEmpty()) return false
+            if (targetPath.isEmpty()) return WindowsInstallScope.None
+            val advapi32 = NativeLibrary.getInstance("advapi32")
+            val regOpenKeyExW = advapi32.getFunction("RegOpenKeyExW")
+            val regGetValueW = advapi32.getFunction("RegGetValueW")
+            val regCloseKey = advapi32.getFunction("RegCloseKey")
+
+            val hkeyLocalMachine = Pointer.createConstant(0x80000002.toInt().toLong())
+            val hkeyCurrentUser = Pointer.createConstant(0x80000001.toInt().toLong())
+            val subKey = WString("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\$INNO_UNINSTALL_KEY")
+            val keyRead = 0x20019
+            val keyWow6464 = 0x0100
+            val keyWow6432 = 0x0200
+            val rrfRtRegSz = 0x00000002
+            val errorSuccess = 0
+
+            val roots = listOf(
+                Triple(hkeyLocalMachine, keyRead or keyWow6464, WindowsInstallScope.PerMachine),
+                Triple(hkeyLocalMachine, keyRead or keyWow6432, WindowsInstallScope.PerMachine),
+                Triple(hkeyCurrentUser, keyRead or keyWow6464, WindowsInstallScope.PerUser),
+                Triple(hkeyCurrentUser, keyRead or keyWow6432, WindowsInstallScope.PerUser)
+            )
+            val installLocationVal = WString("InstallLocation")
+            val strBuf = Memory(2048L)
+
+            for ((root, access, scope) in roots) {
+                val hKeyRef = PointerByReference()
+                val openStatus = regOpenKeyExW.invokeInt(arrayOf(root, subKey, 0, access, hKeyRef))
+                if (openStatus != errorSuccess) continue
+                val hKey = hKeyRef.value ?: continue
+                try {
+                    val locSize = IntByReference(strBuf.size().toInt())
+                    val locStatus = regGetValueW.invokeInt(
+                        arrayOf(hKey, null, installLocationVal, rrfRtRegSz, null, strBuf, locSize)
+                    )
+                    if (locStatus != errorSuccess) continue
+                    val rawLoc = strBuf.getWideString(0).trim().trim('"')
+                    if (rawLoc.isEmpty()) continue
+                    val normalizedLoc = runCatching {
+                        Path.of(rawLoc).toAbsolutePath().normalize().toString().trimEnd('\\', '/')
+                    }.getOrNull() ?: continue
+                    if (normalizedLoc.equals(targetPath, ignoreCase = true)) {
+                        return scope
+                    }
+                } finally {
+                    regCloseKey.invokeInt(arrayOf(hKey))
+                }
+            }
+            WindowsInstallScope.None
+        }.getOrDefault(WindowsInstallScope.None)
+    }
+
+    internal fun detectWindowsMsiScopeAt(dir: Path?): WindowsInstallScope {
+        if (!hostOs.isWindows || dir == null) return WindowsInstallScope.None
+        return runCatching {
+            val targetPath = dir.toAbsolutePath().normalize().toString().trimEnd('\\', '/')
+            if (targetPath.isEmpty()) return WindowsInstallScope.None
             val advapi32 = NativeLibrary.getInstance("advapi32")
             val regOpenKeyExW = advapi32.getFunction("RegOpenKeyExW")
             val regEnumKeyExW = advapi32.getFunction("RegEnumKeyExW")
@@ -363,10 +428,10 @@ internal object AppUpdater {
             val errorSuccess = 0
 
             val roots = listOf(
-                hkeyLocalMachine to (keyRead or keyWow6464),
-                hkeyLocalMachine to (keyRead or keyWow6432),
-                hkeyCurrentUser to (keyRead or keyWow6464),
-                hkeyCurrentUser to (keyRead or keyWow6432)
+                Triple(hkeyLocalMachine, keyRead or keyWow6464, WindowsInstallScope.PerMachine),
+                Triple(hkeyLocalMachine, keyRead or keyWow6432, WindowsInstallScope.PerMachine),
+                Triple(hkeyCurrentUser, keyRead or keyWow6464, WindowsInstallScope.PerUser),
+                Triple(hkeyCurrentUser, keyRead or keyWow6432, WindowsInstallScope.PerUser)
             )
             val winInstallerVal = WString("WindowsInstaller")
             val displayNameVal = WString("DisplayName")
@@ -375,7 +440,7 @@ internal object AppUpdater {
             val dwordBuf = Memory(4L)
             val strBuf = Memory(2048L)
 
-            for ((root, access) in roots) {
+            for ((root, access, scope) in roots) {
                 val hKeyRef = PointerByReference()
                 val openStatus = regOpenKeyExW.invokeInt(arrayOf(root, uninstallSubKey, 0, access, hKeyRef))
                 if (openStatus != errorSuccess) continue
@@ -418,15 +483,33 @@ internal object AppUpdater {
                             Path.of(rawLoc).toAbsolutePath().normalize().toString().trimEnd('\\', '/')
                         }.getOrNull() ?: continue
                         if (normalizedLoc.equals(targetPath, ignoreCase = true)) {
-                            return true
+                            return scope
                         }
                     }
                 } finally {
                     regCloseKey.invokeInt(arrayOf(hKey))
                 }
             }
-            false
-        }.getOrDefault(false)
+            WindowsInstallScope.None
+        }.getOrDefault(WindowsInstallScope.None)
+    }
+
+    internal fun requiresWindowsInnoElevation(
+        installKind: InstallKind,
+        executablePath: Path?,
+        innoScope: WindowsInstallScope = detectWindowsInnoScopeAt(executablePath?.parent),
+        msiScope: WindowsInstallScope = detectWindowsMsiScopeAt(executablePath?.parent),
+        inProgramFilesCheck: (Path?) -> Boolean = ::isInWindowsProgramFiles,
+        isWritableCheck: (Path) -> Boolean = { Files.isWritable(it) }
+    ): Boolean {
+        if (msiScope == WindowsInstallScope.PerMachine) return true
+        if (innoScope == WindowsInstallScope.PerMachine) return true
+        if (inProgramFilesCheck(executablePath)) return true
+        val parentDir = executablePath?.parent ?: return true
+        if (!isWritableCheck(parentDir)) return true
+        // jpackage MSI installations are per-machine (HKLM) by default, so elevate unless explicitly PerUser.
+        if (installKind == InstallKind.WindowsMsi && msiScope != WindowsInstallScope.PerUser) return true
+        return false
     }
 
     private fun isInWindowsProgramFiles(executablePath: Path?): Boolean {
@@ -506,6 +589,7 @@ internal object AppUpdater {
     private fun normalizeArchToken(raw: String): String = when (raw.lowercase()) {
         "amd64", "x86_64", "x64" -> "x64"
         "aarch64", "arm64" -> "arm64"
+        "x86", "i386", "i686", "win32" -> "x86"
         else -> raw.lowercase()
     }
 
@@ -599,11 +683,11 @@ internal object AppUpdater {
             n.endsWith(installerExt) && isArchCompatible(n, normalizedArch, requireExplicitArch = false)
         }
 
-        // Keep Windows MSI / Windows Inno / Windows Portable and Linux DEB / Linux Portable strictly isolated
-        // to avoid cross-installer overwrites that corrupt uninstall records or leave orphaned runtimes.
+        // Migrate legacy Windows MSI installations to Inno Setup (.exe) cleanly (EasyADB.iss uninstalls prior MSI
+        // before installing), while keeping Windows Portable and Linux DEB / Portable strictly isolated.
         return when (installKind) {
             InstallKind.WindowsInno -> innoExe
-            InstallKind.WindowsMsi -> installer
+            InstallKind.WindowsMsi -> innoExe ?: installer
             InstallKind.WindowsPortable -> portable
             InstallKind.MacOsDmg -> installer ?: portable
             InstallKind.MacOsPortable -> portable ?: installer
@@ -1007,8 +1091,10 @@ internal object AppUpdater {
 
             hostOs.isWindows && installKind != InstallKind.DevOrUnknown && nameLower.endsWith(".exe") -> {
                 val exePath = currentExecutablePath()
-                val requiresElevation = isInWindowsProgramFiles(exePath) ||
-                    (exePath?.parent?.let { !Files.isWritable(it) } ?: true)
+                val requiresElevation = requiresWindowsInnoElevation(
+                    installKind = installKind,
+                    executablePath = exePath
+                )
                 launchWindowsInnoSelfUpdater(
                     pid = ProcessHandle.current().pid(),
                     setupExe = file,
@@ -1318,13 +1404,16 @@ internal object AppUpdater {
                 } catch {}
             }
 
-            function Test-EasyAdbRunning([int]${d}targetPid, [string]${d}dirPrefix) {
+            function Test-EasyAdbRunning([int]${d}targetPid, [string]${d}targetExeFull) {
                 ${d}mainAlive = ${d}null -ne (Get-Process -Id ${d}targetPid -ErrorAction SilentlyContinue)
                 ${d}siblingAlive = ${d}false
-                if (${d}dirPrefix) {
+                if (${d}targetExeFull) {
                     try {
                         ${d}siblings = Get-Process -Name 'EasyADB' -ErrorAction SilentlyContinue | Where-Object {
-                            ${d}_.Id -ne ${d}targetPid -and ${d}_.Path -and ${d}_.Path.StartsWith(${d}dirPrefix, [System.StringComparison]::OrdinalIgnoreCase)
+                            if (${d}_.Id -eq ${d}targetPid -or -not ${d}_.Path) { return ${d}false }
+                            try {
+                                return [string]::Equals([System.IO.Path]::GetFullPath(${d}_.Path), ${d}targetExeFull, [System.StringComparison]::OrdinalIgnoreCase)
+                            } catch { return ${d}false }
                         }
                         if (${d}siblings) { ${d}siblingAlive = ${d}true }
                     } catch {}
@@ -1334,12 +1423,12 @@ internal object AppUpdater {
 
             try {
                 Write-UpdateLog "Starting Windows portable self-update into ${d}TargetDir (pid=${d}PidToWait)"
-                ${d}dstPrefix = ${d}TargetDir.TrimEnd('\') + '\'
+                ${d}targetExeFull = try { [System.IO.Path]::GetFullPath((Join-Path ${d}TargetDir ${d}ExeName)) } catch { '' }
                 for (${d}i = 0; ${d}i -lt 60; ${d}i++) {
-                    if (-not (Test-EasyAdbRunning ${d}PidToWait ${d}dstPrefix)) { break }
+                    if (-not (Test-EasyAdbRunning ${d}PidToWait ${d}targetExeFull)) { break }
                     Start-Sleep -Milliseconds 500
                 }
-                if (Test-EasyAdbRunning ${d}PidToWait ${d}dstPrefix) {
+                if (Test-EasyAdbRunning ${d}PidToWait ${d}targetExeFull) {
                     Write-UpdateLog 'Timed out waiting for EasyADB processes to exit; aborting portable update without modifying target directory'
                     return
                 }
@@ -1470,13 +1559,16 @@ internal object AppUpdater {
                 )
             }
 
-            function Test-EasyAdbRunning([int]${d}targetPid, [string]${d}dirPrefix) {
+            function Test-EasyAdbRunning([int]${d}targetPid, [string]${d}targetExeFull) {
                 ${d}mainAlive = ${d}null -ne (Get-Process -Id ${d}targetPid -ErrorAction SilentlyContinue)
                 ${d}siblingAlive = ${d}false
-                if (${d}dirPrefix) {
+                if (${d}targetExeFull) {
                     try {
                         ${d}siblings = Get-Process -Name 'EasyADB' -ErrorAction SilentlyContinue | Where-Object {
-                            ${d}_.Id -ne ${d}targetPid -and ${d}_.Path -and ${d}_.Path.StartsWith(${d}dirPrefix, [System.StringComparison]::OrdinalIgnoreCase)
+                            if (${d}_.Id -eq ${d}targetPid -or -not ${d}_.Path) { return ${d}false }
+                            try {
+                                return [string]::Equals([System.IO.Path]::GetFullPath(${d}_.Path), ${d}targetExeFull, [System.StringComparison]::OrdinalIgnoreCase)
+                            } catch { return ${d}false }
                         }
                         if (${d}siblings) { ${d}siblingAlive = ${d}true }
                     } catch {}
@@ -1495,6 +1587,10 @@ internal object AppUpdater {
                 if (-not ${d}exeToLaunch) {
                     ${d}defaultExe = Join-Path ${d}env:ProgramFiles 'EasyADB\EasyADB.exe'
                     if (Test-Path -LiteralPath ${d}defaultExe) { ${d}exeToLaunch = ${d}defaultExe }
+                }
+                if (-not ${d}exeToLaunch -and -not [string]::IsNullOrWhiteSpace(${d}env:LOCALAPPDATA)) {
+                    ${d}userExe = Join-Path ${d}env:LOCALAPPDATA 'Programs\EasyADB\EasyADB.exe'
+                    if (Test-Path -LiteralPath ${d}userExe) { ${d}exeToLaunch = ${d}userExe }
                 }
                 if (${d}exeToLaunch) {
                     Write-UpdateLog "Relaunching ${d}exeToLaunch"
@@ -1524,12 +1620,17 @@ internal object AppUpdater {
                 ${d}installDirPrefix = if (-not [string]::IsNullOrWhiteSpace(${d}InstallDir)) {
                     ${d}InstallDir.TrimEnd('\') + '\'
                 } else { '' }
+                ${d}targetExeFull = if (-not [string]::IsNullOrWhiteSpace(${d}AppExe)) {
+                    try { [System.IO.Path]::GetFullPath(${d}AppExe) } catch { '' }
+                } elseif (-not [string]::IsNullOrWhiteSpace(${d}InstallDir)) {
+                    try { [System.IO.Path]::GetFullPath((Join-Path ${d}InstallDir 'EasyADB.exe')) } catch { '' }
+                } else { '' }
 
                 for (${d}i = 0; ${d}i -lt 60; ${d}i++) {
-                    if (-not (Test-EasyAdbRunning ${d}PidToWait ${d}installDirPrefix)) { break }
+                    if (-not (Test-EasyAdbRunning ${d}PidToWait ${d}targetExeFull)) { break }
                     Start-Sleep -Milliseconds 500
                 }
-                if (Test-EasyAdbRunning ${d}PidToWait ${d}installDirPrefix) {
+                if (Test-EasyAdbRunning ${d}PidToWait ${d}targetExeFull) {
                     Write-UpdateLog 'Timed out waiting for EasyADB processes to exit; aborting MSI update'
                     return
                 }
@@ -1711,13 +1812,16 @@ internal object AppUpdater {
                 } catch {}
             }
 
-            function Test-EasyAdbRunning([int]${d}targetPid, [string]${d}dirPrefix) {
+            function Test-EasyAdbRunning([int]${d}targetPid, [string]${d}targetExeFull) {
                 ${d}mainAlive = ${d}null -ne (Get-Process -Id ${d}targetPid -ErrorAction SilentlyContinue)
                 ${d}siblingAlive = ${d}false
-                if (${d}dirPrefix) {
+                if (${d}targetExeFull) {
                     try {
                         ${d}siblings = Get-Process -Name 'EasyADB' -ErrorAction SilentlyContinue | Where-Object {
-                            ${d}_.Id -ne ${d}targetPid -and ${d}_.Path -and ${d}_.Path.StartsWith(${d}dirPrefix, [System.StringComparison]::OrdinalIgnoreCase)
+                            if (${d}_.Id -eq ${d}targetPid -or -not ${d}_.Path) { return ${d}false }
+                            try {
+                                return [string]::Equals([System.IO.Path]::GetFullPath(${d}_.Path), ${d}targetExeFull, [System.StringComparison]::OrdinalIgnoreCase)
+                            } catch { return ${d}false }
                         }
                         if (${d}siblings) { ${d}siblingAlive = ${d}true }
                     } catch {}
@@ -1737,6 +1841,10 @@ internal object AppUpdater {
                     ${d}defaultExe = Join-Path ${d}env:ProgramFiles 'EasyADB\EasyADB.exe'
                     if (Test-Path -LiteralPath ${d}defaultExe) { ${d}exeToLaunch = ${d}defaultExe }
                 }
+                if (-not ${d}exeToLaunch -and -not [string]::IsNullOrWhiteSpace(${d}env:LOCALAPPDATA)) {
+                    ${d}userExe = Join-Path ${d}env:LOCALAPPDATA 'Programs\EasyADB\EasyADB.exe'
+                    if (Test-Path -LiteralPath ${d}userExe) { ${d}exeToLaunch = ${d}userExe }
+                }
                 if (${d}exeToLaunch) {
                     Write-UpdateLog "Relaunching ${d}exeToLaunch"
                     Start-Process -FilePath ${d}exeToLaunch
@@ -1747,15 +1855,17 @@ internal object AppUpdater {
 
             try {
                 Write-UpdateLog "Starting Windows Inno Setup self-update from ${d}SetupExe (pid=${d}PidToWait, elevate=${d}RequiresElevation)"
-                ${d}installDirPrefix = if (-not [string]::IsNullOrWhiteSpace(${d}InstallDir)) {
-                    ${d}InstallDir.TrimEnd('\') + '\'
+                ${d}targetExeFull = if (-not [string]::IsNullOrWhiteSpace(${d}AppExe)) {
+                    try { [System.IO.Path]::GetFullPath(${d}AppExe) } catch { '' }
+                } elseif (-not [string]::IsNullOrWhiteSpace(${d}InstallDir)) {
+                    try { [System.IO.Path]::GetFullPath((Join-Path ${d}InstallDir 'EasyADB.exe')) } catch { '' }
                 } else { '' }
 
                 for (${d}i = 0; ${d}i -lt 60; ${d}i++) {
-                    if (-not (Test-EasyAdbRunning ${d}PidToWait ${d}installDirPrefix)) { break }
+                    if (-not (Test-EasyAdbRunning ${d}PidToWait ${d}targetExeFull)) { break }
                     Start-Sleep -Milliseconds 500
                 }
-                if (Test-EasyAdbRunning ${d}PidToWait ${d}installDirPrefix) {
+                if (Test-EasyAdbRunning ${d}PidToWait ${d}targetExeFull) {
                     Write-UpdateLog 'Timed out waiting for EasyADB processes to exit; aborting Inno Setup update'
                     return
                 }
@@ -1773,6 +1883,7 @@ internal object AppUpdater {
                 ${d}scopeArg = if (${d}RequiresElevation -ne 0) { '/ALLUSERS' } else { '/CURRENTUSER' }
                 ${d}innoArgs = @(
                     '/SILENT',
+                    '/NOCANCEL',
                     '/CLOSEAPPLICATIONS',
                     '/FORCECLOSEAPPLICATIONS',
                     '/NORESTART',
@@ -1780,7 +1891,10 @@ internal object AppUpdater {
                     ${d}scopeArg
                 )
                 if (-not [string]::IsNullOrWhiteSpace(${d}InstallDir)) {
-                    ${d}innoArgs += ('/DIR="{0}"' -f ${d}InstallDir)
+                    ${d}cleanInstallDir = ${d}InstallDir.TrimEnd('\')
+                    if (${d}cleanInstallDir) {
+                        ${d}innoArgs += ('/DIR="{0}"' -f ${d}cleanInstallDir)
+                    }
                 }
 
                 ${d}isElevated = ([System.Security.Principal.WindowsPrincipal][System.Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
