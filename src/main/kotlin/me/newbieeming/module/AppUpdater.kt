@@ -182,7 +182,7 @@ internal object AppUpdater {
     private const val PART_RETENTION_MS = 3600L * 1000L
     private const val OLD_PACKAGE_RETENTION_MS = 7L * 24L * 3600L * 1000L
     private val ARCH_TOKEN_REGEX = Regex(
-        "(?i)(?:^|[-_.])(x64|amd64|x86_64|arm64|aarch64)(?:[-_.]|$)"
+        "(?i)(?:^|(?<=[-_.]))(x86_64|amd64|x64|aarch64|arm64|x86|i386|i686|win32)(?:$|(?=[-_.]))"
     )
     private val DEB_PACKAGE_REGEX = Regex(
         "(?i)^easyadb_(.+)_(?:amd64|x64|x86_64|arm64|aarch64|all)\\.deb$"
@@ -589,6 +589,7 @@ internal object AppUpdater {
     private fun normalizeArchToken(raw: String): String = when (raw.lowercase()) {
         "amd64", "x86_64", "x64" -> "x64"
         "aarch64", "arm64" -> "arm64"
+        "x86", "i386", "i686", "win32" -> "x86"
         else -> raw.lowercase()
     }
 
@@ -1403,13 +1404,16 @@ internal object AppUpdater {
                 } catch {}
             }
 
-            function Test-EasyAdbRunning([int]${d}targetPid, [string]${d}dirPrefix) {
+            function Test-EasyAdbRunning([int]${d}targetPid, [string]${d}targetExeFull) {
                 ${d}mainAlive = ${d}null -ne (Get-Process -Id ${d}targetPid -ErrorAction SilentlyContinue)
                 ${d}siblingAlive = ${d}false
-                if (${d}dirPrefix) {
+                if (${d}targetExeFull) {
                     try {
                         ${d}siblings = Get-Process -Name 'EasyADB' -ErrorAction SilentlyContinue | Where-Object {
-                            ${d}_.Id -ne ${d}targetPid -and ${d}_.Path -and ${d}_.Path.StartsWith(${d}dirPrefix, [System.StringComparison]::OrdinalIgnoreCase)
+                            if (${d}_.Id -eq ${d}targetPid -or -not ${d}_.Path) { return ${d}false }
+                            try {
+                                return [string]::Equals([System.IO.Path]::GetFullPath(${d}_.Path), ${d}targetExeFull, [System.StringComparison]::OrdinalIgnoreCase)
+                            } catch { return ${d}false }
                         }
                         if (${d}siblings) { ${d}siblingAlive = ${d}true }
                     } catch {}
@@ -1419,12 +1423,12 @@ internal object AppUpdater {
 
             try {
                 Write-UpdateLog "Starting Windows portable self-update into ${d}TargetDir (pid=${d}PidToWait)"
-                ${d}dstPrefix = ${d}TargetDir.TrimEnd('\') + '\'
+                ${d}targetExeFull = try { [System.IO.Path]::GetFullPath((Join-Path ${d}TargetDir ${d}ExeName)) } catch { '' }
                 for (${d}i = 0; ${d}i -lt 60; ${d}i++) {
-                    if (-not (Test-EasyAdbRunning ${d}PidToWait ${d}dstPrefix)) { break }
+                    if (-not (Test-EasyAdbRunning ${d}PidToWait ${d}targetExeFull)) { break }
                     Start-Sleep -Milliseconds 500
                 }
-                if (Test-EasyAdbRunning ${d}PidToWait ${d}dstPrefix) {
+                if (Test-EasyAdbRunning ${d}PidToWait ${d}targetExeFull) {
                     Write-UpdateLog 'Timed out waiting for EasyADB processes to exit; aborting portable update without modifying target directory'
                     return
                 }
@@ -1555,13 +1559,16 @@ internal object AppUpdater {
                 )
             }
 
-            function Test-EasyAdbRunning([int]${d}targetPid, [string]${d}dirPrefix) {
+            function Test-EasyAdbRunning([int]${d}targetPid, [string]${d}targetExeFull) {
                 ${d}mainAlive = ${d}null -ne (Get-Process -Id ${d}targetPid -ErrorAction SilentlyContinue)
                 ${d}siblingAlive = ${d}false
-                if (${d}dirPrefix) {
+                if (${d}targetExeFull) {
                     try {
                         ${d}siblings = Get-Process -Name 'EasyADB' -ErrorAction SilentlyContinue | Where-Object {
-                            ${d}_.Id -ne ${d}targetPid -and ${d}_.Path -and ${d}_.Path.StartsWith(${d}dirPrefix, [System.StringComparison]::OrdinalIgnoreCase)
+                            if (${d}_.Id -eq ${d}targetPid -or -not ${d}_.Path) { return ${d}false }
+                            try {
+                                return [string]::Equals([System.IO.Path]::GetFullPath(${d}_.Path), ${d}targetExeFull, [System.StringComparison]::OrdinalIgnoreCase)
+                            } catch { return ${d}false }
                         }
                         if (${d}siblings) { ${d}siblingAlive = ${d}true }
                     } catch {}
@@ -1613,12 +1620,17 @@ internal object AppUpdater {
                 ${d}installDirPrefix = if (-not [string]::IsNullOrWhiteSpace(${d}InstallDir)) {
                     ${d}InstallDir.TrimEnd('\') + '\'
                 } else { '' }
+                ${d}targetExeFull = if (-not [string]::IsNullOrWhiteSpace(${d}AppExe)) {
+                    try { [System.IO.Path]::GetFullPath(${d}AppExe) } catch { '' }
+                } elseif (-not [string]::IsNullOrWhiteSpace(${d}InstallDir)) {
+                    try { [System.IO.Path]::GetFullPath((Join-Path ${d}InstallDir 'EasyADB.exe')) } catch { '' }
+                } else { '' }
 
                 for (${d}i = 0; ${d}i -lt 60; ${d}i++) {
-                    if (-not (Test-EasyAdbRunning ${d}PidToWait ${d}installDirPrefix)) { break }
+                    if (-not (Test-EasyAdbRunning ${d}PidToWait ${d}targetExeFull)) { break }
                     Start-Sleep -Milliseconds 500
                 }
-                if (Test-EasyAdbRunning ${d}PidToWait ${d}installDirPrefix) {
+                if (Test-EasyAdbRunning ${d}PidToWait ${d}targetExeFull) {
                     Write-UpdateLog 'Timed out waiting for EasyADB processes to exit; aborting MSI update'
                     return
                 }
@@ -1800,13 +1812,16 @@ internal object AppUpdater {
                 } catch {}
             }
 
-            function Test-EasyAdbRunning([int]${d}targetPid, [string]${d}dirPrefix) {
+            function Test-EasyAdbRunning([int]${d}targetPid, [string]${d}targetExeFull) {
                 ${d}mainAlive = ${d}null -ne (Get-Process -Id ${d}targetPid -ErrorAction SilentlyContinue)
                 ${d}siblingAlive = ${d}false
-                if (${d}dirPrefix) {
+                if (${d}targetExeFull) {
                     try {
                         ${d}siblings = Get-Process -Name 'EasyADB' -ErrorAction SilentlyContinue | Where-Object {
-                            ${d}_.Id -ne ${d}targetPid -and ${d}_.Path -and ${d}_.Path.StartsWith(${d}dirPrefix, [System.StringComparison]::OrdinalIgnoreCase)
+                            if (${d}_.Id -eq ${d}targetPid -or -not ${d}_.Path) { return ${d}false }
+                            try {
+                                return [string]::Equals([System.IO.Path]::GetFullPath(${d}_.Path), ${d}targetExeFull, [System.StringComparison]::OrdinalIgnoreCase)
+                            } catch { return ${d}false }
                         }
                         if (${d}siblings) { ${d}siblingAlive = ${d}true }
                     } catch {}
@@ -1840,15 +1855,17 @@ internal object AppUpdater {
 
             try {
                 Write-UpdateLog "Starting Windows Inno Setup self-update from ${d}SetupExe (pid=${d}PidToWait, elevate=${d}RequiresElevation)"
-                ${d}installDirPrefix = if (-not [string]::IsNullOrWhiteSpace(${d}InstallDir)) {
-                    ${d}InstallDir.TrimEnd('\') + '\'
+                ${d}targetExeFull = if (-not [string]::IsNullOrWhiteSpace(${d}AppExe)) {
+                    try { [System.IO.Path]::GetFullPath(${d}AppExe) } catch { '' }
+                } elseif (-not [string]::IsNullOrWhiteSpace(${d}InstallDir)) {
+                    try { [System.IO.Path]::GetFullPath((Join-Path ${d}InstallDir 'EasyADB.exe')) } catch { '' }
                 } else { '' }
 
                 for (${d}i = 0; ${d}i -lt 60; ${d}i++) {
-                    if (-not (Test-EasyAdbRunning ${d}PidToWait ${d}installDirPrefix)) { break }
+                    if (-not (Test-EasyAdbRunning ${d}PidToWait ${d}targetExeFull)) { break }
                     Start-Sleep -Milliseconds 500
                 }
-                if (Test-EasyAdbRunning ${d}PidToWait ${d}installDirPrefix) {
+                if (Test-EasyAdbRunning ${d}PidToWait ${d}targetExeFull) {
                     Write-UpdateLog 'Timed out waiting for EasyADB processes to exit; aborting Inno Setup update'
                     return
                 }
@@ -1866,6 +1883,7 @@ internal object AppUpdater {
                 ${d}scopeArg = if (${d}RequiresElevation -ne 0) { '/ALLUSERS' } else { '/CURRENTUSER' }
                 ${d}innoArgs = @(
                     '/SILENT',
+                    '/NOCANCEL',
                     '/CLOSEAPPLICATIONS',
                     '/FORCECLOSEAPPLICATIONS',
                     '/NORESTART',

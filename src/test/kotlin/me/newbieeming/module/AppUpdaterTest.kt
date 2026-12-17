@@ -889,6 +889,9 @@ class AppUpdaterTest {
         assertTrue(iss.contains("procedure StopRunningEasyAdbInDirs("))
         assertTrue(iss.contains("function HasPendingFileRenameForDirs("))
         assertTrue(iss.contains("function UninstallMsiProductCode("))
+        assertTrue(iss.contains("function IsUpdatingIndependentUserInnoInstall("))
+        assertTrue(iss.contains("procedure CancelButtonClick("))
+        assertTrue(iss.contains("SaveStringsToUTF8File("))
         assertFalse(iss.contains("taskkill.exe"), "Must not globally kill unrelated EasyADB.exe instances")
         assertTrue(iss.contains("english.MsiMigrationRequiresAdmin="))
         assertTrue(iss.contains("english.MsiMigrationUninstallFailed="))
@@ -903,6 +906,25 @@ class AppUpdaterTest {
             assertTrue(content.contains("MsiMigrationUninstallFailed="), "$langFile missing MsiMigrationUninstallFailed")
             assertTrue(content.contains("MsiMigrationPendingReboot="), "$langFile missing MsiMigrationPendingReboot")
         }
+
+        // Verify x86 and ambiguous multi-arch EXE assets are rejected on x64
+        val badArchAssets = listOf(
+            GitHubAsset(name = "EasyADB-2.0.8-windows-x86-setup.exe", browserDownloadUrl = "https://example.invalid/x86.exe", size = 50_000_000L),
+            GitHubAsset(name = "EasyADB-2.0.8-windows-x64-arm64-setup.exe", browserDownloadUrl = "https://example.invalid/multi.exe", size = 50_000_000L),
+            GitHubAsset(name = "EasyADB-2.0.8-windows-x64.msi", browserDownloadUrl = "https://example.invalid/x64.msi", size = 50_000_000L)
+        )
+        val picked = AppUpdater.selectBestAsset(
+            assets = badArchAssets,
+            os = OS.Windows,
+            arch = "x64",
+            installKind = InstallKind.WindowsMsi
+        )
+        assertEquals("EasyADB-2.0.8-windows-x64.msi", picked?.name)
+
+        // Verify Inno self-updater passes /NOCANCEL and uses exact exe full-path comparison
+        val innoScript = AppUpdater.buildWindowsInnoUpdateScript()
+        assertTrue(innoScript.contains("'/NOCANCEL'"))
+        assertTrue(innoScript.contains("[System.IO.Path]::GetFullPath("))
     }
 
     @Test

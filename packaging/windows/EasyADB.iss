@@ -88,6 +88,22 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppName}.exe"; Tasks: deskt
 Filename: "{app}\{#AppName}.exe"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 
 [Code]
+var
+  MigratedFromMsi: Boolean;
+
+const
+  MigrationRegSubKey = 'Software\EasyADB\Migration';
+  MigrationDirValueName = 'PendingMsiDir';
+  InnoUninstallSubKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{E4A59D8F-9B6E-4C12-8A7E-5D2B7F8C3E1A}_is1';
+
+function GetMigrationRootKey: Integer;
+begin
+  if IsAdminInstallMode then
+    Result := HKLM
+  else
+    Result := HKCU;
+end;
+
 function IsHexChar(C: Char): Boolean;
 begin
   Result := ((C >= '0') and (C <= '9')) or
@@ -235,7 +251,7 @@ end;
 function GetDefaultInstallDir(Param: String): String;
 var
   Codes, Locations: TArrayOfString;
-  MsiLocation: String;
+  MsiLocation, SavedDir: String;
 begin
   SetArrayLength(Codes, 0);
   SetArrayLength(Locations, 0);
@@ -246,49 +262,124 @@ begin
     Log('Inheriting prior MSI install directory: ' + MsiLocation);
     Result := MsiLocation;
   end
+  else if RegQueryStringValue(GetMigrationRootKey, MigrationRegSubKey, MigrationDirValueName, SavedDir) and (Trim(SavedDir) <> '') then
+  begin
+    SavedDir := RemoveBackslashUnlessRoot(StripQuotes(SavedDir));
+    Log('Inheriting persisted pending MSI migration directory: ' + SavedDir);
+    Result := SavedDir;
+  end
   else
     Result := ExpandConstant('{autopf}\{#AppName}');
 end;
 
-function EscapePowerShellSingleQuoted(const S: String): String;
+function PathMatchesAnyDir(const Candidate: String; const Dirs: TArrayOfString): Boolean;
+var
+  NormCandidate, NormDir: String;
+  I: Integer;
 begin
-  Result := S;
-  StringChangeEx(Result, '''', '''''', True);
+  Result := False;
+  NormCandidate := RemoveBackslashUnlessRoot(Trim(Candidate));
+  if NormCandidate = '' then
+    Exit;
+  for I := 0 to GetArrayLength(Dirs) - 1 do
+  begin
+    NormDir := RemoveBackslashUnlessRoot(Trim(Dirs[I]));
+    if (NormDir <> '') and (CompareText(NormCandidate, NormDir) = 0) then
+    begin
+      Result := True;
+      Exit;
+    end;
+  end;
+end;
+
+function IsUpdatingIndependentUserInnoInstall(const AppDir: String; const HklmLocations: TArrayOfString): Boolean;
+var
+  UserInnoLoc: String;
+begin
+  Result := False;
+  if AppDir = '' then
+    Exit;
+  if PathMatchesAnyDir(AppDir, HklmLocations) then
+    Exit;
+  if (IsWin64 and RegQueryStringValue(HKCU64, InnoUninstallSubKey, 'InstallLocation', UserInnoLoc)) or
+     (IsWin64 and RegQueryStringValue(HKCU32, InnoUninstallSubKey, 'InstallLocation', UserInnoLoc)) or
+     ((not IsWin64) and RegQueryStringValue(HKCU, InnoUninstallSubKey, 'InstallLocation', UserInnoLoc)) then
+  begin
+    UserInnoLoc := RemoveBackslashUnlessRoot(StripQuotes(UserInnoLoc));
+    if (UserInnoLoc <> '') and (CompareText(AppDir, UserInnoLoc) = 0) then
+      Result := True;
+  end;
 end;
 
 procedure StopRunningEasyAdbInDirs(const TargetDirs: TArrayOfString);
 var
-  PsExe, DirList, CleanDir, PsCmd: String;
+  PsExe, ListFile, ScriptFile, PsScript: String;
+  CleanDirs: TArrayOfString;
+  CleanDir: String;
   I, ResultCode: Integer;
 begin
-  // PrepareToInstall runs before Inno Setup CloseApplications. Terminate only EasyADB.exe instances
-  // running from the target MSI / install directories so portable or unrelated instances are untouched
-  // and old MSI files are never locked and queued in PendingFileRenameOperations.
-  DirList := '';
+  // PrepareToInstall runs before Inno Setup CloseApplications. Write target directories to a UTF-8 file
+  // and run a static PowerShell script that matches exact normalized <dir>\EasyADB.exe paths, avoiding
+  // command-line quote/Unicode injection and leaving portable instances in subdirectories untouched.
+  SetArrayLength(CleanDirs, 0);
   for I := 0 to GetArrayLength(TargetDirs) - 1 do
   begin
     CleanDir := RemoveBackslashUnlessRoot(Trim(TargetDirs[I]));
-    if CleanDir = '' then
-      Continue;
-    if CleanDir[Length(CleanDir)] <> '\' then
-      CleanDir := CleanDir + '\';
-    if DirList <> '' then
-      DirList := DirList + ',';
-    DirList := DirList + '''' + EscapePowerShellSingleQuoted(CleanDir) + '''';
+    if CleanDir <> '' then
+      AppendUniqueString(CleanDirs, CleanDir);
   end;
-  if DirList = '' then
+  if GetArrayLength(CleanDirs) = 0 then
     Exit;
 
+  ListFile := ExpandConstant('{tmp}\easyadb-stop-dirs.txt');
+  ScriptFile := ExpandConstant('{tmp}\easyadb-stop.ps1');
+  if not SaveStringsToUTF8File(ListFile, CleanDirs, False) then
+  begin
+    Log('Failed to write scoped shutdown directory list');
+    Exit;
+  end;
+
+  PsScript :=
+    'param([string]$ListPath)' + #13#10 +
+    'if (-not $ListPath -or -not (Test-Path -LiteralPath $ListPath)) { exit 0 }' + #13#10 +
+    '$targets = New-Object ''System.Collections.Generic.HashSet[string]'' ([StringComparer]::OrdinalIgnoreCase)' + #13#10 +
+    'foreach ($line in (Get-Content -LiteralPath $ListPath -Encoding UTF8)) {' + #13#10 +
+    '  $d = $line.Trim().TrimEnd(''\'')' + #13#10 +
+    '  if ($d) { try { [void]$targets.Add([System.IO.Path]::GetFullPath((Join-Path $d ''{#AppName}.exe''))) } catch {} }' + #13#10 +
+    '}' + #13#10 +
+    'if ($targets.Count -eq 0) { exit 0 }' + #13#10 +
+    'function Get-TargetProcs {' + #13#10 +
+    '  Get-Process -Name ''{#AppName}'' -ErrorAction SilentlyContinue | Where-Object {' + #13#10 +
+    '    try { $p = $_.Path; $p -and $targets.Contains([System.IO.Path]::GetFullPath($p)) } catch { $false }' + #13#10 +
+    '  }' + #13#10 +
+    '}' + #13#10 +
+    '$procs = @(Get-TargetProcs)' + #13#10 +
+    'if ($procs.Count -gt 0) {' + #13#10 +
+    '  $procs | ForEach-Object { try { $null = $_.CloseMainWindow() } catch {} }' + #13#10 +
+    '  Start-Sleep -Milliseconds 800' + #13#10 +
+    '  $procs = @(Get-TargetProcs)' + #13#10 +
+    '  if ($procs.Count -gt 0) {' + #13#10 +
+    '    $procs | Stop-Process -Force -ErrorAction SilentlyContinue' + #13#10 +
+    '    Start-Sleep -Milliseconds 600' + #13#10 +
+    '  }' + #13#10 +
+    '}' + #13#10;
+  if not SaveStringToFile(ScriptFile, PsScript, False) then
+  begin
+    DeleteFile(ListFile);
+    Log('Failed to write scoped shutdown script');
+    Exit;
+  end;
+
   PsExe := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
-  PsCmd := '$dirs=@(' + DirList + ');' +
-    '$procs=Get-Process -Name ''{#AppName}'' -ErrorAction SilentlyContinue|Where-Object{$p=$_.Path;$p -and ($dirs|Where-Object{$p.StartsWith($_,[StringComparison]::OrdinalIgnoreCase)})};' +
-    'if($procs){$procs|ForEach-Object{$null=$_.CloseMainWindow()};Start-Sleep -Milliseconds 800;' +
-    '$procs=Get-Process -Name ''{#AppName}'' -ErrorAction SilentlyContinue|Where-Object{$p=$_.Path;$p -and ($dirs|Where-Object{$p.StartsWith($_,[StringComparison]::OrdinalIgnoreCase)})};' +
-    'if($procs){$procs|Stop-Process -Force -ErrorAction SilentlyContinue;Start-Sleep -Milliseconds 600}}';
-  if Exec(PsExe, '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command "' + PsCmd + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
-    Log('Scoped EasyADB process shutdown exit code: ' + IntToStr(ResultCode))
-  else
-    Log('Could not launch PowerShell for scoped EasyADB shutdown');
+  try
+    if Exec(PsExe, '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + ScriptFile + '" "' + ListFile + '"', '', SW_HIDE, ewWaitUntilTerminated, ResultCode) then
+      Log('Scoped EasyADB process shutdown exit code: ' + IntToStr(ResultCode))
+    else
+      Log('Could not launch PowerShell for scoped EasyADB shutdown');
+  finally
+    DeleteFile(ListFile);
+    DeleteFile(ScriptFile);
+  end;
 end;
 
 function HasPendingFileRenameForDirs(const TargetDirs: TArrayOfString): Boolean;
@@ -363,11 +454,13 @@ begin
   SawPendingRebootCode := False;
 
   // If a system-wide (HKLM) MSI exists and the user launched non-admin mode, guide them to install
-  // for all users (Administrator) instead of leaving duplicate MSI + Inno installations behind.
+  // for all users (Administrator) instead of leaving duplicate MSI + Inno installations behind,
+  // unless they are updating an already-installed per-user Inno copy in an independent directory.
+  AppDir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
   if not IsAdminInstallMode then
   begin
     CollectPriorMsiInScope(True, HklmCodes, HklmLocations, UnusedLoc);
-    if GetArrayLength(HklmCodes) > 0 then
+    if (GetArrayLength(HklmCodes) > 0) and (not IsUpdatingIndependentUserInnoInstall(AppDir, HklmLocations)) then
     begin
       Log('Blocked non-admin install because a system-wide HKLM MSI installation is present.');
       Result := CustomMessage('MsiMigrationRequiresAdmin');
@@ -381,14 +474,19 @@ begin
 
   if GetArrayLength(Codes) > 0 then
   begin
-    AppDir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
     if AppDir <> '' then
+    begin
       AppendUniqueString(Locations, AppDir);
+      // Persist target directory across a potential 3010 pending-reboot retry after MSI registry entries vanish.
+      RegWriteStringValue(GetMigrationRootKey, MigrationRegSubKey, MigrationDirValueName, AppDir);
+    end;
     StopRunningEasyAdbInDirs(Locations);
     for I := 0 to GetArrayLength(Codes) - 1 do
     begin
       Log('Migrating prior MSI installation: ' + Codes[I]);
       ResultCode := UninstallMsiProductCode(Codes[I]);
+      if (ResultCode = 0) or (ResultCode = 3010) then
+        MigratedFromMsi := True;
       if ResultCode = 3010 then
         SawPendingRebootCode := True
       else if (ResultCode <> 0) and (ResultCode <> 1605) then
@@ -402,5 +500,28 @@ begin
       Result := CustomMessage('MsiMigrationPendingReboot');
       Exit;
     end;
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if (CurStep = ssInstall) and MigratedFromMsi then
+  begin
+    // Once the legacy MSI has been removed, disallow cancelling mid-copy to avoid leaving no installed binary.
+    WizardForm.CancelButton.Enabled := False;
+  end
+  else if CurStep = ssPostInstall then
+  begin
+    RegDeleteValue(GetMigrationRootKey, MigrationRegSubKey, MigrationDirValueName);
+    RegDeleteKeyIfEmpty(GetMigrationRootKey, MigrationRegSubKey);
+  end;
+end;
+
+procedure CancelButtonClick(CurPageID: Integer; var Cancel, Confirm: Boolean);
+begin
+  if MigratedFromMsi and (CurPageID = wpInstalling) then
+  begin
+    Cancel := False;
+    Confirm := False;
   end;
 end;
