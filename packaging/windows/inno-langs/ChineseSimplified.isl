@@ -338,3 +338,6 @@ AssocingFileExtension=正在将 %1 与 %2 文件扩展名关联...
 AutoStartProgramGroupDescription=启动:
 AutoStartProgram=自动启动 %1
 AddonHostProgramNotFound=无法在您选择的文件夹中找到 %1。%n%n是否仍要继续？
+MsiMigrationRequiresAdmin=检测到系统级 MSI 版 EasyADB 安装。请重新运行安装程序并选择“为所有用户安装”（管理员权限），以平滑过渡并替换旧版本。
+MsiMigrationUninstallFailed=卸载旧版 MSI 版 EasyADB 失败（退出码 %1）。请先退出 EasyADB 或在 Windows「已安装的应用」中手动卸载后重试。
+MsiMigrationPendingReboot=卸载旧版 MSI 版 EasyADB 时检测到安装目录中仍有文件被占用并已登记重启后删除。请先重启电脑后再重新运行此安装程序，以免新版本文件在重启后被误删。

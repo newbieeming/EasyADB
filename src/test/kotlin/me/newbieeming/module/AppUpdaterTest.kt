@@ -204,7 +204,7 @@ class AppUpdaterTest {
 
         val winMsi = AppUpdater.selectBestAsset(assets, OS.Windows, "x64", InstallKind.WindowsMsi)
         assertNotNull(winMsi)
-        assertEquals("EasyADB-2.1.0.msi", winMsi.name)
+        assertEquals("EasyADB-2.1.0-windows-x64-setup.exe", winMsi.name)
 
         val winInno = AppUpdater.selectBestAsset(assets, OS.Windows, "x64", InstallKind.WindowsInno)
         assertNotNull(winInno)
@@ -268,13 +268,35 @@ class AppUpdaterTest {
             )
         )
 
-        // Strict install-kind isolation: never cross-install Inno onto MSI or MSI onto Inno
+        // Legacy Windows MSI installations seamlessly migrate to Inno Setup (.exe), while falling back to .msi
+        // only when no compatible -setup.exe is published; WindowsInno and WindowsPortable remain strictly isolated.
+        val winMsiToExe = AppUpdater.selectBestAsset(
+            listOf(
+                GitHubAsset("EasyADB-2.1.0-windows-x64-setup.exe"),
+                GitHubAsset("EasyADB-2.1.0-windows-x64-portable.zip")
+            ),
+            OS.Windows,
+            "x64",
+            InstallKind.WindowsMsi
+        )
+        assertNotNull(winMsiToExe)
+        assertEquals("EasyADB-2.1.0-windows-x64-setup.exe", winMsiToExe.name)
+
+        val winMsiLegacyFallback = AppUpdater.selectBestAsset(
+            listOf(
+                GitHubAsset("EasyADB-2.1.0.msi"),
+                GitHubAsset("EasyADB-2.1.0-windows-x64-portable.zip")
+            ),
+            OS.Windows,
+            "x64",
+            InstallKind.WindowsMsi
+        )
+        assertNotNull(winMsiLegacyFallback)
+        assertEquals("EasyADB-2.1.0.msi", winMsiLegacyFallback.name)
+
         assertNull(
             AppUpdater.selectBestAsset(
-                listOf(
-                    GitHubAsset("EasyADB-2.1.0-windows-x64-setup.exe"),
-                    GitHubAsset("EasyADB-2.1.0-windows-x64-portable.zip")
-                ),
+                listOf(GitHubAsset("EasyADB-2.1.0-windows-x64-portable.zip")),
                 OS.Windows,
                 "x64",
                 InstallKind.WindowsMsi
@@ -602,6 +624,13 @@ class AppUpdaterTest {
             InstallAction.SelfUpdateAndRestart,
             AppUpdater.preferredInstallAction(info = winInnoInfo, os = OS.Windows)
         )
+        assertEquals(
+            InstallAction.SelfUpdateAndRestart,
+            AppUpdater.preferredInstallAction(
+                info = winInnoInfo.copy(installKind = InstallKind.WindowsMsi),
+                os = OS.Windows
+            )
+        )
 
         val winPortableInfo = macDmgInfo.copy(
             asset = GitHubAsset(name = "EasyADB-2.0.7-windows-x64-portable.zip"),
@@ -758,9 +787,122 @@ class AppUpdaterTest {
         assertTrue(script.contains("'/NORESTART'"))
         assertTrue(script.contains("'/SUPPRESSMSGBOXES'"))
         assertTrue(script.contains("/DIR=\""))
+        assertTrue(script.contains("TrimEnd('\\')"))
+        assertTrue(script.contains("Programs\\EasyADB\\EasyADB.exe"))
         assertTrue(script.contains("Timed out waiting for EasyADB processes to exit"))
         assertTrue(script.contains("Start-EasyAdbIfPresent"))
         assertTrue(script.contains("Remove-Item -LiteralPath \$ScriptPath"))
+    }
+
+    @Test
+    fun `requiresWindowsInnoElevation preserves per-machine scope for MSI migrations and custom-dir Inno upgrades`() {
+        val customExe = Path.of("D:/Apps/EasyADB/EasyADB.exe")
+        val programFilesExe = Path.of("C:/Program Files/EasyADB/EasyADB.exe")
+
+        // Custom-path HKLM MSI must elevate (/ALLUSERS) so EasyADB.iss can uninstall the HKLM MSI cleanly
+        assertTrue(
+            AppUpdater.requiresWindowsInnoElevation(
+                installKind = InstallKind.WindowsMsi,
+                executablePath = customExe,
+                innoScope = WindowsInstallScope.None,
+                msiScope = WindowsInstallScope.PerMachine,
+                inProgramFilesCheck = { false },
+                isWritableCheck = { true }
+            )
+        )
+        // Heuristic WindowsMsi fallback without explicit PerUser registration also elevates by default
+        assertTrue(
+            AppUpdater.requiresWindowsInnoElevation(
+                installKind = InstallKind.WindowsMsi,
+                executablePath = customExe,
+                innoScope = WindowsInstallScope.None,
+                msiScope = WindowsInstallScope.None,
+                inProgramFilesCheck = { false },
+                isWritableCheck = { true }
+            )
+        )
+        // Explicit per-user HKCU MSI in a writable non-ProgramFiles dir stays /CURRENTUSER
+        assertFalse(
+            AppUpdater.requiresWindowsInnoElevation(
+                installKind = InstallKind.WindowsMsi,
+                executablePath = customExe,
+                innoScope = WindowsInstallScope.None,
+                msiScope = WindowsInstallScope.PerUser,
+                inProgramFilesCheck = { false },
+                isWritableCheck = { true }
+            )
+        )
+        // Custom-dir system-wide Inno (migrated from HKLM MSI) must keep /ALLUSERS on subsequent updates
+        assertTrue(
+            AppUpdater.requiresWindowsInnoElevation(
+                installKind = InstallKind.WindowsInno,
+                executablePath = customExe,
+                innoScope = WindowsInstallScope.PerMachine,
+                msiScope = WindowsInstallScope.None,
+                inProgramFilesCheck = { false },
+                isWritableCheck = { true }
+            )
+        )
+        // Standard per-user Inno install stays /CURRENTUSER unless in Program Files, read-only, or co-located with HKLM MSI
+        assertFalse(
+            AppUpdater.requiresWindowsInnoElevation(
+                installKind = InstallKind.WindowsInno,
+                executablePath = customExe,
+                innoScope = WindowsInstallScope.PerUser,
+                msiScope = WindowsInstallScope.None,
+                inProgramFilesCheck = { false },
+                isWritableCheck = { true }
+            )
+        )
+        assertTrue(
+            AppUpdater.requiresWindowsInnoElevation(
+                installKind = InstallKind.WindowsInno,
+                executablePath = programFilesExe,
+                innoScope = WindowsInstallScope.None,
+                msiScope = WindowsInstallScope.None,
+                inProgramFilesCheck = { true },
+                isWritableCheck = { true }
+            )
+        )
+        assertTrue(
+            AppUpdater.requiresWindowsInnoElevation(
+                installKind = InstallKind.WindowsInno,
+                executablePath = customExe,
+                innoScope = WindowsInstallScope.None,
+                msiScope = WindowsInstallScope.PerMachine,
+                inProgramFilesCheck = { false },
+                isWritableCheck = { true }
+            )
+        )
+    }
+
+    @Test
+    fun `inno setup script keeps ASCII encoding and matches localized MSI migration messages`() {
+        val issPath = Path.of("packaging/windows/EasyADB.iss")
+        val issBytes = Files.readAllBytes(issPath)
+        assertTrue(issBytes.all { (it.toInt() and 0xFF) < 0x80 }, "EasyADB.iss must stay pure ASCII to avoid ISCC ANSI decoding issues")
+        val iss = String(issBytes, Charsets.US_ASCII)
+        assertTrue(iss.contains("AppId={{" + AppUpdater.INNO_UNINSTALL_KEY.removeSuffix("_is1").removePrefix("{")))
+        assertTrue(iss.contains("DefaultDirName={code:GetDefaultInstallDir}"))
+        assertTrue(iss.contains("function IsGuidProductCode("))
+        assertTrue(iss.contains("function IsVerifiedEasyAdbMsiEntry("))
+        assertTrue(iss.contains("procedure StopRunningEasyAdbInDirs("))
+        assertTrue(iss.contains("function HasPendingFileRenameForDirs("))
+        assertTrue(iss.contains("function UninstallMsiProductCode("))
+        assertFalse(iss.contains("taskkill.exe"), "Must not globally kill unrelated EasyADB.exe instances")
+        assertTrue(iss.contains("english.MsiMigrationRequiresAdmin="))
+        assertTrue(iss.contains("english.MsiMigrationUninstallFailed="))
+        assertTrue(iss.contains("english.MsiMigrationPendingReboot="))
+
+        for (langFile in listOf(
+            "packaging/windows/inno-langs/ChineseSimplified.isl",
+            "packaging/windows/inno-langs/ChineseTraditional.isl"
+        )) {
+            val content = Files.readString(Path.of(langFile), Charsets.UTF_8)
+            assertTrue(content.contains("MsiMigrationRequiresAdmin="), "$langFile missing MsiMigrationRequiresAdmin")
+            assertTrue(content.contains("MsiMigrationUninstallFailed="), "$langFile missing MsiMigrationUninstallFailed")
+            assertTrue(content.contains("MsiMigrationPendingReboot="), "$langFile missing MsiMigrationPendingReboot")
+        }
     }
 
     @Test
