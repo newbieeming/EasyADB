@@ -11,7 +11,16 @@ data class DeviceConnection(
 ) {
     val serial: String get() = device.serialNumber
     val wireless: Boolean get() = isWirelessAdbSerial(serial)
+    val canDisconnect: Boolean
+        get() = canDisconnectConnection(state, wireless, detached, disconnecting)
 }
+
+internal fun canDisconnectConnection(
+    state: IDevice.DeviceState,
+    wireless: Boolean,
+    detached: Boolean,
+    disconnecting: Boolean
+): Boolean = !disconnecting && (wireless || (state == IDevice.DeviceState.ONLINE && !detached))
 
 internal fun isWirelessAdbSerial(serial: String): Boolean {
     if (serial.matches(Regex("[A-Za-z0-9][A-Za-z0-9._-]*\\._adb-tls-connect\\._tcp\\.?"))) return true
@@ -62,12 +71,23 @@ internal class DeviceSelection {
     }
 
     fun detach(device: IDevice): DeviceConnection? {
-        val connection = detected.firstOrNull { it.device === device && current === device } ?: return null
+        val connection = detected.firstOrNull { it.device === device } ?: return null
+        if (!canDisconnectConnection(
+                state = connection.state,
+                wireless = connection.wireless,
+                detached = connection.serial in detachedSerials,
+                disconnecting = connection.serial in disconnectingSerials
+            )
+        ) {
+            return null
+        }
         detachedSerials.add(connection.serial)
         if (connection.wireless) disconnectingSerials.add(connection.serial)
-        val next = available.firstOrNull()
-        current = next
-        canSelectAutomatically = next != null
+        if (current === device) {
+            val next = available.firstOrNull()
+            current = next
+            canSelectAutomatically = next != null
+        }
         return connection
     }
 
