@@ -20,6 +20,7 @@ import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class AdbTransferTest {
@@ -175,6 +176,115 @@ class AdbTransferTest {
             Files.deleteIfExists(directory)
         }
     }
+
+    @Test
+    fun disconnectPassesExactArgsAndSucceedsForTcpWirelessSerial() = runBlocking<Unit> {
+        val serial = "192.168.1.42:5555"
+        withFakeAdb(output = "disconnected $serial") { executable, argsFile ->
+            AdbTransfer.disconnect(executable.toString(), serial)
+            assertEquals(listOf("disconnect", serial), Files.readAllLines(argsFile))
+        }
+    }
+
+    @Test
+    fun disconnectAcceptsMdnsTlsWirelessSerial() = runBlocking<Unit> {
+        val serial = "adb-ABC123._adb-tls-connect._tcp"
+        withFakeAdb(output = "disconnected $serial") { executable, argsFile ->
+            AdbTransfer.disconnect(executable.toString(), serial)
+            assertEquals(listOf("disconnect", serial), Files.readAllLines(argsFile))
+        }
+    }
+
+    @Test
+    fun disconnectRejectsNonWirelessUsbSerialWithoutSpawningAdb() = runBlocking<Unit> {
+        withFakeAdb(output = "disconnected ABC123") { executable, argsFile ->
+            assertFailsWith<IllegalArgumentException> {
+                AdbTransfer.disconnect(executable.toString(), "ABC123")
+            }
+            assertFalse(Files.exists(argsFile))
+        }
+    }
+
+    @Test
+    fun disconnectThrowsIOExceptionOnErrorOrUnexpectedOutput() = runBlocking<Unit> {
+        val serial = "192.168.1.99:5555"
+        val errorOutput = "error: no such device '$serial'"
+
+        withFakeAdb(output = errorOutput, exitCode = 0) { executable, argsFile ->
+            val failure = assertFailsWith<IOException> {
+                AdbTransfer.disconnect(executable.toString(), serial)
+            }
+            assertEquals(errorOutput, failure.message)
+            assertEquals(listOf("disconnect", serial), Files.readAllLines(argsFile))
+        }
+
+        withFakeAdb(output = "", exitCode = 0) { executable, argsFile ->
+            val failure = assertFailsWith<IOException> {
+                AdbTransfer.disconnect(executable.toString(), serial)
+            }
+            assertEquals("ADB did not confirm the disconnect", failure.message)
+            assertEquals(listOf("disconnect", serial), Files.readAllLines(argsFile))
+        }
+
+        withFakeAdb(output = errorOutput, exitCode = 1) { executable, argsFile ->
+            val failure = assertFailsWith<IOException> {
+                AdbTransfer.disconnect(executable.toString(), serial)
+            }
+            assertEquals(errorOutput, failure.message)
+            assertEquals(listOf("disconnect", serial), Files.readAllLines(argsFile))
+        }
+    }
+
+    private suspend fun withFakeAdb(
+        output: String,
+        exitCode: Int = 0,
+        block: suspend (executable: Path, argsFile: Path) -> Unit
+    ) {
+        val directory = Files.createTempDirectory("easyadb-disconnect-test")
+        try {
+            val argsFile = directory.resolve("args.txt")
+            val script = if (hostOs.isWindows) {
+                val outputFile = directory.resolve("output.txt")
+                Files.writeString(outputFile, output)
+                directory.resolve("fake-adb.cmd").also {
+                    Files.writeString(
+                        it,
+                        listOf(
+                            "@echo off",
+                            ":loop",
+                            "if \"%~1\"==\"\" goto done",
+                            "echo %~1>>\"$argsFile\"",
+                            "shift",
+                            "goto loop",
+                            ":done",
+                            "type \"$outputFile\"",
+                            "exit /b $exitCode"
+                        ).joinToString("\r\n")
+                    )
+                }
+            } else {
+                directory.resolve("fake-adb.sh").also {
+                    Files.writeString(
+                        it,
+                        """
+                        #!/bin/sh
+                        for arg in "${'$'}@"; do
+                          printf '%s\n' "${'$'}arg" >> ${shQuote(argsFile.toString())}
+                        done
+                        printf '%s\n' ${shQuote(output)}
+                        exit $exitCode
+                        """.trimIndent() + "\n"
+                    )
+                    assertTrue(it.toFile().setExecutable(true))
+                }
+            }
+            block(script, argsFile)
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+    }
+
+    private fun shQuote(value: String): String = "'${value.replace("'", "'\\''")}'"
 
     private fun deviceWithSync(create: (IDevice) -> SyncService): IDevice = Proxy.newProxyInstance(
         IDevice::class.java.classLoader,

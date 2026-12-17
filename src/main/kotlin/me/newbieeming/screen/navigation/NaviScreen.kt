@@ -11,6 +11,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.draganddrop.dragAndDropTarget
 import androidx.compose.foundation.hoverable
@@ -24,7 +25,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Assignment
 import androidx.compose.material.icons.filled.ArrowDropDown
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.ArrowDownward
@@ -32,12 +32,14 @@ import androidx.compose.material.icons.outlined.ArrowUpward
 import androidx.compose.material.icons.outlined.LinkOff
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SystemUpdateAlt
+import androidx.compose.material.icons.outlined.Usb
 import androidx.compose.material.icons.outlined.Wifi
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
 import androidx.compose.ui.geometry.CornerRadius
@@ -46,15 +48,25 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
@@ -1097,12 +1109,13 @@ private fun DeviceSelectorPill(
         else -> tokens.statusWarn
     }
     var showWirelessDialog by remember { mutableStateOf(false) }
-    val open = { onEvent(NaviUiEvent.DeviceManagement.ShowDeviceList(true)) }
+    val toggle = { onEvent(NaviUiEvent.DeviceManagement.ShowDeviceList(!state.devicesListShow)) }
+    val dismiss = { onEvent(NaviUiEvent.DeviceManagement.ShowDeviceList(false)) }
 
     Box {
         DesktopTooltip("$adbLabel · $description · $status") {
             Surface(
-                onClick = open,
+                onClick = toggle,
                 shape = RoundedCornerShape(tokens.controlRadius),
                 color = tokens.controlFill.copy(alpha = 0.72f),
                 border = BorderStroke(1.dp, tokens.rule),
@@ -1138,81 +1151,524 @@ private fun DeviceSelectorPill(
             }
         }
 
-        val dismiss = { onEvent(NaviUiEvent.DeviceManagement.ShowDeviceList(false)) }
-        DropdownMenu(
-            expanded = state.devicesListShow,
-            onDismissRequest = dismiss,
-            modifier = Modifier.widthIn(min = 280.dp, max = 384.dp)
-        ) {
-            DropdownMenuItem(
-                text = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(Modifier.size(7.dp).background(adbDotColor, CircleShape))
-                        Text(adbLabel, style = MaterialTheme.typography.labelMedium, color = tokens.muted)
-                    }
-                },
-                onClick = { dismiss(); onOpenSettings() }
-            )
-            HorizontalDivider()
-            if (state.devices.isEmpty()) {
-                DropdownMenuItem(text = { Text(uiString("device.empty")) }, enabled = false, onClick = {})
-            }
-            for (entry in state.devices) {
-                val online = entry.state == IDevice.DeviceState.ONLINE
-                val baseSecondary = when {
-                    entry.disconnecting -> uiString("device.disconnecting")
-                    entry.detached && online -> uiString("device.detachedSelect")
-                    online -> uiString("device.connected")
-                    entry.state == IDevice.DeviceState.UNAUTHORIZED -> uiString("device.unauthorized")
-                    else -> uiString("device.offline")
-                }
-                val secondary = if (entry.serial in mirroringSerials && online) {
-                    "$baseSecondary · ${uiString("device.mirroring")}"
-                } else {
-                    baseSecondary
-                }
-                DropdownMenuItem(
-                    text = {
-                        Column {
-                            Text(entry.name.ifBlank { entry.serial }, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                "${entry.serial} · $secondary",
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
+        if (state.devicesListShow) {
+            val density = LocalDensity.current
+            val positionProvider = remember(density) {
+                object : PopupPositionProvider {
+                    override fun calculatePosition(
+                        anchorBounds: IntRect,
+                        windowSize: IntSize,
+                        layoutDirection: LayoutDirection,
+                        popupContentSize: IntSize
+                    ): IntOffset {
+                        val verticalGap = with(density) { 6.dp.roundToPx() }
+                        val margin = with(density) { 8.dp.roundToPx() }
+                        val desiredX = if (layoutDirection == LayoutDirection.Ltr) {
+                            anchorBounds.right - popupContentSize.width
+                        } else {
+                            anchorBounds.left
                         }
-                    },
-                    enabled = online && !entry.disconnecting,
-                    trailingIcon = if (entry.device === device) ({ Icon(Icons.Default.Check, null) }) else null,
-                    onClick = { onEvent(NaviUiEvent.DeviceManagement.SelectDevice(entry.device)) }
-                )
+                        val maxX = (windowSize.width - popupContentSize.width - margin).coerceAtLeast(margin)
+                        val x = desiredX.coerceIn(margin, maxX)
+                        val belowY = anchorBounds.bottom + verticalGap
+                        val aboveY = anchorBounds.top - popupContentSize.height - verticalGap
+                        val maxY = (windowSize.height - popupContentSize.height - margin).coerceAtLeast(margin)
+                        val y = if (belowY + popupContentSize.height <= windowSize.height - margin || aboveY < margin) {
+                            belowY.coerceIn(margin, maxY)
+                        } else {
+                            aboveY.coerceIn(margin, maxY)
+                        }
+                        return IntOffset(x, y)
+                    }
+                }
             }
-            HorizontalDivider()
-            DropdownMenuItem(
-                text = { Text(uiString("device.wireless")) },
-                leadingIcon = { Icon(Icons.Outlined.Wifi, null) },
-                onClick = { dismiss(); showWirelessDialog = true }
-            )
-            DropdownMenuItem(
-                text = { Text(uiString("device.refresh")) },
-                leadingIcon = { Icon(Icons.Default.Refresh, null) },
-                onClick = { onEvent(NaviUiEvent.DeviceManagement.RefreshDevice) }
-            )
-            if (active != null) {
-                DropdownMenuItem(
-                    text = { Text(uiString("device.disconnect")) },
-                    leadingIcon = { Icon(Icons.Outlined.LinkOff, null) },
-                    onClick = { dismiss(); onDisconnect(active) }
+            Popup(
+                popupPositionProvider = positionProvider,
+                onDismissRequest = dismiss,
+                properties = PopupProperties(focusable = true)
+            ) {
+                DeviceSelectorPopover(
+                    state = state,
+                    adbLabel = adbLabel,
+                    adbDotColor = adbDotColor,
+                    mirroringSerials = mirroringSerials,
+                    onSelectDevice = { selected -> onEvent(NaviUiEvent.DeviceManagement.SelectDevice(selected)) },
+                    onDisconnect = { entry -> dismiss(); onDisconnect(entry) },
+                    onOpenSettings = { dismiss(); onOpenSettings() },
+                    onOpenWireless = { dismiss(); showWirelessDialog = true },
+                    onRefresh = { onEvent(NaviUiEvent.DeviceManagement.RefreshDevice) }
                 )
             }
         }
     }
     if (showWirelessDialog) {
         WirelessAdbDialog(onDismiss = { showWirelessDialog = false })
+    }
+}
+
+@Composable
+private fun DeviceSelectorPopover(
+    state: NaviUiState,
+    adbLabel: String,
+    adbDotColor: Color,
+    mirroringSerials: Set<String>,
+    onSelectDevice: (IDevice) -> Unit,
+    onDisconnect: (DeviceConnection) -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenWireless: () -> Unit,
+    onRefresh: () -> Unit
+) {
+    val tokens = LocalDesktopTokens.current
+    val popoverShape = RoundedCornerShape(tokens.surfaceRadius)
+    val availableCount = state.devices.count {
+        it.state == IDevice.DeviceState.ONLINE && !it.detached && !it.disconnecting
+    }
+    val settingsInteraction = remember { MutableInteractionSource() }
+    val settingsHovered by settingsInteraction.collectIsHoveredAsState()
+
+    Surface(
+        shape = popoverShape,
+        color = tokens.card,
+        contentColor = tokens.ink,
+        shadowElevation = if (tokens.isDark) 12.dp else 8.dp,
+        modifier = Modifier.widthIn(min = 368.dp, max = 408.dp)
+    ) {
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Zone 1: Compact ADB Telemetry Header
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(34.dp)
+                        .background(tokens.chrome)
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Box(Modifier.size(6.dp).background(adbDotColor, CircleShape))
+                        Text(
+                            text = adbLabel,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = tokens.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "·",
+                            fontSize = 11.sp,
+                            color = tokens.muted.copy(alpha = 0.6f),
+                            maxLines = 1
+                        )
+                        Text(
+                            text = uiString("device.availableCount", availableCount),
+                            fontSize = 11.sp,
+                            color = tokens.muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .height(22.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(if (settingsHovered) tokens.controlFill else Color.Transparent)
+                            .hoverable(settingsInteraction)
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable(onClick = onOpenSettings)
+                            .padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Settings,
+                            contentDescription = null,
+                            tint = if (settingsHovered) tokens.ink else tokens.muted,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = uiString("device.configure"),
+                            fontSize = 11.sp,
+                            color = if (settingsHovered) tokens.ink else tokens.muted,
+                            maxLines = 1
+                        )
+                    }
+                }
+                HorizontalDivider(thickness = 1.dp, color = tokens.rule)
+
+                // Zone 2: Clean, Flat Device Rows
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    if (state.devices.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 20.dp, horizontal = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = uiString("device.empty"),
+                                fontSize = 12.sp,
+                                color = tokens.muted,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    } else {
+                        state.devices.forEach { entry ->
+                            key(entry.device) {
+                                val online = entry.state == IDevice.DeviceState.ONLINE
+                                val isMirroring = online && !entry.detached && !entry.disconnecting &&
+                                    entry.serial in mirroringSerials
+                                DeviceDropdownRow(
+                                    entry = entry,
+                                    isSelected = entry.device === state.device,
+                                    isMirroring = isMirroring,
+                                    onSelect = { onSelectDevice(entry.device) },
+                                    onDisconnect = { onDisconnect(entry) }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Zone 3: Compact Dual-Action Footer
+                HorizontalDivider(thickness = 1.dp, color = tokens.rule)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(tokens.chrome)
+                        .padding(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    DevicePopoverFooterButton(
+                        icon = Icons.Outlined.Wifi,
+                        label = uiString("device.wireless"),
+                        modifier = Modifier.weight(1f),
+                        onClick = onOpenWireless
+                    )
+                    DevicePopoverFooterButton(
+                        icon = Icons.Default.Refresh,
+                        label = uiString("device.refresh"),
+                        modifier = Modifier.weight(1f),
+                        onClick = onRefresh
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .border(1.dp, tokens.rule, popoverShape)
+            )
+        }
+    }
+}
+
+@Composable
+private fun DevicePopoverFooterButton(
+    icon: ImageVector,
+    label: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val tokens = LocalDesktopTokens.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val hovered by interactionSource.collectIsHoveredAsState()
+    val shape = RoundedCornerShape(tokens.controlRadius)
+
+    Row(
+        modifier = modifier
+            .height(30.dp)
+            .clip(shape)
+            .background(if (hovered) tokens.controlFill else tokens.card)
+            .border(1.dp, tokens.rule, shape)
+            .hoverable(interactionSource)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tokens.ink,
+            modifier = Modifier.size(14.dp)
+        )
+        Text(
+            text = label,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = tokens.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun DeviceDropdownRow(
+    entry: DeviceConnection,
+    isSelected: Boolean,
+    isMirroring: Boolean,
+    onSelect: () -> Unit,
+    onDisconnect: () -> Unit
+) {
+    val tokens = LocalDesktopTokens.current
+    val online = entry.state == IDevice.DeviceState.ONLINE
+    val canSelect = online && !entry.disconnecting
+    val isDimmed = !online || entry.detached || entry.disconnecting
+    val rowInteraction = remember { MutableInteractionSource() }
+    val rowHovered by rowInteraction.collectIsHoveredAsState()
+    val selectInteraction = remember { MutableInteractionSource() }
+    val disconnectInteraction = remember { MutableInteractionSource() }
+    val disconnectHovered by disconnectInteraction.collectIsHoveredAsState()
+    val restoreInteraction = remember { MutableInteractionSource() }
+    val restoreHovered by restoreInteraction.collectIsHoveredAsState()
+    val rowShape = RoundedCornerShape(tokens.controlRadius)
+    val actionShape = RoundedCornerShape(5.dp)
+
+    val rowBg = when {
+        isSelected -> if (tokens.isDark) tokens.accent.copy(alpha = 0.13f) else tokens.accentSoft
+        canSelect && rowHovered -> if (tokens.isDark) tokens.controlFill else tokens.chrome
+        else -> Color.Transparent
+    }
+    val rowBorder = when {
+        isSelected -> tokens.accent.copy(alpha = if (tokens.isDark) 0.34f else 0.44f)
+        canSelect && rowHovered -> tokens.rule
+        else -> Color.Transparent
+    }
+    val iconTint = when {
+        isSelected -> tokens.accent
+        isDimmed -> tokens.muted.copy(alpha = 0.5f)
+        else -> tokens.muted
+    }
+    val (statusText, statusDotColor, statusTextColor) = when {
+        entry.disconnecting -> Triple(uiString("device.disconnecting"), tokens.statusWarn, tokens.statusWarn)
+        entry.detached && online -> Triple(uiString("device.status.detached"), tokens.statusWarn, tokens.statusWarn)
+        isMirroring -> Triple(uiString("device.mirroring"), tokens.statusOnline, tokens.statusOnline)
+        online -> Triple(uiString("device.connected"), tokens.statusOnline, tokens.muted)
+        entry.state == IDevice.DeviceState.UNAUTHORIZED -> Triple(
+            uiString("device.status.unauthorized"),
+            tokens.statusWarn,
+            tokens.statusWarn
+        )
+        else -> Triple(uiString("device.status.offline"), tokens.muted, tokens.muted)
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(rowShape)
+            .background(rowBg)
+            .then(if (rowBorder != Color.Transparent) Modifier.border(1.dp, rowBorder, rowShape) else Modifier)
+            .drawBehind {
+                if (isSelected) {
+                    val barWidth = 2.5.dp.toPx()
+                    val leftInset = 3.dp.toPx()
+                    val verticalInset = 7.dp.toPx()
+                    val barHeight = (size.height - verticalInset * 2f).coerceAtLeast(0f)
+                    drawRoundRect(
+                        color = tokens.accent,
+                        topLeft = Offset(leftInset, verticalInset),
+                        size = Size(barWidth, barHeight),
+                        cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
+                    )
+                }
+            }
+            .then(if (canSelect) Modifier.hoverable(rowInteraction) else Modifier),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // Clickable left + middle content area (sibling of right action slot)
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .then(
+                    if (canSelect) {
+                        Modifier
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable(
+                                interactionSource = selectInteraction,
+                                indication = null,
+                                onClick = onSelect
+                            )
+                    } else {
+                        Modifier
+                    }
+                )
+                .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier.width(18.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (entry.wireless) Icons.Outlined.Wifi else Icons.Outlined.Usb,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = entry.name.ifBlank { entry.serial },
+                    fontSize = 12.5.sp,
+                    lineHeight = 16.sp,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (isDimmed) tokens.muted else tokens.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Box(Modifier.size(5.5.dp).background(statusDotColor, CircleShape))
+                        Text(
+                            text = statusText,
+                            fontSize = 11.sp,
+                            lineHeight = 14.sp,
+                            color = statusTextColor,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    Text(
+                        text = "·",
+                        fontSize = 10.5.sp,
+                        lineHeight = 14.sp,
+                        color = tokens.muted.copy(alpha = 0.45f),
+                        maxLines = 1
+                    )
+                    Text(
+                        text = entry.serial,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.5.sp,
+                        lineHeight = 14.sp,
+                        color = tokens.muted.copy(alpha = if (isDimmed) 0.68f else 0.82f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // Right action slot (sibling of clickable area so clicking it never triggers onSelect)
+        when {
+            entry.disconnecting -> {
+                Box(
+                    modifier = Modifier
+                        .padding(end = 8.dp)
+                        .height(24.dp)
+                        .padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(14.dp),
+                        strokeWidth = 1.8.dp,
+                        color = tokens.muted
+                    )
+                }
+            }
+
+            entry.canDisconnect -> {
+                val btnBg = when {
+                    disconnectHovered -> tokens.statusDangerSoft
+                    tokens.isDark -> if (isSelected) tokens.canvas.copy(alpha = 0.36f) else tokens.ink.copy(alpha = 0.04f)
+                    else -> if (isSelected) tokens.card else tokens.controlFill
+                }
+                val btnBorder = when {
+                    disconnectHovered -> tokens.statusDanger.copy(alpha = 0.5f)
+                    tokens.isDark -> tokens.ink.copy(alpha = 0.15f)
+                    else -> tokens.rule
+                }
+                val btnText = when {
+                    disconnectHovered -> tokens.statusDanger
+                    tokens.isDark -> tokens.ink.copy(alpha = 0.8f)
+                    else -> tokens.ink.copy(alpha = 0.78f)
+                }
+                Box(
+                    modifier = Modifier
+                        .padding(end = 8.dp)
+                        .height(24.dp)
+                        .clip(actionShape)
+                        .background(btnBg)
+                        .border(1.dp, btnBorder, actionShape)
+                        .hoverable(disconnectInteraction)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable(onClick = onDisconnect)
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = uiString("device.disconnectShort"),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = btnText,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            entry.detached && online && !entry.wireless -> {
+                val btnBg = when {
+                    restoreHovered -> if (tokens.isDark) tokens.ink.copy(alpha = 0.12f) else tokens.card
+                    tokens.isDark -> tokens.ink.copy(alpha = 0.04f)
+                    else -> tokens.controlFill
+                }
+                val btnBorder = when {
+                    restoreHovered -> if (tokens.isDark) tokens.ink.copy(alpha = 0.28f) else tokens.ink.copy(alpha = 0.26f)
+                    tokens.isDark -> tokens.ink.copy(alpha = 0.15f)
+                    else -> tokens.rule
+                }
+                Box(
+                    modifier = Modifier
+                        .padding(end = 8.dp)
+                        .height(24.dp)
+                        .clip(actionShape)
+                        .background(btnBg)
+                        .border(1.dp, btnBorder, actionShape)
+                        .hoverable(restoreInteraction)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable(onClick = onSelect)
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = uiString("device.restoreShort"),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = tokens.ink,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
     }
 }
 
