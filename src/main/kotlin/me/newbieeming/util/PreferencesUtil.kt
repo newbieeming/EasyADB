@@ -154,6 +154,7 @@ object PreferencesUtil {
      */
     const val PREFERENCES_HOME_SPLIT_RATIO = "layout.home.split_ratio"
     const val PREFERENCES_APP_SPLIT_RATIO = "layout.app.split_ratio"
+    const val PREFERENCES_UI_HIERARCHY_SPLIT_RATIO = "layout.ui_hierarchy.split_ratio"
 
     /**
      * 窗口大小模式

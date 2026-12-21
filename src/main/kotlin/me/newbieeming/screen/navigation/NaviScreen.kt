@@ -113,6 +113,7 @@ import me.newbieeming.screen.tasks.TaskDialog
 import me.newbieeming.screen.tasks.TaskPanel
 import me.newbieeming.screen.tasks.TaskStatus
 import me.newbieeming.screen.theme.ThemeScreen
+import me.newbieeming.screen.uihierarchy.UiHierarchyScreen
 import me.newbieeming.theme.LocalDesktopTokens
 import org.jetbrains.skiko.hostOs
 
@@ -1723,6 +1724,7 @@ private fun NavigationContent(
                         onCloseTaskPane = onCloseTaskPane,
                         onOpenSettings = onOpenSettings
                     )
+                    UiHierarchyRoute -> UiHierarchyScreen(onOpenSettings = onOpenSettings)
                     CustomerRoute -> DebugScreen(onOpenSettings = onOpenSettings)
                     ThemeRoute -> ThemeScreen()
                     SettingsRoute -> SettingsScreen(onOpenTheme = onOpenTheme)
