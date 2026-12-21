@@ -56,117 +56,119 @@ internal fun WirelessAdbDialog(onDismiss: () -> Unit) {
     val colors = MaterialTheme.colorScheme
 
     Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = MaterialTheme.shapes.extraLarge,
-            color = colors.surfaceContainerHigh,
-            tonalElevation = 6.dp,
-            modifier = Modifier.widthIn(min = 420.dp, max = 500.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+        ProvideFocusDismissRoot {
+            Surface(
+                shape = MaterialTheme.shapes.extraLarge,
+                color = colors.surfaceContainerHigh,
+                tonalElevation = 6.dp,
+                modifier = Modifier.widthIn(min = 420.dp, max = 500.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Wifi,
-                        contentDescription = null,
-                        tint = colors.onSurface
-                    )
-                    Text(
-                        text = uiString("wireless.dialog.title"),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                PrimaryTabRow(
-                    selectedTabIndex = selectedTab.ordinal,
-                    containerColor = Color.Transparent
-                ) {
-                    WirelessTab.entries.forEach { tab ->
-                        Tab(
-                            selected = selectedTab == tab,
-                            onClick = {
-                                selectedTab = tab
-                                feedback = null
-                            },
-                            text = { Text(uiString(tab.titleKey), maxLines = 1) }
-                        )
-                    }
-                }
-
-                when (selectedTab) {
-                    WirelessTab.QrCode -> QrPairingTab(
-                        onFeedback = { isError, message -> feedback = isError to message }
-                    )
-                    WirelessTab.PairingCode -> PairingCodeTab(
-                        busy = busy,
-                        onPair = { address, code ->
-                            scope.launch {
-                                busy = true
-                                feedback = null
-                                try {
-                                    val (pairOut, connected) = DeviceManager.pairWireless(address, code)
-                                    feedback = false to if (connected != null) {
-                                        uiString("wireless.pair.successConnected", connected)
-                                    } else {
-                                        uiString("wireless.pair.success", pairOut)
-                                    }
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    feedback = true to (e.message ?: e.javaClass.simpleName)
-                                } finally {
-                                    busy = false
-                                }
-                            }
-                        }
-                    )
-                    WirelessTab.DirectIp -> DirectConnectTab(
-                        busy = busy,
-                        onConnect = { address ->
-                            scope.launch {
-                                busy = true
-                                feedback = null
-                                try {
-                                    val output = DeviceManager.connectWireless(address)
-                                    feedback = false to uiString("wireless.connect.success", output)
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    feedback = true to (e.message ?: e.javaClass.simpleName)
-                                } finally {
-                                    busy = false
-                                }
-                            }
-                        }
-                    )
-                }
-
-                feedback?.let { (isError, message) ->
-                    Surface(
-                        shape = MaterialTheme.shapes.medium,
-                        color = if (isError) colors.errorContainer else colors.primaryContainer,
-                        modifier = Modifier.fillMaxWidth()
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Wifi,
+                            contentDescription = null,
+                            tint = colors.onSurface
+                        )
                         Text(
-                            text = message,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (isError) colors.onErrorContainer else colors.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            text = uiString("wireless.dialog.title"),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold
                         )
                     }
-                }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    TextButton(onClick = onDismiss) {
-                        Text(uiString("action.close"))
+                    PrimaryTabRow(
+                        selectedTabIndex = selectedTab.ordinal,
+                        containerColor = Color.Transparent
+                    ) {
+                        WirelessTab.entries.forEach { tab ->
+                            Tab(
+                                selected = selectedTab == tab,
+                                onClick = {
+                                    selectedTab = tab
+                                    feedback = null
+                                },
+                                text = { Text(uiString(tab.titleKey), maxLines = 1) }
+                            )
+                        }
+                    }
+
+                    when (selectedTab) {
+                        WirelessTab.QrCode -> QrPairingTab(
+                            onFeedback = { isError, message -> feedback = isError to message }
+                        )
+                        WirelessTab.PairingCode -> PairingCodeTab(
+                            busy = busy,
+                            onPair = { address, code ->
+                                scope.launch {
+                                    busy = true
+                                    feedback = null
+                                    try {
+                                        val (pairOut, connected) = DeviceManager.pairWireless(address, code)
+                                        feedback = false to if (connected != null) {
+                                            uiString("wireless.pair.successConnected", connected)
+                                        } else {
+                                            uiString("wireless.pair.success", pairOut)
+                                        }
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        feedback = true to (e.message ?: e.javaClass.simpleName)
+                                    } finally {
+                                        busy = false
+                                    }
+                                }
+                            }
+                        )
+                        WirelessTab.DirectIp -> DirectConnectTab(
+                            busy = busy,
+                            onConnect = { address ->
+                                scope.launch {
+                                    busy = true
+                                    feedback = null
+                                    try {
+                                        val output = DeviceManager.connectWireless(address)
+                                        feedback = false to uiString("wireless.connect.success", output)
+                                    } catch (e: CancellationException) {
+                                        throw e
+                                    } catch (e: Exception) {
+                                        feedback = true to (e.message ?: e.javaClass.simpleName)
+                                    } finally {
+                                        busy = false
+                                    }
+                                }
+                            }
+                        )
+                    }
+
+                    feedback?.let { (isError, message) ->
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = if (isError) colors.errorContainer else colors.primaryContainer,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isError) colors.onErrorContainer else colors.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(onClick = onDismiss) {
+                            Text(uiString("action.close"))
+                        }
                     }
                 }
             }
@@ -289,20 +291,18 @@ private fun PairingCodeTab(busy: Boolean, onPair: (String, String) -> Unit) {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
-        OutlinedTextField(
+        DesktopTextInput(
             value = address,
             onValueChange = { address = it },
-            label = { Text(uiString("wireless.pair.address")) },
-            singleLine = true,
+            placeholder = uiString("wireless.pair.address"),
             enabled = !busy,
             modifier = Modifier.fillMaxWidth(),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next)
         )
-        OutlinedTextField(
+        DesktopTextInput(
             value = code,
             onValueChange = { code = it },
-            label = { Text(uiString("wireless.pair.code")) },
-            singleLine = true,
+            placeholder = uiString("wireless.pair.code"),
             enabled = !busy,
             modifier = Modifier.fillMaxWidth(),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
@@ -438,11 +438,10 @@ private fun DirectConnectTab(busy: Boolean, onConnect: (String) -> Unit) {
             )
         }
 
-        OutlinedTextField(
+        DesktopTextInput(
             value = address,
             onValueChange = { address = it },
-            label = { Text(uiString("wireless.connect.address")) },
-            singleLine = true,
+            placeholder = uiString("wireless.connect.address"),
             enabled = !busy,
             modifier = Modifier.fillMaxWidth(),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),

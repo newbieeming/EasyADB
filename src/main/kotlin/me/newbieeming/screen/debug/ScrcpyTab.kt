@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import me.newbieeming.component.DesktopTextInput
 import me.newbieeming.component.uiString
 import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.screen.empty.EmptyScreen
@@ -494,21 +495,6 @@ private fun <T> ScrcpySegmentField(
 @Composable
 private fun BehaviorSettingsCard(state: ScrcpyUiState, viewModel: ScrcpyViewModel, modifier: Modifier) {
     val tokens = LocalDesktopTokens.current
-    val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedTextColor = tokens.ink,
-        unfocusedTextColor = tokens.ink,
-        disabledTextColor = tokens.muted,
-        focusedContainerColor = tokens.panel,
-        unfocusedContainerColor = tokens.panel,
-        disabledContainerColor = tokens.panel.copy(alpha = 0.6f),
-        focusedBorderColor = tokens.accent,
-        unfocusedBorderColor = tokens.rule,
-        disabledBorderColor = tokens.rule.copy(alpha = 0.6f),
-        focusedLabelColor = tokens.accent,
-        unfocusedLabelColor = tokens.muted,
-        disabledLabelColor = tokens.muted.copy(alpha = 0.7f),
-        cursorColor = tokens.accent
-    )
 
     Surface(
         modifier = modifier,
@@ -535,30 +521,20 @@ private fun BehaviorSettingsCard(state: ScrcpyUiState, viewModel: ScrcpyViewMode
             ScrcpySwitchRow(uiString("scrcpy.noAudio"), state.noAudio, !state.running, viewModel::setNoAudio)
             ScrcpySwitchRow(uiString("scrcpy.powerOffOnClose"), state.powerOffOnClose, !state.running, viewModel::setPowerOffOnClose)
             Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
+            DesktopTextInput(
                 value = state.windowTitle,
                 onValueChange = viewModel::setWindowTitle,
-                label = { Text(uiString("scrcpy.windowTitle"), fontSize = 12.sp) },
-                singleLine = true,
+                placeholder = uiString("scrcpy.windowTitle"),
                 enabled = !state.running,
-                shape = RoundedCornerShape(tokens.controlRadius),
-                colors = fieldColors,
-                textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(Modifier.height(6.dp))
-            OutlinedTextField(
+            DesktopTextInput(
                 value = state.extraArgs,
                 onValueChange = viewModel::setExtraArgs,
-                label = { Text(uiString("scrcpy.extraArgs"), fontSize = 12.sp) },
-                singleLine = true,
+                placeholder = uiString("scrcpy.extraArgs"),
+                monospace = true,
                 enabled = !state.running,
-                shape = RoundedCornerShape(tokens.controlRadius),
-                colors = fieldColors,
-                textStyle = MaterialTheme.typography.bodySmall.copy(
-                    fontSize = 12.sp,
-                    fontFamily = FontFamily.Monospace
-                ),
                 modifier = Modifier.fillMaxWidth()
             )
         }
