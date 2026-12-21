@@ -211,6 +211,16 @@ object DeviceOperate {
         return regex.find(shell)?.value?.replace("}", "")?.trim() ?: ""
     }
 
+    suspend fun sendBroadcast(command: String, target: IDevice? = device): String {
+        val current = target ?: throw IOException("No device selected")
+        return readShellOutput(current, command)
+    }
+
+    suspend fun dumpBroadcastHistory(target: IDevice? = device): String {
+        val current = target ?: throw IOException("No device selected")
+        return readShellOutput(current, "dumpsys activity broadcasts", 12_000L)
+    }
+
     suspend fun ls(device: IDevice, parentPath: String): List<DeviceFileEntry> =
         runInterruptible(Dispatchers.IO) {
             val command = DirectoryListing.command(remotePathArgument(parentPath))

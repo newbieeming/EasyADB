@@ -84,6 +84,7 @@ internal fun DebugScreen(onOpenSettings: () -> Unit) {
                 Config.DebugDefaultTab.Shortcuts -> CustomerScreen(onOpenSettings = onOpenSettings)
                 Config.DebugDefaultTab.Logcat -> LogcatTab(onOpenSettings = onOpenSettings)
                 Config.DebugDefaultTab.Scrcpy -> ScrcpyTab(onOpenSettings = onOpenSettings)
+                Config.DebugDefaultTab.Broadcast -> BroadcastTab(onOpenSettings = onOpenSettings)
             }
         }
     }

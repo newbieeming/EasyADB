@@ -55,7 +55,8 @@ object Config {
     enum class DebugDefaultTab(val titleKey: String) {
         Shortcuts("debug.tab.shortcuts"),
         Logcat("debug.tab.logcat"),
-        Scrcpy("debug.tab.scrcpy")
+        Scrcpy("debug.tab.scrcpy"),
+        Broadcast("debug.tab.broadcast")
     }
 
     enum class NavBarPosition(val titleKey: String) {

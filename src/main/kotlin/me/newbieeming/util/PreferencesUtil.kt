@@ -130,6 +130,10 @@ object PreferencesUtil {
     const val PREFERENCES_SCRCPY_WINDOW_TITLE = "debug.scrcpy.window_title"
     const val PREFERENCES_SCRCPY_EXTRA_ARGS = "debug.scrcpy.extra_args"
 
+    const val PREFERENCES_BROADCAST_PROFILES = "debug.broadcast.profiles"
+    const val PREFERENCES_BROADCAST_LAST_ACTION = "debug.broadcast.last_action"
+    const val PREFERENCES_BROADCAST_RECEIVE_FILTER = "debug.broadcast.receive_filter"
+
     /**
      * 启动时自动检查更新
      */
