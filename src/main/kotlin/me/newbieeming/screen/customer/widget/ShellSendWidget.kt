@@ -8,10 +8,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import me.newbieeming.component.DesktopTextInput
 import me.newbieeming.screen.customer.CustomerUiEvent
 import me.newbieeming.screen.customer.entity.ShellSendData
 import me.newbieeming.theme.LocalDesktopTokens
@@ -20,28 +20,16 @@ import me.newbieeming.theme.LocalDesktopTokens
 fun ShellSendWidget(data: ShellSendData, savedValue: String, onEvent: (CustomerUiEvent) -> Unit) {
     val tokens = LocalDesktopTokens.current
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedTextField(
+        DesktopTextInput(
             value = savedValue,
             onValueChange = { onEvent(CustomerUiEvent.UI.UpdateInputValue(data.uuid, it)) },
-            label = { Text(data.hintText.ifBlank { data.title }, fontSize = 12.sp) },
-            shape = RoundedCornerShape(tokens.controlRadius),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedTextColor = tokens.ink,
-                unfocusedTextColor = tokens.ink,
-                focusedContainerColor = tokens.panel,
-                unfocusedContainerColor = tokens.panel,
-                focusedBorderColor = tokens.accent,
-                unfocusedBorderColor = tokens.rule,
-                focusedLabelColor = tokens.accent,
-                unfocusedLabelColor = tokens.muted,
-                cursorColor = tokens.accent
-            ),
-            textStyle = MaterialTheme.typography.bodySmall.copy(
-                fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp
-            ),
-            modifier = Modifier.fillMaxWidth().heightIn(min = data.minHeight.coerceIn(64, 360).dp),
-            maxLines = 10
+            placeholder = data.hintText.ifBlank { data.title },
+            onClear = { onEvent(CustomerUiEvent.UI.UpdateInputValue(data.uuid, "")) },
+            monospace = true,
+            singleLine = false,
+            minHeight = data.minHeight.coerceIn(64, 360).dp,
+            maxLines = 10,
+            modifier = Modifier.fillMaxWidth()
         )
         Button(
             modifier = Modifier.align(Alignment.End).height(32.dp).pointerHoverIcon(PointerIcon.Hand),

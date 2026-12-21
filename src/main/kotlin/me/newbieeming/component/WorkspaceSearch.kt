@@ -98,6 +98,7 @@ internal fun WorkspaceSearch(
     Surface(
         modifier = modifier
             .height(32.dp)
+            .registerFocusInput()
             .semantics { contentDescription = placeholder },
         shape = RoundedCornerShape(tokens.controlRadius),
         color = tokens.card,

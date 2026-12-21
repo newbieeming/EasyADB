@@ -2,8 +2,8 @@ package me.newbieeming.screen.customer.widget
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -12,9 +12,10 @@ import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import me.newbieeming.component.uiString
+import me.newbieeming.component.DesktopTextInput
 import me.newbieeming.screen.customer.CustomerUiEvent
 import me.newbieeming.screen.customer.entity.InputSendData
 import me.newbieeming.theme.LocalDesktopTokens
@@ -30,29 +31,13 @@ fun InputSendWidget(data: InputSendData, savedValue: String, onEvent: (CustomerU
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        OutlinedTextField(
+        DesktopTextInput(
             value = savedValue,
             onValueChange = { onEvent(CustomerUiEvent.UI.UpdateInputValue(data.uuid, it)) },
-            trailingIcon = if (savedValue.isNotEmpty()) ({
-                IconButton(onClick = { onEvent(CustomerUiEvent.UI.UpdateInputValue(data.uuid, "")) }) {
-                    Icon(Icons.Default.Close, uiString("file.clearSearch"), tint = tokens.muted, modifier = Modifier.size(16.dp))
-                }
-            }) else null,
-            label = { Text(data.hint.ifBlank { data.title }, fontSize = 12.sp) },
-            singleLine = true,
-            shape = RoundedCornerShape(tokens.controlRadius),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedTextColor = tokens.ink,
-                unfocusedTextColor = tokens.ink,
-                focusedContainerColor = tokens.panel,
-                unfocusedContainerColor = tokens.panel,
-                focusedBorderColor = tokens.accent,
-                unfocusedBorderColor = tokens.rule,
-                focusedLabelColor = tokens.accent,
-                unfocusedLabelColor = tokens.muted,
-                cursorColor = tokens.accent
-            ),
-            textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+            placeholder = data.hint.ifBlank { data.title },
+            onClear = { onEvent(CustomerUiEvent.UI.UpdateInputValue(data.uuid, "")) },
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { submit() }),
             modifier = Modifier.weight(1f).onPreviewKeyEvent {
                 if (it.key == Key.Enter && it.type == KeyEventType.KeyDown) {
                     submit()

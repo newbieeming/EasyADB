@@ -1,6 +1,7 @@
 package me.newbieeming.screen.navigation
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Folder
@@ -8,6 +9,7 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.GridView
@@ -44,6 +46,12 @@ class NaviViewModule : BaseViewModel<NaviUiState>() {
             name = getString("nav.files"),
             icon = Icons.Outlined.FolderOpen,
             selectedIcon = Icons.Filled.Folder
+        ),
+        NaviDestination(
+            route = UiHierarchyRoute,
+            name = getString("nav.uiHierarchy"),
+            icon = Icons.Outlined.AccountTree,
+            selectedIcon = Icons.Filled.AccountTree
         ),
         NaviDestination(
             route = CustomerRoute,

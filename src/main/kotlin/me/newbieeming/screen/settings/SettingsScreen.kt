@@ -52,6 +52,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
 import me.newbieeming.Config
 import me.newbieeming.LocalSnackbarHostState
+import me.newbieeming.component.DesktopTextInput
 import me.newbieeming.component.LocalExitApplication
 import me.newbieeming.component.uiString
 import me.newbieeming.model.Environment
@@ -643,25 +644,6 @@ private fun WindowCategorySettings(state: SettingsUiState, onEvent: (SettingsUiE
                 }
 
                 if (mode == Config.WindowSizeMode.Custom) {
-                    val textFieldColors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = tokens.accent,
-                        unfocusedBorderColor = tokens.rule,
-                        focusedContainerColor = tokens.panel,
-                        unfocusedContainerColor = tokens.panel,
-                        focusedLabelColor = tokens.accent,
-                        unfocusedLabelColor = tokens.muted,
-                        focusedTextColor = tokens.ink,
-                        unfocusedTextColor = tokens.ink,
-                        cursorColor = tokens.accent
-                    )
-                    val inputTextStyle = TextStyle(
-                        fontSize = 12.5.sp,
-                        fontFamily = FontFamily.Monospace,
-                        color = tokens.ink,
-                        fontFeatureSettings = "tnum"
-                    )
-                    val inputShape = RoundedCornerShape(tokens.controlRadius)
-
                     FlowRow(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -670,15 +652,12 @@ private fun WindowCategorySettings(state: SettingsUiState, onEvent: (SettingsUiE
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         itemVerticalAlignment = Alignment.CenterVertically
                     ) {
-                        OutlinedTextField(
+                        DesktopTextInput(
                             value = width,
                             onValueChange = { width = it.filter(Char::isDigit) },
                             modifier = Modifier.width(108.dp),
-                            singleLine = true,
-                            textStyle = inputTextStyle,
-                            shape = inputShape,
-                            colors = textFieldColors,
-                            label = { Text(uiString("settings.window.width"), fontSize = 11.sp) }
+                            placeholder = uiString("settings.window.width"),
+                            monospace = true
                         )
                         Text(
                             text = "×",
@@ -686,15 +665,12 @@ private fun WindowCategorySettings(state: SettingsUiState, onEvent: (SettingsUiE
                             color = tokens.muted,
                             modifier = Modifier.padding(top = 6.dp)
                         )
-                        OutlinedTextField(
+                        DesktopTextInput(
                             value = height,
                             onValueChange = { height = it.filter(Char::isDigit) },
                             modifier = Modifier.width(108.dp),
-                            singleLine = true,
-                            textStyle = inputTextStyle,
-                            shape = inputShape,
-                            colors = textFieldColors,
-                            label = { Text(uiString("settings.window.height"), fontSize = 11.sp) }
+                            placeholder = uiString("settings.window.height"),
+                            monospace = true
                         )
                         SettingsActionButton(
                             label = uiString("settings.window.apply"),

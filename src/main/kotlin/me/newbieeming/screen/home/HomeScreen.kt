@@ -62,8 +62,10 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import me.newbieeming.Config
 import me.newbieeming.LocalSnackbarHostState
+import me.newbieeming.component.DesktopTextInput
 import me.newbieeming.component.DesktopTooltip
 import me.newbieeming.component.HOME_DEFAULT_SPLIT_RATIO
+import me.newbieeming.component.ProvideFocusDismissRoot
 import me.newbieeming.component.ResizableHorizontalSplitPane
 import me.newbieeming.component.uiString
 import me.newbieeming.ddmlib.ClipboardUtil
@@ -865,7 +867,7 @@ private fun WirelessPortDialog(
     }
 
     Dialog(onDismissRequest = onDismiss) {
-        Surface(
+        ProvideFocusDismissRoot { Surface(
             shape = RoundedCornerShape(tokens.surfaceRadius),
             color = tokens.card,
             border = BorderStroke(1.dp, tokens.rule),
@@ -945,38 +947,30 @@ private fun WirelessPortDialog(
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
+                    DesktopTextInput(
                         value = portText,
                         onValueChange = { input ->
                             userEdited = true
                             portText = input.replace("\n", "").replace("\r", "").take(16)
                         },
-                        label = { Text(uiString("home.wirelessPort.portLabel")) },
-                        placeholder = { Text(HomeViewModel.DEFAULT_WIRELESS_PORT.toString()) },
-                        singleLine = true,
+                        placeholder = uiString("home.wirelessPort.portLabel"),
                         enabled = !state.tcpIpBusy,
                         isError = portText.isNotEmpty() && !validPort,
-                        supportingText = if (portText.isNotEmpty() && !validPort) {
-                            { Text(uiString("home.wirelessPort.invalidPort")) }
-                        } else {
-                            null
-                        },
                         trailingIcon = if (portText != HomeViewModel.DEFAULT_WIRELESS_PORT.toString()) {
                             {
-                                TextButton(
-                                    onClick = {
-                                        userEdited = true
-                                        portText = HomeViewModel.DEFAULT_WIRELESS_PORT.toString()
-                                    },
-                                    enabled = !state.tcpIpBusy,
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                ) {
-                                    Text(
-                                        text = HomeViewModel.DEFAULT_WIRELESS_PORT.toString(),
-                                        fontSize = 11.sp,
-                                        fontFamily = FontFamily.Monospace
-                                    )
-                                }
+                                Text(
+                                    text = HomeViewModel.DEFAULT_WIRELESS_PORT.toString(),
+                                    fontSize = 11.sp,
+                                    fontFamily = FontFamily.Monospace,
+                                    color = if (state.tcpIpBusy) tokens.muted else tokens.accent,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(tokens.controlRadius))
+                                        .clickable(enabled = !state.tcpIpBusy) {
+                                            userEdited = true
+                                            portText = HomeViewModel.DEFAULT_WIRELESS_PORT.toString()
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                                )
                             }
                         } else {
                             null
@@ -988,6 +982,13 @@ private fun WirelessPortDialog(
                         keyboardActions = KeyboardActions(onDone = { submitEnable() }),
                         modifier = Modifier.fillMaxWidth()
                     )
+                    if (portText.isNotEmpty() && !validPort) {
+                        Text(
+                            text = uiString("home.wirelessPort.invalidPort"),
+                            fontSize = 11.sp,
+                            color = tokens.statusDanger
+                        )
+                    }
 
                     Surface(
                         shape = RoundedCornerShape(tokens.controlRadius),
@@ -1170,7 +1171,7 @@ private fun WirelessPortDialog(
                     }
                 }
             }
-        }
+        } }
     }
 }
 

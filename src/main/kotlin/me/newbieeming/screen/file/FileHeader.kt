@@ -54,7 +54,10 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import me.newbieeming.component.DesktopTextInput
+import me.newbieeming.component.ProvideFocusDismissRoot
 import me.newbieeming.component.WorkspaceSearch
+import me.newbieeming.component.registerFocusInput
 import me.newbieeming.component.uiString
 import me.newbieeming.ddmlib.DeviceFileEntry
 import me.newbieeming.theme.LocalDesktopTokens
@@ -328,6 +331,7 @@ private fun DirectoryPathBar(
                                     else -> false
                                 }
                             }
+                            .registerFocusInput()
                             .semantics { contentDescription = pathLabel },
                         textStyle = TextStyle(
                             fontFamily = FontFamily.Monospace,
@@ -729,23 +733,29 @@ internal fun FilePromptDialog(
                 title = { Text(title) },
                 text = {
                     LaunchedEffect(Unit) { focus.requestFocus() }
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(focus)
-                            .onPreviewKeyEvent {
-                                if (it.type == KeyEventType.KeyDown && (it.key == Key.Enter || it.key == Key.NumPadEnter)) {
-                                    submit(); true
-                                } else false
-                            },
-                        isError = name.isNotEmpty() && !valid,
-                        label = { Text(uiString("file.column.name")) },
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { submit() })
-                    )
+                    ProvideFocusDismissRoot(Modifier.fillMaxWidth()) {
+                        DesktopTextInput(
+                            value = name,
+                            onValueChange = { name = it },
+                            placeholder = uiString("file.column.name"),
+                            focusRequester = focus,
+                            isError = name.isNotEmpty() && !valid,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { submit() }),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onPreviewKeyEvent {
+                                    if (it.type == KeyEventType.KeyDown &&
+                                        (it.key == Key.Enter || it.key == Key.NumPadEnter)
+                                    ) {
+                                        submit()
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                }
+                        )
+                    }
                 },
                 confirmButton = { TextButton(onClick = submit, enabled = valid) { Text(uiString("button.confirm")) } },
                 dismissButton = { TextButton(onClick = onDismiss) { Text(uiString("button.cancel")) } }

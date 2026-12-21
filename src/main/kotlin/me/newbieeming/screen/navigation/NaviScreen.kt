@@ -84,6 +84,7 @@ import me.newbieeming.LocalSnackbarHostState
 import me.newbieeming.component.DesktopTooltip
 import me.newbieeming.component.GlobalDialog
 import me.newbieeming.component.LocalExitApplication
+import me.newbieeming.component.ProvideFocusDismissRoot
 import me.newbieeming.component.WirelessAdbDialog
 import me.newbieeming.component.uiString
 import me.newbieeming.ddmlib.AdbServerConnection
@@ -112,6 +113,7 @@ import me.newbieeming.screen.tasks.TaskDialog
 import me.newbieeming.screen.tasks.TaskPanel
 import me.newbieeming.screen.tasks.TaskStatus
 import me.newbieeming.screen.theme.ThemeScreen
+import me.newbieeming.screen.uihierarchy.UiHierarchyScreen
 import me.newbieeming.theme.LocalDesktopTokens
 import org.jetbrains.skiko.hostOs
 
@@ -207,7 +209,7 @@ fun NaviScreen(
     }
 
     CompositionLocalProvider(LocalSnackbarHostState provides snackbar, LocalDialogState provides dialog) {
-        BoxWithConstraints(
+        ProvideFocusDismissRoot(Modifier.fillMaxSize()) { BoxWithConstraints(
             Modifier.fillMaxSize().onPreviewKeyEvent {
                 !updateState.dialogVisible && state.currentRoute == FileRoute && fileKeyboard.preview?.invoke(it) == true
             }.onKeyEvent {
@@ -306,10 +308,16 @@ fun NaviScreen(
                                     viewModel.onEvent(NaviUiEvent.Navigation.SelectDestination(FileRoute))
                                 }
                             },
-                            onOpenFiles = { viewModel.onEvent(NaviUiEvent.Navigation.SelectDestination(FileRoute)) },
+                            onOpenFiles = {
+                                viewModel.onEvent(NaviUiEvent.Navigation.SelectDestination(FileRoute))
+                            },
                             onOpenTasks = { tasksOpen = true },
-                            onOpenSettings = { viewModel.onEvent(NaviUiEvent.Navigation.SelectDestination(SettingsRoute)) },
-                            onOpenTheme = { viewModel.onEvent(NaviUiEvent.Navigation.SelectDestination(ThemeRoute)) }
+                            onOpenSettings = {
+                                viewModel.onEvent(NaviUiEvent.Navigation.SelectDestination(SettingsRoute))
+                            },
+                            onOpenTheme = {
+                                viewModel.onEvent(NaviUiEvent.Navigation.SelectDestination(ThemeRoute))
+                            }
                         )
                         if (taskPaneVisible) {
                             VerticalDivider(thickness = 1.dp, color = tokens.rule)
@@ -327,7 +335,7 @@ fun NaviScreen(
             if (!showTaskPane && tasksOpen) {
                 TaskDialog(tasks, state.device != null, selectApk, onDismiss = { tasksOpen = false })
             }
-        }
+        } }
         apkRequest?.let { request ->
             ApkActionDialog(
                 request,
@@ -1716,6 +1724,7 @@ private fun NavigationContent(
                         onCloseTaskPane = onCloseTaskPane,
                         onOpenSettings = onOpenSettings
                     )
+                    UiHierarchyRoute -> UiHierarchyScreen(onOpenSettings = onOpenSettings)
                     CustomerRoute -> DebugScreen(onOpenSettings = onOpenSettings)
                     ThemeRoute -> ThemeScreen()
                     SettingsRoute -> SettingsScreen(onOpenTheme = onOpenTheme)

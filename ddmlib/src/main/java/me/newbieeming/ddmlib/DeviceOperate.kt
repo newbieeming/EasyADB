@@ -211,6 +211,21 @@ object DeviceOperate {
         return regex.find(shell)?.value?.replace("}", "")?.trim() ?: ""
     }
 
+    suspend fun sendBroadcast(command: String, target: IDevice? = device): String {
+        val current = target ?: throw IOException("No device selected")
+        return readShellOutput(current, command)
+    }
+
+    suspend fun dumpBroadcastHistory(target: IDevice? = device): String {
+        val current = target ?: throw IOException("No device selected")
+        return readShellOutput(current, "dumpsys activity broadcasts", 12_000L)
+    }
+
+    suspend fun dumpUiHierarchyXml(target: IDevice? = device): String {
+        val current = target ?: throw IOException("No device selected")
+        return UiHierarchyCapture.capture(current).xml
+    }
+
     suspend fun ls(device: IDevice, parentPath: String): List<DeviceFileEntry> =
         runInterruptible(Dispatchers.IO) {
             val command = DirectoryListing.command(remotePathArgument(parentPath))
@@ -524,9 +539,12 @@ object DeviceOperate {
     }
 
     internal suspend fun readShellBytes(
-        device: IDevice, command: String, maxBytes: Int
+        device: IDevice,
+        command: String,
+        maxBytes: Int,
+        timeoutMillis: Long = SHELL_TIMEOUT_MS
     ): ByteArray = runInterruptible(Dispatchers.IO) {
-        collectShellBytes(device, command, SHELL_TIMEOUT_MS, maxBytes)
+        collectShellBytes(device, command, timeoutMillis, maxBytes)
     }
 
     private fun collectShellOutput(device: IDevice, command: String, timeoutMillis: Long): String =

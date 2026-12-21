@@ -60,6 +60,7 @@ import me.newbieeming.LocalWindowActive
 import me.newbieeming.component.DesktopTooltip
 import me.newbieeming.component.WorkspaceEmpty
 import me.newbieeming.component.WorkspaceSearch
+import me.newbieeming.component.registerFocusInput
 import me.newbieeming.component.uiString
 import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.screen.empty.EmptyScreen
@@ -728,6 +729,7 @@ private fun LogcatFindBar(
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusRequester(focusRequester)
+                            .registerFocusInput()
                             .onFocusChanged { focused = it.isFocused }
                             .onPreviewKeyEvent { e ->
                                 if (e.type == KeyEventType.KeyDown && e.key == Key.Enter) {

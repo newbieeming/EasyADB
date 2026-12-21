@@ -130,6 +130,10 @@ object PreferencesUtil {
     const val PREFERENCES_SCRCPY_WINDOW_TITLE = "debug.scrcpy.window_title"
     const val PREFERENCES_SCRCPY_EXTRA_ARGS = "debug.scrcpy.extra_args"
 
+    const val PREFERENCES_BROADCAST_PROFILES = "debug.broadcast.profiles"
+    const val PREFERENCES_BROADCAST_LAST_ACTION = "debug.broadcast.last_action"
+    const val PREFERENCES_BROADCAST_RECEIVE_FILTER = "debug.broadcast.receive_filter"
+
     /**
      * 启动时自动检查更新
      */
@@ -150,6 +154,7 @@ object PreferencesUtil {
      */
     const val PREFERENCES_HOME_SPLIT_RATIO = "layout.home.split_ratio"
     const val PREFERENCES_APP_SPLIT_RATIO = "layout.app.split_ratio"
+    const val PREFERENCES_UI_HIERARCHY_SPLIT_RATIO = "layout.ui_hierarchy.split_ratio"
 
     /**
      * 窗口大小模式
