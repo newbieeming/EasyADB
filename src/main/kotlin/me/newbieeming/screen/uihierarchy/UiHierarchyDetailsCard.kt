@@ -1,11 +1,10 @@
 package me.newbieeming.screen.uihierarchy
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.VerticalScrollbar
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,7 +14,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -23,7 +21,6 @@ import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -49,12 +46,8 @@ internal fun UiHierarchyDetailsCard(
     val tree = state.tree
     val scrollState = rememberScrollState()
 
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(tokens.surfaceRadius),
-        color = tokens.card,
-        border = BorderStroke(1.dp, tokens.rule)
-    ) {
+    // 保留贴边平面底色以衔接工作台分隔线，内部恢复为原有单列属性表格样式。
+    Box(modifier = modifier.background(tokens.card)) {
         Column(Modifier.fillMaxSize()) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
@@ -102,13 +95,20 @@ internal fun UiHierarchyDetailsCard(
                         .filter(String::isNotEmpty)
                         .map { "/$it" }
                 }
-                val rows = listOf(
+                val rows = listOfNotNull(
                     DetailPropertyRow(uiString("uihierarchy.field.index"), selectedNode.index.toString(), true),
                     DetailPropertyRow(uiString("uihierarchy.field.text"), selectedNode.text, false),
                     DetailPropertyRow(uiString("uihierarchy.field.resourceId"), selectedNode.resourceId, true),
                     DetailPropertyRow(uiString("uihierarchy.field.class"), selectedNode.className, true),
                     DetailPropertyRow(uiString("uihierarchy.field.package"), selectedNode.packageName, true),
                     DetailPropertyRow(uiString("uihierarchy.field.contentDesc"), selectedNode.contentDesc, false),
+                    DetailPropertyRow(uiString("uihierarchy.field.source"), selectedNode.source, true),
+                    selectedNode.windowPid?.let {
+                        DetailPropertyRow(uiString("uihierarchy.field.pid"), it.toString(), true)
+                    },
+                    selectedNode.windowType.takeIf(String::isNotBlank)?.let {
+                        DetailPropertyRow(uiString("uihierarchy.field.windowType"), it, true)
+                    },
                     DetailPropertyRow(uiString("uihierarchy.flag.checkable"), selectedNode.checkable.toString(), true),
                     DetailPropertyRow(uiString("uihierarchy.flag.checked"), selectedNode.checked.toString(), true),
                     DetailPropertyRow(uiString("uihierarchy.flag.clickable"), selectedNode.clickable.toString(), true),
@@ -214,20 +214,10 @@ private fun UiHierarchyDetailRow(
         )
         SelectionContainer(modifier = Modifier.weight(1f)) {
             if (routeSegments.isNotEmpty()) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(0.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    routeSegments.forEach { segment ->
-                        Text(
-                            text = segment,
-                            fontSize = 13.sp,
-                            lineHeight = 19.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = tokens.ink
-                        )
-                    }
-                }
+                UiHierarchyRouteText(
+                    segments = routeSegments,
+                    modifier = Modifier.fillMaxWidth()
+                )
             } else {
                 Text(
                     text = value,

@@ -61,6 +61,9 @@ class UiHierarchyParserTest {
         assertTrue(subtitle.checked)
         assertTrue(subtitle.checkable)
         assertTrue(subtitle.password)
+        assertEquals("***", subtitle.text)
+        assertEquals("", subtitle.contentDesc)
+        assertTrue(searchUiHierarchyNodes(tree, "Smaller overlay").matchIds.isEmpty())
         assertTrue(title.bounds.contains(100, 200))
         assertFalse(title.bounds.contains(500, 400))
     }
@@ -139,6 +142,49 @@ class UiHierarchyParserTest {
         assertEquals("CardView[3]", card.displayTitle)
         assertTrue(searchUiHierarchyNodes(tree, "unique.pkg").matchIds.isEmpty())
         assertEquals(listOf("0/0"), searchUiHierarchyNodes(tree, "Music card").matchIds)
+    }
+
+    @Test
+    fun masksOnlyConfirmedPasswordsWhenReadingViewDebug() {
+        val dump = """
+            android.widget.FrameLayout@a getWidth()=3,100
+             android.widget.TextView@b text:mText=5,Label text:getSelectionStart()=2,-1
+             android.widget.EditText@c text:mText=5,Alice getContentDescription()=4,User
+             demo.CustomInput@d text:mText=4,Note text:getSelectionStart()=1,0
+             android.widget.EditText@e text:mText=6,secret text:getInputType()=7,0x80081 getContentDescription()=6,secret
+             android.widget.EditText@f text:mText=4,Name text:getInputType()=1,1
+             demo.CustomInput@10 text:mText=6,secret isPassword()=4,true
+        """.trimIndent()
+        val root = parseViewDebug("Demo", dump, "debug")?.root ?: error("Missing ViewDebug root")
+        assertEquals(listOf("Label", "Alice", "Note", "***", "Name", "***"), root.children.map { it.text })
+        assertEquals("User", root.children[1].contentDesc)
+        assertFalse(root.children[1].password)
+        assertTrue(root.children[3].password)
+        assertEquals("***", root.children[3].contentDesc)
+        val tree = UiHierarchyTree(listOf(root))
+        assertTrue(searchUiHierarchyNodes(tree, "secret").matchIds.isEmpty())
+        assertEquals(listOf(root.children[1].id), searchUiHierarchyNodes(tree, "Alice").matchIds)
+    }
+
+    @Test
+    fun matchesSamePackageWindowsByTitleThenByDescendingLayer() {
+        val tree = parseUiHierarchyXml(multiWindowXml.replace("com.overlay", "com.demo"))
+        val dump = """
+            Window #0 Window{a u0 Overlay}:
+              mOwnerUid=10123 package=com.demo
+              mFrame=[0,0][1080,2400] NOT_TOUCHABLE
+            Window #1 Window{b u0 Background}:
+              mOwnerUid=10123 package=com.demo
+              mFrame=[0,0][1080,2400]
+        """.trimIndent()
+        fun matchedIds(output: String): List<String?> {
+            val windows = windowInfo(output)
+            val matches = matchPrimaryWindows(windows, tree.windows.zip(tree.roots).toMutableList(), emptyMap())
+            return windows.map { matches[it]?.first?.id }
+        }
+        assertEquals(listOf("20", "10"), matchedIds(dump.replace("Background", "Overlay")))
+        assertEquals(listOf("10", "20"), matchedIds(dump.replace("Background", "Floating ball")))
+        assertEquals(listOf(null, "10"), matchedIds(dump.replaceFirst("com.demo", "com.other")))
     }
 
     @Test

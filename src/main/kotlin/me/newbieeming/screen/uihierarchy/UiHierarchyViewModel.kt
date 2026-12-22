@@ -31,6 +31,7 @@ internal data class UiHierarchyUiState(
     val activity: String = "",
     val capturedAt: String = "",
     val capturing: Boolean = false,
+    val enhanced: Boolean = false,
     val error: String? = null,
     val selectedNodeId: String? = null,
     val expandedNodeIds: Set<String> = emptySet(),
@@ -61,6 +62,32 @@ internal class UiHierarchyViewModel : BaseViewModel<UiHierarchyUiState>() {
         }
     }
 
+    fun setEnhanced(enabled: Boolean) {
+        _uiState.update { it.copy(enhanced = enabled) }
+    }
+
+    fun expandAll() {
+        // 全部展开同时恢复窗口分组与所有含子节点的条目。
+        val tree = _uiState.value.tree ?: return
+        _uiState.update {
+            it.copy(
+                expandedNodeIds = tree.allNodes
+                    .filter { node -> node.children.isNotEmpty() }
+                    .mapTo(mutableSetOf(), UiHierarchyNode::id),
+                expandedWindowIds = tree.windows.mapTo(mutableSetOf(), UiHierarchyWindow::id)
+            )
+        }
+    }
+
+    fun collapseAll() {
+        _uiState.update {
+            it.copy(
+                expandedNodeIds = emptySet(),
+                expandedWindowIds = emptySet()
+            )
+        }
+    }
+
     fun capture() {
         val current = _uiState.value
         if (current.capturing) return
@@ -80,11 +107,12 @@ internal class UiHierarchyViewModel : BaseViewModel<UiHierarchyUiState>() {
                         ?: throw IOException(getString("uihierarchy.error.screenshot"))
                 }
                 if (!isCurrentDevice(device)) return@launch
-                val dumpResult = UiHierarchyCapture.capture(device)
+                val focusedActivity = DeviceOperate.findFocusedAppActivity(device)
+                    .ifBlank { DeviceOperate.findCurrentActivity(device) }
                 if (!isCurrentDevice(device)) return@launch
-                val tree = parseUiHierarchyXml(dumpResult.xml)
-                if (!isCurrentDevice(device)) return@launch
-                val activity = DeviceOperate.findCurrentActivity(device)
+                val tree = withContext(Dispatchers.Default) {
+                    captureWithFocusCompensation(device, focusedActivity, current.enhanced)
+                }
                 if (!isCurrentDevice(device)) return@launch
                 val bitmap = withContext(Dispatchers.Default) {
                     (image as BufferedImage).toComposeImageBitmap()
@@ -97,7 +125,7 @@ internal class UiHierarchyViewModel : BaseViewModel<UiHierarchyUiState>() {
                         screenshotWidth = bitmap.width,
                         screenshotHeight = bitmap.height,
                         tree = tree,
-                        activity = activity,
+                        activity = focusedActivity,
                         capturedAt = LocalTime.now().format(CAPTURE_TIME_FORMATTER),
                         capturing = false,
                         error = null,
@@ -245,6 +273,87 @@ internal class UiHierarchyViewModel : BaseViewModel<UiHierarchyUiState>() {
 
     fun copyField(value: String) {
         ClipboardUtil.setSysClipboardText(value)
+    }
+
+    private suspend fun captureWithFocusCompensation(
+        device: IDevice,
+        focusedActivity: String,
+        enhanced: Boolean
+    ): UiHierarchyTree {
+        var primaryError: Exception? = null
+        val primaryTree = try {
+            parseUiHierarchyXml(UiHierarchyCapture.capture(device))
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: Exception) {
+            primaryError = exception
+            null
+        }
+        if (enhanced) {
+            val tree = captureEnhancedWindows(device, primaryTree, focusedActivity)
+            if (tree != null) return compensateFocusedActivity(tree, focusedActivity, device)
+        }
+        if (primaryTree == null) {
+            return try {
+                captureActivityFallback(device, focusedActivity)
+            } catch (exception: CancellationException) {
+                throw exception
+            } catch (fallbackError: Exception) {
+                throw primaryError ?: fallbackError
+            }
+        }
+        return compensateFocusedActivity(primaryTree, focusedActivity, device)
+    }
+
+    private suspend fun compensateFocusedActivity(
+        tree: UiHierarchyTree,
+        focusedActivity: String,
+        device: IDevice
+    ): UiHierarchyTree {
+        val focusedPackage = focusedActivity.substringBefore('/')
+            .takeIf { '/' in focusedActivity && it.isNotBlank() }
+            ?: return tree
+        if (tree.windows.any { it.title == focusedActivity } || containsFocusedPackage(tree, focusedPackage)) return tree
+        val supplement = loadActivitySupplement(device, focusedActivity) ?: return tree
+        // 焦点分裂时把 Activity 的 dumpsys 树放到应用窗口之上，同时保留系统浮窗层级。
+        return mergeSupplementWindow(tree, supplement.window, supplement.root)
+    }
+
+    private fun containsFocusedPackage(tree: UiHierarchyTree, focusedPackage: String): Boolean {
+        if (tree.windows.isNotEmpty()) {
+            return tree.windows.zip(tree.roots).any { (window, root) ->
+                window.type == "application" && root.packageName == focusedPackage
+            }
+        }
+        return tree.roots.any { it.packageName == focusedPackage }
+    }
+
+    private suspend fun loadActivitySupplement(
+        device: IDevice,
+        focusedActivity: String
+    ): ActivityViewHierarchy? {
+        return try {
+            val dump = DeviceOperate.dumpActivityViewHierarchy(focusedActivity, device)
+            parseActivityViewHierarchy(dump, focusedActivity)
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private suspend fun captureActivityFallback(
+        device: IDevice,
+        focusedActivity: String
+    ): UiHierarchyTree {
+        val component = focusedActivity.takeIf(String::isNotBlank)
+        val dump = DeviceOperate.dumpActivityViewHierarchy(component, device)
+        val supplement = parseActivityViewHierarchy(dump, component)
+            ?: throw IOException("dumpsys activity did not return a parseable View Hierarchy")
+        return UiHierarchyTree(
+            roots = listOf(supplement.root),
+            windows = listOf(supplement.window)
+        )
     }
 
     private fun initialExpandedNodeIds(tree: UiHierarchyTree): Set<String> {

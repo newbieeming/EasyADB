@@ -1,6 +1,5 @@
 package me.newbieeming.screen.uihierarchy
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -13,19 +12,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -33,6 +30,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -49,15 +47,10 @@ internal fun UiHierarchyScreenshotCard(
 ) {
     val tokens = LocalDesktopTokens.current
     val selectedNode = state.selectedNode
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(tokens.surfaceRadius),
-        color = tokens.card,
-        border = BorderStroke(1.dp, tokens.rule)
-    ) {
+    Box(modifier = modifier.background(tokens.card)) {
         Column(Modifier.fillMaxSize()) {
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -91,70 +84,81 @@ internal fun UiHierarchyScreenshotCard(
                     .weight(1f)
                     .fillMaxWidth()
                     .background(tokens.panel)
-                    .padding(10.dp)
             ) {
                 val screenshot = state.screenshot ?: return@BoxWithConstraints
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(RoundedCornerShape(tokens.controlRadius))
-                        .background(tokens.controlFill)
-                        .border(1.dp, tokens.rule, RoundedCornerShape(tokens.controlRadius))
-                ) {
-                    Image(
-                        bitmap = screenshot,
-                        contentDescription = uiString("uihierarchy.screenshot.title"),
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    Canvas(
+                val imageRect = fittedImageRect(
+                    container = Size(constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat()),
+                    imageWidth = state.screenshotWidth,
+                    imageHeight = state.screenshotHeight
+                )
+                if (imageRect.width > 0f && imageRect.height > 0f) {
+                    // 图像与描边使用同一个拟合矩形，选框和点击坐标也按该矩形换算。
+                    val density = LocalDensity.current
+                    val left = with(density) { imageRect.left.toDp() }
+                    val top = with(density) { imageRect.top.toDp() }
+                    val width = with(density) { imageRect.width.toDp() }
+                    val height = with(density) { imageRect.height.toDp() }
+                    Box(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .pointerInput(
-                                state.screenshotWidth,
-                                state.screenshotHeight,
-                                state.tree
-                            ) {
-                                detectTapGestures { offset ->
-                                    val container = Size(size.width.toFloat(), size.height.toFloat())
-                                    mapScreenshotPoint(
-                                        offset = offset,
-                                        container = container,
-                                        imageWidth = state.screenshotWidth,
-                                        imageHeight = state.screenshotHeight
-                                    )?.let { point ->
-                                        viewModel.hitTestScreenshot(point.first, point.second)
-                                    }
-                                }
-                            }
+                            .offset(left, top)
+                            .size(width, height)
+                            .border(1.dp, tokens.rule)
                     ) {
-                        if (selectedNode == null || !selectedNode.hasValidBounds) return@Canvas
-                        val imageRect = fittedImageRect(
-                            container = size,
-                            imageWidth = state.screenshotWidth,
-                            imageHeight = state.screenshotHeight
-                        )
-                        if (imageRect.width <= 0f || imageRect.height <= 0f) return@Canvas
-                        val scaleX = imageRect.width / state.screenshotWidth
-                        val scaleY = imageRect.height / state.screenshotHeight
-                        val left = imageRect.left + selectedNode.bounds.left * scaleX
-                        val top = imageRect.top + selectedNode.bounds.top * scaleY
-                        val boxSize = Size(
-                            selectedNode.bounds.width * scaleX,
-                            selectedNode.bounds.height * scaleY
-                        )
-                        drawRect(
-                            color = tokens.accent.copy(alpha = 0.14f),
-                            topLeft = Offset(left, top),
-                            size = boxSize
-                        )
-                        drawRect(
-                            color = tokens.accent,
-                            topLeft = Offset(left, top),
-                            size = boxSize,
-                            style = Stroke(width = 2.dp.toPx(), join = StrokeJoin.Miter)
+                        Image(
+                            bitmap = screenshot,
+                            contentDescription = uiString("uihierarchy.screenshot.title"),
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
+                }
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(
+                            state.screenshotWidth,
+                            state.screenshotHeight,
+                            state.tree
+                        ) {
+                            detectTapGestures { offset ->
+                                val container = Size(size.width.toFloat(), size.height.toFloat())
+                                mapScreenshotPoint(
+                                    offset = offset,
+                                    container = container,
+                                    imageWidth = state.screenshotWidth,
+                                    imageHeight = state.screenshotHeight
+                                )?.let { point ->
+                                    viewModel.hitTestScreenshot(point.first, point.second)
+                                }
+                            }
+                        }
+                ) {
+                    if (selectedNode == null || !selectedNode.hasValidBounds) return@Canvas
+                    val imageRect = fittedImageRect(
+                        container = size,
+                        imageWidth = state.screenshotWidth,
+                        imageHeight = state.screenshotHeight
+                    )
+                    if (imageRect.width <= 0f || imageRect.height <= 0f) return@Canvas
+                    val scaleX = imageRect.width / state.screenshotWidth
+                    val scaleY = imageRect.height / state.screenshotHeight
+                    val left = imageRect.left + selectedNode.bounds.left * scaleX
+                    val top = imageRect.top + selectedNode.bounds.top * scaleY
+                    val boxSize = Size(
+                        selectedNode.bounds.width * scaleX,
+                        selectedNode.bounds.height * scaleY
+                    )
+                    drawRect(
+                        color = tokens.accent.copy(alpha = 0.14f),
+                        topLeft = Offset(left, top),
+                        size = boxSize
+                    )
+                    drawRect(
+                        color = tokens.accent,
+                        topLeft = Offset(left, top),
+                        size = boxSize,
+                        style = Stroke(width = 2.dp.toPx(), join = StrokeJoin.Miter)
+                    )
                 }
             }
         }

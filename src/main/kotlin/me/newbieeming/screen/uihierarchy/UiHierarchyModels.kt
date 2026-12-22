@@ -30,7 +30,8 @@ data class UiHierarchyWindow(
     val layer: Int,
     val active: Boolean,
     val focused: Boolean,
-    val bounds: UiBounds
+    val bounds: UiBounds,
+    val source: String = "UiAutomation"
 )
 
 data class UiHierarchyNode(
@@ -61,7 +62,11 @@ data class UiHierarchyNode(
     /** 所在窗口的 Z-order 层级，用于点击命中的第一优先级。 */
     val windowLayer: Int = 0,
     /** 所在窗口标题，供多窗口树视图显示。 */
-    val windowTitle: String = ""
+    val windowTitle: String = "",
+    val source: String = "UiAutomation",
+    val windowPid: Int? = null,
+    val windowType: String = "",
+    val windowTouchable: Boolean = true
 ) {
     val displayTitle: String get() = "$shortClassName[$index]"
     val hasValidBounds: Boolean get() = bounds.width > 0 && bounds.height > 0

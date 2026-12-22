@@ -1,8 +1,8 @@
 package me.newbieeming.screen.uihierarchy
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.HorizontalScrollbar
 import androidx.compose.foundation.VerticalScrollbar
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,14 +22,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.MyLocation
+import androidx.compose.material.icons.outlined.UnfoldLess
+import androidx.compose.material.icons.outlined.UnfoldMore
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -39,6 +41,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -68,6 +71,12 @@ internal fun UiHierarchyTreeCard(
     }
     val matchSet = remember(state.matchIds) { state.matchIds.toSet() }
     val currentMatchNumber = if (state.matchIds.isEmpty()) 0 else state.currentMatchIndex + 1
+    val windowCount = tree.windows.size.takeIf { it > 0 } ?: tree.roots.size.coerceAtLeast(1)
+    val summaryText = if (state.searchQuery.isBlank()) {
+        uiString("uihierarchy.tree.summary", windowCount, tree.allNodes.size)
+    } else {
+        uiString("uihierarchy.tree.match", currentMatchNumber, state.matchIds.size)
+    }
 
     LaunchedEffect(state.scrollToNodeId, rows) {
         val nodeId = state.scrollToNodeId ?: return@LaunchedEffect
@@ -96,16 +105,11 @@ internal fun UiHierarchyTreeCard(
         maxWidth.dp
     }
 
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(tokens.surfaceRadius),
-        color = tokens.card,
-        border = BorderStroke(1.dp, tokens.rule)
-    ) {
+    Box(modifier = modifier.background(tokens.card)) {
         Column(Modifier.fillMaxSize()) {
             Column(
-                modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -126,11 +130,7 @@ internal fun UiHierarchyTreeCard(
                         modifier = Modifier.weight(1f)
                     )
                     HierarchyPill(
-                        text = if (state.searchQuery.isBlank()) {
-                            uiString("uihierarchy.tree.count", tree.allNodes.size)
-                        } else {
-                            uiString("uihierarchy.tree.match", currentMatchNumber, state.matchIds.size)
-                        },
+                        text = summaryText,
                         accent = state.searchQuery.isNotBlank()
                     )
                 }
@@ -244,23 +244,75 @@ internal fun UiHierarchyTreeCard(
             }
             HorizontalDivider(thickness = 1.dp, color = tokens.rule)
             Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                UiHierarchyHoverIconButton(
+                    tooltip = uiString("uihierarchy.tree.expandAll"),
+                    onClick = {
+                        activityExpanded = true
+                        viewModel.expandAll()
+                    }
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.UnfoldMore,
+                        contentDescription = null,
+                        tint = tokens.muted,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+                UiHierarchyHoverIconButton(
+                    tooltip = uiString("uihierarchy.tree.collapseAll"),
+                    onClick = {
+                        activityExpanded = false
+                        viewModel.collapseAll()
+                    }
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.UnfoldLess,
+                        contentDescription = null,
+                        tint = tokens.muted,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+                Box(Modifier.width(1.dp).height(14.dp).background(tokens.rule))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.padding(start = 2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.MyLocation,
+                        contentDescription = null,
+                        tint = tokens.statusOnline,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = uiString("uihierarchy.tree.clickable"),
+                        fontSize = 11.5.sp,
+                        color = tokens.muted
+                    )
+                }
+                val selected = state.selectedNode
+                val selectedLabel = when {
+                    selected == null -> uiString("uihierarchy.tree.noSelection")
+                    selected.hasValidBounds -> uiString(
+                        "uihierarchy.tree.selectedSize",
+                        selected.displayTitle,
+                        selected.bounds.width,
+                        selected.bounds.height
+                    )
+                    else -> uiString("uihierarchy.tree.selected", selected.displayTitle)
+                }
                 Text(
-                    text = uiString("uihierarchy.tree.total", tree.allNodes.size),
-                    fontSize = 12.sp,
-                    color = tokens.muted
-                )
-                Text(
-                    text = state.selectedNode?.let {
-                        uiString("uihierarchy.tree.selected", it.displayTitle)
-                    } ?: uiString("uihierarchy.tree.noSelection"),
-                    fontSize = 12.sp,
+                    text = selectedLabel,
+                    fontSize = 11.5.sp,
                     color = tokens.muted,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.weight(1f)
                 )
             }
         }
@@ -278,7 +330,7 @@ private fun activityHeaderLabel(fullActivity: String): String {
 
 private fun windowHeaderLabel(window: UiHierarchyWindow, rootPackage: String): String {
     val title = window.title.ifBlank { rootPackage }.ifBlank { "#${window.id}" }
-    return uiString("uihierarchy.tree.window", "$title ${window.bounds.formatRaw()}")
+    return uiString("uihierarchy.tree.window", "$title ${window.bounds.formatRaw()} · ${window.source}")
 }
 
 private fun headerWidth(label: String): Int = treeTextWidth(label) + 40
