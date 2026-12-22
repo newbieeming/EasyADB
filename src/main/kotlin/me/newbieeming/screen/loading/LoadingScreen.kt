@@ -26,7 +26,7 @@ fun LoadingScreen() {
         ) {
             LoadingIndicator(
                 color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(64.dp)
+                modifier = Modifier.size(164.dp)
             )
         }
     }
