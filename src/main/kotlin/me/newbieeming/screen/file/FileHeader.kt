@@ -60,6 +60,7 @@ import me.newbieeming.component.WorkspaceSearch
 import me.newbieeming.component.registerFocusInput
 import me.newbieeming.component.uiString
 import me.newbieeming.ddmlib.DeviceFileEntry
+import me.newbieeming.ddmlib.FilePrivilegeMode
 import me.newbieeming.theme.LocalDesktopTokens
 
 internal sealed interface FilePrompt {
@@ -115,11 +116,21 @@ internal fun FileHeader(
                     onEdit = onEditPath,
                     onFocus = onPathFocus,
                     modifier = Modifier.weight(1f),
+                    privilegeBadge = if (!editingPath) {
+                        { PrivilegeBadge(state) }
+                    } else null,
                     onCopy = { onEvent(FileUiEvent.UI.CopyPath(state.parentPath)) },
                     onJump = { onEvent(FileUiEvent.Navigation.JumpToClipboardPath) },
                     onNavigateSegment = { onEvent(FileUiEvent.Navigation.NavigateToPath(it)) },
                     onNavigateOpen = { onEvent(FileUiEvent.Navigation.OpenPath(it)) }
                 )
+                if (state.privilegeMode == FilePrivilegeMode.Su && state.privilegeStatus?.canRestartAdbRoot == true) {
+                    ToolbarPrivilegeAction(
+                        label = uiString("file.root.switchAdbRoot"),
+                        busy = state.isSwitchingPrivilege,
+                        onClick = { onEvent(FileUiEvent.Privilege.RestartAdbRoot) }
+                    )
+                }
                 SearchField(
                     value = searchValue,
                     focus = searchFocus,
@@ -157,6 +168,9 @@ internal fun FileHeader(
                     onEdit = onEditPath,
                     onFocus = onPathFocus,
                     modifier = Modifier.weight(1f),
+                    privilegeBadge = if (!editingPath) {
+                        { PrivilegeBadge(state) }
+                    } else null,
                     onCopy = { onEvent(FileUiEvent.UI.CopyPath(state.parentPath)) },
                     onJump = { onEvent(FileUiEvent.Navigation.JumpToClipboardPath) },
                     onNavigateSegment = { onEvent(FileUiEvent.Navigation.NavigateToPath(it)) },
@@ -254,12 +268,102 @@ private fun ToolbarPrimaryUpload(onClick: () -> Unit) {
 }
 
 @Composable
+private fun PrivilegeBadge(state: FileUiState) {
+    val tokens = LocalDesktopTokens.current
+    val (label, tint, bg) = when (state.privilegeMode) {
+        FilePrivilegeMode.AdbRoot -> Triple(
+            uiString("file.root.badge.adbRoot"),
+            tokens.statusOnline,
+            tokens.statusOnlineSoft
+        )
+        FilePrivilegeMode.Su -> Triple(
+            state.activeSuFlavor?.displayName ?: "su",
+            tokens.statusWarn,
+            tokens.statusWarnSoft
+        )
+        FilePrivilegeMode.Shell -> {
+            if (!state.isPermissionDenied) return
+            Triple(
+                uiString("file.root.badge.shell"),
+                tokens.statusDanger,
+                tokens.statusDangerSoft
+            )
+        }
+    }
+    Row(
+        modifier = Modifier
+            .padding(end = 4.dp)
+            .clip(RoundedCornerShape(4.dp))
+            .background(bg)
+            .padding(horizontal = 6.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(5.dp)
+                .clip(RoundedCornerShape(50))
+                .background(tint)
+        )
+        Text(
+            text = label,
+            fontSize = 10.5.sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Medium,
+            color = tint,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun ToolbarPrivilegeAction(
+    label: String,
+    busy: Boolean,
+    onClick: () -> Unit
+) {
+    val tokens = LocalDesktopTokens.current
+    val shape = RoundedCornerShape(tokens.controlRadius)
+    Surface(
+        modifier = Modifier
+            .height(32.dp)
+            .clip(shape)
+            .then(if (!busy) Modifier.pointerHoverIcon(PointerIcon.Hand).clickable(onClick = onClick) else Modifier),
+        shape = shape,
+        color = tokens.controlFill,
+        contentColor = if (busy) tokens.muted else tokens.ink,
+        border = BorderStroke(1.dp, tokens.rule)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            if (busy) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(12.dp),
+                    strokeWidth = 1.5.dp,
+                    color = tokens.accent
+                )
+            }
+            Text(
+                text = label,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
 private fun DirectoryPathBar(
     path: String,
     editing: Boolean,
     onEdit: (Boolean) -> Unit,
     onFocus: (Boolean) -> Unit,
     modifier: Modifier,
+    privilegeBadge: (@Composable () -> Unit)? = null,
     onCopy: () -> Unit,
     onJump: () -> Unit,
     onNavigateSegment: (String) -> Unit,
@@ -385,6 +489,7 @@ private fun DirectoryPathBar(
                 }
             }
 
+            privilegeBadge?.invoke()
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp)

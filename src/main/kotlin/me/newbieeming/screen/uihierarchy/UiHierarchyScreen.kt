@@ -24,7 +24,6 @@ import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -47,12 +46,15 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
 import me.newbieeming.LocalSnackbarHostState
 import me.newbieeming.component.ResizableHorizontalSplitPane
+import me.newbieeming.component.ResizableVerticalSplitPane
+import me.newbieeming.component.UI_HIERARCHY_DEFAULT_LEFT_VERTICAL_SPLIT_RATIO
 import me.newbieeming.component.UI_HIERARCHY_DEFAULT_SPLIT_RATIO
 import me.newbieeming.component.uiString
 import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.screen.empty.EmptyScreen
 import me.newbieeming.theme.LocalDesktopTokens
 import me.newbieeming.util.PreferencesUtil
+import me.newbieeming.util.PreferencesUtil.PREFERENCES_UI_HIERARCHY_LEFT_VERTICAL_SPLIT_RATIO
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_UI_HIERARCHY_SPLIT_RATIO
 
 @Composable
@@ -62,6 +64,7 @@ internal fun UiHierarchyScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     val activeDevice by DeviceManager.device.collectAsState()
+    var showEnhancedPrompt by remember(activeDevice) { mutableStateOf(false) }
     val tokens = LocalDesktopTokens.current
     val snackbar = LocalSnackbarHostState.current
     val scope = rememberCoroutineScope()
@@ -79,6 +82,15 @@ internal fun UiHierarchyScreen(
             ).takeIf { it.isFinite() && it in 0.05f..0.95f } ?: UI_HIERARCHY_DEFAULT_SPLIT_RATIO
         )
     }
+    var leftVerticalSplitFraction by remember {
+        mutableStateOf(
+            PreferencesUtil.get(
+                PREFERENCES_UI_HIERARCHY_LEFT_VERTICAL_SPLIT_RATIO,
+                UI_HIERARCHY_DEFAULT_LEFT_VERTICAL_SPLIT_RATIO
+            ).takeIf { it.isFinite() && it in 0.05f..0.95f }
+                ?: UI_HIERARCHY_DEFAULT_LEFT_VERTICAL_SPLIT_RATIO
+        )
+    }
     val copyField: (String, String) -> Unit = { label, value ->
         viewModel.copyField(value)
         scope.launch {
@@ -91,7 +103,14 @@ internal fun UiHierarchyScreen(
             .fillMaxSize()
             .background(tokens.canvas)
     ) {
-        UiHierarchyToolbar(state, viewModel)
+        UiHierarchyToolbar(
+            state,
+            viewModel,
+            onEnhancedRequest = { showEnhancedPrompt = true },
+            onCopyActivity = {
+                copyField(uiString("uihierarchy.field.activity"), state.activity)
+            }
+        )
         val captureError = state.error
         if (captureError != null && state.tree != null) {
             Surface(
@@ -133,104 +152,43 @@ internal fun UiHierarchyScreen(
                     minRightWidth = 360.dp,
                     modifier = Modifier.fillMaxSize(),
                     leftContent = {
-                        Column(
-                            modifier = Modifier.fillMaxSize()
-                                .padding(start = 16.dp, end = 12.dp, top = 14.dp, bottom = 14.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            UiHierarchyScreenshotCard(
-                                state, viewModel,
-                                modifier = Modifier.weight(0.50f).fillMaxWidth()
-                            )
-                            UiHierarchyDetailsCard(
-                                state, copyField,
-                                modifier = Modifier.weight(0.50f).fillMaxWidth()
-                            )
-                        }
+                        ResizableVerticalSplitPane(
+                            fraction = leftVerticalSplitFraction,
+                            defaultFraction = UI_HIERARCHY_DEFAULT_LEFT_VERTICAL_SPLIT_RATIO,
+                            onFractionChange = { leftVerticalSplitFraction = it },
+                            onFractionChangeFinished = {
+                                PreferencesUtil.set(
+                                    PREFERENCES_UI_HIERARCHY_LEFT_VERTICAL_SPLIT_RATIO,
+                                    it
+                                )
+                            },
+                            minTopHeight = 160.dp,
+                            minBottomHeight = 180.dp,
+                            modifier = Modifier.fillMaxSize(),
+                            topContent = {
+                                UiHierarchyScreenshotCard(state, viewModel, Modifier.fillMaxSize())
+                            },
+                            bottomContent = {
+                                UiHierarchyDetailsCard(state, copyField, Modifier.fillMaxSize())
+                            }
+                        )
                     },
                     rightContent = {
-                        Box(Modifier.fillMaxSize()
-                            .padding(start = 12.dp, end = 16.dp, top = 14.dp, bottom = 14.dp)) {
-                            UiHierarchyTreeCard(
-                                state, viewModel,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
+                        UiHierarchyTreeCard(state, viewModel, Modifier.fillMaxSize())
                     }
                 )
             }
         }
     }
-}
-
-@Composable
-private fun UiHierarchyToolbar(
-    state: UiHierarchyUiState,
-    viewModel: UiHierarchyViewModel
-) {
-    val tokens = LocalDesktopTokens.current
-    Surface(Modifier.fillMaxWidth(), color = tokens.panel) {
-        Column {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Button(
-                    onClick = viewModel::capture,
-                    enabled = !state.capturing,
-                    shape = RoundedCornerShape(tokens.controlRadius),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = tokens.accent,
-                        contentColor = tokens.onAccent,
-                        disabledContainerColor = tokens.accent.copy(alpha = 0.55f),
-                        disabledContentColor = tokens.onAccent
-                    ),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-                    modifier = Modifier.height(36.dp).pointerHoverIcon(PointerIcon.Hand)
-                ) {
-                    if (state.capturing) {
-                        CircularProgressIndicator(
-                            Modifier.size(15.dp), strokeWidth = 2.dp, color = tokens.onAccent
-                        )
-                    } else {
-                        Icon(
-                            Icons.Outlined.PhotoCamera, null, modifier = Modifier.size(16.dp)
-                        )
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        uiString(if (state.capturing) "uihierarchy.capturing" else "uihierarchy.capture"),
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
-                if (state.capturedAt.isNotBlank()) {
-                    val metadata = if (state.activity.isNotBlank()) {
-                        uiString(
-                            "uihierarchy.metadata.activity", state.capturedAt,
-                            state.screenshotWidth, state.screenshotHeight, state.activity
-                        )
-                    } else {
-                        uiString(
-                            "uihierarchy.metadata", state.capturedAt,
-                            state.screenshotWidth, state.screenshotHeight
-                        )
-                    }
-                    Text(
-                        text = metadata,
-                        fontSize = 12.5.sp,
-                        color = tokens.muted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                } else {
-                    Spacer(Modifier.weight(1f))
-                }
+    if (showEnhancedPrompt) {
+        UiHierarchyEnhancedModeDialog(
+            onDismiss = { showEnhancedPrompt = false },
+            onConfirm = { skipPrompt ->
+                if (skipPrompt) skipEnhancedPrompt = true
+                showEnhancedPrompt = false
+                viewModel.setEnhanced(true)
             }
-            HorizontalDivider(thickness = 1.dp, color = tokens.rule)
-        }
+        )
     }
 }
 

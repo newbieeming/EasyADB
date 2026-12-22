@@ -18,11 +18,16 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import me.newbieeming.ddmlib.DeviceFileEntry
 import me.newbieeming.ddmlib.DevicePathType
+import me.newbieeming.ddmlib.DevicePrivilegeStatus
+import me.newbieeming.ddmlib.FilePrivilegeMode
+import me.newbieeming.ddmlib.SuFlavor
+import java.io.IOException
 import java.lang.reflect.Proxy
 import javax.swing.SwingUtilities
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
 
 class FileViewModelTest {
     @Test
@@ -52,7 +57,7 @@ class FileViewModelTest {
             }
         }
         try {
-            withTimeout(5_000) {
+            withTimeout(5_000.milliseconds) {
                 viewModel.uiState.first { it.device === device && !it.isLoading }
                 withContext(Dispatchers.Main) { viewModel.onEvent(FileUiEvent.Navigation.OpenPath(file)) }
                 val opened = viewModel.uiState.first { it.children == listOf(entry) && !it.isLoading }
@@ -77,7 +82,7 @@ class FileViewModelTest {
         val viewModel = FileViewModel()
         val scope = viewModel.viewModelScope
         try {
-            val isEventThread = withTimeout(5_000) {
+            val isEventThread = withTimeout(5_000.milliseconds) {
                 scope.async { SwingUtilities.isEventDispatchThread() }.await()
             }
             assertTrue(isEventThread)
@@ -100,7 +105,7 @@ class FileViewModelTest {
             }
         }
         try {
-            withTimeout(5_000) {
+            withTimeout(5_000.milliseconds) {
                 val initial = pending.receive()
                 withContext(Dispatchers.Main) { viewModel.onPageOpened() }
                 assertTrue(pending.tryReceive().isFailure)
@@ -143,7 +148,7 @@ class FileViewModelTest {
             }
         }
         try {
-            withTimeout(5_000) {
+            withTimeout(5_000.milliseconds) {
                 firstStarted.await()
                 withContext(Dispatchers.Main) {
                     viewModel.onEvent(FileUiEvent.Navigation.Refresh)
@@ -162,15 +167,135 @@ class FileViewModelTest {
         }
     }
 
-    private fun fakeDevice(): IDevice = Proxy.newProxyInstance(
-        IDevice::class.java.classLoader,
-        arrayOf(IDevice::class.java)
-    ) { proxy, method, args ->
-        when (method.name) {
-            "equals" -> proxy === args?.singleOrNull()
-            "hashCode" -> System.identityHashCode(proxy)
-            "toString" -> "file-view-model-test-device"
-            else -> error("Unexpected device call: ${method.name}")
+    @Test
+    fun permissionDeniedCanSwitchToSuAndBackToShell() = runBlocking<Unit> {
+        val device = fakeDevice()
+        val dataApp = DeviceFileEntry(
+            "app", "/data/app", "drwxrwx--x", "4096",
+            "2026-12-22", "12:00", FileListingService.TYPE_DIRECTORY
+        )
+        val probeStatus = DevicePrivilegeStatus(
+            uid = 2000,
+            isAdbRoot = false,
+            debuggable = true,
+            buildType = "userdebug",
+            suPath = "/system/xbin/su",
+            suFlavor = SuFlavor.AospZero
+        )
+        val viewModel = withContext(Dispatchers.Main) {
+            FileViewModel(
+                selectedDevice = MutableStateFlow(device),
+                listDirectory = { _, _ -> emptyList() },
+                listDirectoryWithPrivilege = { _, path, suFlavor ->
+                    if (path == "/data" && suFlavor == null) {
+                        throw IOException("find: .: Permission denied")
+                    }
+                    if (path == "/data" && suFlavor == SuFlavor.AospZero) {
+                        listOf(dataApp)
+                    } else {
+                        emptyList()
+                    }
+                },
+                probePrivilege = { probeStatus }
+            )
         }
-    } as IDevice
+        try {
+            withTimeout(5_000.milliseconds) {
+                viewModel.uiState.first { it.device === device && !it.isLoading }
+                withContext(Dispatchers.Main) {
+                    viewModel.onEvent(FileUiEvent.Navigation.NavigateToPath("/data"))
+                }
+                val denied = viewModel.uiState.first { !it.isLoading && it.isPermissionDenied }
+                assertEquals(FilePrivilegeMode.Shell, denied.privilegeMode)
+                assertEquals(SuFlavor.AospZero, denied.privilegeStatus?.suFlavor)
+
+                withContext(Dispatchers.Main) {
+                    viewModel.onEvent(FileUiEvent.Privilege.EnableSuMode)
+                }
+                val granted = viewModel.uiState.first {
+                    !it.isLoading && it.privilegeMode == FilePrivilegeMode.Su && it.children == listOf(dataApp)
+                }
+                assertEquals(false, granted.isPermissionDenied)
+                assertEquals(SuFlavor.AospZero, granted.activeSuFlavor)
+
+                withContext(Dispatchers.Main) {
+                    viewModel.onEvent(FileUiEvent.Privilege.DisableSuMode)
+                }
+                val backToShell = viewModel.uiState.first {
+                    !it.isLoading && it.privilegeMode == FilePrivilegeMode.Shell && it.isPermissionDenied
+                }
+                assertTrue(backToShell.children.isEmpty())
+            }
+        } finally {
+            viewModel.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun restartAdbRootWaitsForRootReconnectAndRefreshes() = runBlocking<Unit> {
+        val shellDevice = fakeDevice(serial = "test-serial", online = true)
+        val rootDevice = fakeDevice(serial = "test-serial", online = true)
+        val selected = MutableStateFlow<IDevice?>(shellDevice)
+        val dataEntry = DeviceFileEntry(
+            "system", "/data/system", "drwxrwxr-x", "4096",
+            "2026-12-22", "12:00", FileListingService.TYPE_DIRECTORY
+        )
+        val shellStatus = DevicePrivilegeStatus(2000, false, true, "userdebug", "/system/xbin/su", SuFlavor.AospZero)
+        val rootStatus = DevicePrivilegeStatus(0, true, true, "userdebug", "/system/xbin/su", null)
+
+        val viewModel = withContext(Dispatchers.Main) {
+            FileViewModel(
+                selectedDevice = selected,
+                listDirectory = { _, _ -> emptyList() },
+                listDirectoryWithPrivilege = { target, path, _ ->
+                    if (path == "/data" && target === shellDevice) {
+                        throw IOException("find: .: Permission denied")
+                    }
+                    if (path == "/data" && target === rootDevice) listOf(dataEntry) else emptyList()
+                },
+                probePrivilege = { target -> if (target === rootDevice) rootStatus else shellStatus },
+                restartAdbRoot = {
+                    selected.value = rootDevice
+                    false
+                },
+                rootPollIntervalMs = 10L,
+                rootWaitAttempts = 10
+            )
+        }
+        try {
+            withTimeout(5_000.milliseconds) {
+                viewModel.uiState.first { it.device === shellDevice && !it.isLoading }
+                withContext(Dispatchers.Main) {
+                    viewModel.onEvent(FileUiEvent.Navigation.NavigateToPath("/data"))
+                }
+                viewModel.uiState.first { !it.isLoading && it.isPermissionDenied }
+
+                withContext(Dispatchers.Main) {
+                    viewModel.onEvent(FileUiEvent.Privilege.RestartAdbRoot)
+                }
+                val upgraded = viewModel.uiState.first {
+                    !it.isLoading && it.privilegeMode == FilePrivilegeMode.AdbRoot && it.children == listOf(dataEntry)
+                }
+                assertEquals(false, upgraded.isSwitchingPrivilege)
+                assertEquals(false, upgraded.isPermissionDenied)
+            }
+        } finally {
+            viewModel.viewModelScope.cancel()
+        }
+    }
+
+    private fun fakeDevice(serial: String = "file-view-model-test-device", online: Boolean = true): IDevice =
+        Proxy.newProxyInstance(
+            IDevice::class.java.classLoader,
+            arrayOf(IDevice::class.java)
+        ) { proxy, method, args ->
+            when (method.name) {
+                "getSerialNumber" -> serial
+                "isOnline" -> online
+                "equals" -> proxy === args?.singleOrNull()
+                "hashCode" -> System.identityHashCode(proxy)
+                "toString" -> serial
+                else -> error("Unexpected device call: ${method.name}")
+            }
+        } as IDevice
 }

@@ -6,11 +6,11 @@ import android.graphics.Rect;
 import android.os.Build;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 
 import java.lang.reflect.Constructor;
-import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -26,6 +26,7 @@ import java.util.List;
 @SuppressWarnings("deprecation")
 public final class UiHierarchyAgent {
     private static final int MAX_DEPTH = 128;
+    private static final int WINDOW_READY_TIMEOUT_MS = 400;
 
     private UiHierarchyAgent() {
     }
@@ -34,6 +35,7 @@ public final class UiHierarchyAgent {
         UiAutomation uiAutomation = null;
         HandlerThread handlerThread = null;
         try {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return;
             allowHiddenApis();
             handlerThread = new HandlerThread("EasyAdbUiAgent");
             handlerThread.start();
@@ -92,29 +94,10 @@ public final class UiHierarchyAgent {
     }
 
     private static void connect(UiAutomation uiAutomation) throws Exception {
-        // API 24+ 使用不抑制无障碍服务的标志，采集期间不影响已启用的其他服务。
-        try {
-            Method connectWithFlags = UiAutomation.class.getDeclaredMethod("connect", int.class);
-            connectWithFlags.setAccessible(true);
-            connectWithFlags.invoke(
-                uiAutomation,
-                UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES
-            );
-        } catch (NoSuchMethodException exception) {
-            connectWithoutFlags(uiAutomation);
-        } catch (InvocationTargetException exception) {
-            if (exception.getCause() instanceof NoSuchMethodException) {
-                connectWithoutFlags(uiAutomation);
-                return;
-            }
-            throw exception;
-        }
-    }
-
-    private static void connectWithoutFlags(UiAutomation uiAutomation) throws Exception {
-        Method connect = UiAutomation.class.getDeclaredMethod("connect");
+        // 无参 connect 会暂停其他无障碍服务，缺少带标志的接口时交由桌面端读取 View 层级。
+        Method connect = UiAutomation.class.getDeclaredMethod("connect", int.class);
         connect.setAccessible(true);
-        connect.invoke(uiAutomation);
+        connect.invoke(uiAutomation, UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
     }
 
     private static void configureServiceInfo(UiAutomation uiAutomation) {
@@ -168,6 +151,37 @@ public final class UiHierarchyAgent {
     }
 
     private static List<WindowCapture> collectWindows(UiAutomation uiAutomation) {
+        // 轮询等待期间只读取窗口元数据并按排序后的 ID 判稳，避免反复跨进程拉取根节点树。
+        long deadline = SystemClock.uptimeMillis() + WINDOW_READY_TIMEOUT_MS;
+        List<Integer> previousIds = Collections.emptyList();
+        while (true) {
+            List<AccessibilityWindowInfo> windows = uiAutomation.getWindows();
+            List<Integer> ids = new ArrayList<>();
+            boolean hasActiveWindow = false;
+            if (windows != null) {
+                for (AccessibilityWindowInfo window : windows) {
+                    if (window == null) {
+                        continue;
+                    }
+                    Rect bounds = new Rect();
+                    window.getBoundsInScreen(bounds);
+                    if (!hasArea(bounds)) {
+                        continue;
+                    }
+                    ids.add(window.getId());
+                    hasActiveWindow |= window.isActive() || window.isFocused();
+                }
+            }
+            Collections.sort(ids);
+            if (SystemClock.uptimeMillis() >= deadline || (hasActiveWindow && ids.equals(previousIds))) {
+                return readWindows(uiAutomation);
+            }
+            previousIds = ids;
+            SystemClock.sleep(40);
+        }
+    }
+
+    private static List<WindowCapture> readWindows(UiAutomation uiAutomation) {
         List<WindowCapture> captures = new ArrayList<>();
         List<AccessibilityWindowInfo> windows = uiAutomation.getWindows();
         if (windows == null) {
@@ -185,9 +199,7 @@ public final class UiHierarchyAgent {
             }
             captures.add(new WindowCapture(
                 String.valueOf(window.getId()),
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.N
-                    ? stringValue(window.getTitle())
-                    : "",
+                stringValue(window.getTitle()),
                 windowTypeName(window.getType()),
                 window.getLayer(),
                 window.isActive(),

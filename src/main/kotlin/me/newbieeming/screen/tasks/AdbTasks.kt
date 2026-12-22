@@ -16,6 +16,8 @@ import me.newbieeming.ddmlib.AdbTransferProgress
 import me.newbieeming.ddmlib.ApkInstallOptions
 import me.newbieeming.ddmlib.DeviceFileEntry
 import me.newbieeming.ddmlib.DeviceManager
+import me.newbieeming.ddmlib.DeviceRootAccess
+import me.newbieeming.ddmlib.SuFlavor
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -55,15 +57,33 @@ internal object AdbTasks {
     private val _tasks = MutableStateFlow<List<AdbTask>>(emptyList())
     val tasks = _tasks.asStateFlow()
 
-    fun upload(device: IDevice, files: List<String>, directory: String): Deferred<Unit> =
+    fun upload(
+        device: IDevice,
+        files: List<String>,
+        directory: String,
+        suFlavor: SuFlavor? = null
+    ): Deferred<Unit> =
         submit(TaskType.Upload, device, File(files.first()).name, directory, files.size) { executable, report ->
-            AdbTransfer.upload(device, executable, files, directory, report)
+            if (suFlavor != null) {
+                DeviceRootAccess.uploadWithSu(device, executable, files, directory, suFlavor, report)
+            } else {
+                AdbTransfer.upload(device, executable, files, directory, report)
+            }
             null
         }
 
-    fun download(device: IDevice, files: List<DeviceFileEntry>, directory: String): Deferred<Unit> =
+    fun download(
+        device: IDevice,
+        files: List<DeviceFileEntry>,
+        directory: String,
+        suFlavor: SuFlavor? = null
+    ): Deferred<Unit> =
         submit(TaskType.Download, device, files.first().name, directory, files.size) { executable, report ->
-            AdbTransfer.download(device, executable, files, directory, report)
+            if (suFlavor != null) {
+                DeviceRootAccess.downloadWithSu(device, executable, files, directory, suFlavor, report)
+            } else {
+                AdbTransfer.download(device, executable, files, directory, report)
+            }
             null
         }
 

@@ -104,8 +104,9 @@ class DeviceOperateTest {
             assertTrue(command.startsWith("cd '/sdcard/team photos' && find . "))
             val listing = listOf(
                 "2",
-                "./ first file.txt", "other",
-                "./second file.txt ", "other",
+                "./ first file.txt",
+                "./second file.txt ",
+                "oo",
                 "-rw-r--r-- 1 2026-12-13 00:00:00 +0000\n-rw-r--r-- 1 2026-12-13 00:00:00 +0000\n",
                 ""
             ).joinToString("\u0000")
@@ -125,8 +126,26 @@ class DeviceOperateTest {
     @Test
     fun incompleteDirectoryListingIsRejected() {
         assertFailsWith<IOException> {
-            DirectoryListing.parse("/sdcard", "2\u0000./first.txt\u0000other\u0000")
+            DirectoryListing.parse("/sdcard", "2\u0000./first.txt\u0000o\u0000")
         }
+        assertFailsWith<IOException> {
+            DirectoryListing.parse("/sdcard", "2\u0000./first.txt\u0000./second.txt\u0000o\u0000")
+        }
+    }
+
+    @Test
+    fun directoryLinkFlagProducesDirectoryLinkType() {
+        val listing = listOf(
+            "2",
+            "./sdcard",
+            "./note.txt",
+            "do",
+            "lrwxrwxrwx 11 2026-12-13 00:00:00 +0000\n-rw-r--r-- 1 2026-12-13 00:00:00 +0000\n",
+            ""
+        ).joinToString("\u0000")
+        val entries = DirectoryListing.parse("/", listing)
+        assertTrue(entries.single { it.name == "sdcard" }.isDirectory)
+        assertTrue(!entries.single { it.name == "note.txt" }.isDirectory)
     }
 
     @Test

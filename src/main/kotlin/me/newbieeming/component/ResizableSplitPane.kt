@@ -44,6 +44,7 @@ import java.awt.Cursor
 internal const val HOME_DEFAULT_SPLIT_RATIO = 0.68f
 internal const val APP_DEFAULT_SPLIT_RATIO = 0.65f
 internal const val UI_HIERARCHY_DEFAULT_SPLIT_RATIO = 0.48f
+internal const val UI_HIERARCHY_DEFAULT_LEFT_VERTICAL_SPLIT_RATIO = 0.43f
 
 private const val FALLBACK_MIN_FRACTION = 0.2f
 private const val FALLBACK_MAX_FRACTION = 0.8f

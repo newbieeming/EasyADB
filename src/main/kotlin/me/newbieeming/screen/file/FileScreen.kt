@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material.icons.outlined.UploadFile
@@ -43,8 +44,10 @@ import androidx.compose.ui.input.pointer.isMetaPressed as isCommandHeld
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -59,7 +62,9 @@ import me.newbieeming.ddmlib.ApkMetadata
 import me.newbieeming.ddmlib.DeviceFileEntry
 import me.newbieeming.ddmlib.DeviceFileMetadata
 import me.newbieeming.ddmlib.DeviceManager
-import me.newbieeming.ddmlib.DeviceOperate
+import me.newbieeming.ddmlib.DeviceRootAccess
+import me.newbieeming.ddmlib.FilePrivilegeMode
+import me.newbieeming.ddmlib.SuFlavor
 import me.newbieeming.ddmlib.readApkMetadata
 import me.newbieeming.screen.empty.EmptyScreen
 import me.newbieeming.screen.tasks.ApkActionRequest
@@ -252,6 +257,7 @@ private fun FileBrowser(
             FileInspector(
                 entry = entry,
                 device = device,
+                suFlavor = state.activeSuFlavor,
                 onClose = { inspectedPath = null },
                 onDownload = {
                     viewModel.onFileOperation(FileUiEvent.FileOperation.DownloadFiles(listOf(entry)), state)
@@ -305,6 +311,12 @@ private fun FileBrowser(
                 }
 
                 Column(Modifier.weight(1f).fillMaxHeight()) {
+                    if (state.privilegeMode == FilePrivilegeMode.Su) {
+                        SuModeBanner(
+                            suLabel = state.activeSuFlavor?.displayName ?: "su",
+                            onExitSu = { viewModel.onEvent(FileUiEvent.Privilege.DisableSuMode) }
+                        )
+                    }
                     if (sortedChildren.isEmpty()) {
                         if (!state.isLoading) {
                             FileEmptyState(state, viewModel::onEvent, onUpload = {
@@ -650,15 +662,16 @@ private fun sortFileEntries(
 private fun FileInspector(
     entry: DeviceFileEntry,
     device: IDevice,
+    suFlavor: SuFlavor?,
     onClose: () -> Unit,
     onDownload: () -> Unit,
     onCopy: () -> Unit
 ) {
     val tokens = LocalDesktopTokens.current
     val (iconVector, iconTint) = fileSemanticIcon(entry, tokens)
-    val metadata = key(entry.absolutePath) {
-        val result by produceState<DeviceFileMetadata?>(null, entry) {
-            value = DeviceOperate.fileMetadata(device, entry.absolutePath)
+    val metadata = key(entry.absolutePath, suFlavor) {
+        val result by produceState<DeviceFileMetadata?>(null, entry, suFlavor) {
+            value = DeviceRootAccess.fileMetadata(device, entry.absolutePath, suFlavor)
         }
         result
     }
@@ -813,8 +826,54 @@ private fun ApkDetails(entry: DeviceFileEntry, device: IDevice) {
 }
 
 @Composable
+private fun SuModeBanner(suLabel: String, onExitSu: () -> Unit) {
+    val tokens = LocalDesktopTokens.current
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(tokens.statusWarnSoft)
+                .padding(horizontal = 14.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Lock,
+                contentDescription = null,
+                tint = tokens.statusWarn,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = uiString("file.root.banner", suLabel),
+                fontSize = 12.sp,
+                color = tokens.ink,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = uiString("file.root.exitSu"),
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = tokens.accent,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .clickable(onClick = onExitSu)
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+        HorizontalDivider(thickness = 1.dp, color = tokens.rule)
+    }
+}
+
+@Composable
 private fun FileEmptyState(state: FileUiState, onEvent: (FileUiEvent) -> Unit, onUpload: () -> Unit) {
     val tokens = LocalDesktopTokens.current
+    if (state.listingError != null && state.isPermissionDenied) {
+        PermissionDeniedState(state, onEvent)
+        return
+    }
     Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Icon(Icons.Outlined.FolderOpen, null, tint = tokens.muted, modifier = Modifier.size(32.dp))
@@ -855,6 +914,186 @@ private fun FileEmptyState(state: FileUiState, onEvent: (FileUiEvent) -> Unit, o
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionDeniedState(state: FileUiState, onEvent: (FileUiEvent) -> Unit) {
+    val tokens = LocalDesktopTokens.current
+    val status = state.privilegeStatus
+    val canRestart = status?.canRestartAdbRoot == true
+    val canUseSu = status?.canUseSu == true
+    val diagParts = buildList {
+        if (status?.debuggable == true) add(uiString("file.root.diag.debuggable"))
+        val suFlavor = status?.suFlavor
+        val suPath = status?.suPath
+        if (suPath != null && suFlavor != null) {
+            add(uiString("file.root.diag.su", suPath, suFlavor.displayName))
+        } else if (suPath != null) {
+            add(uiString("file.root.diag.suFoundUnsupported", suPath))
+        }
+        status?.uid?.let { add(uiString("file.root.diag.uid", it.toString())) }
+    }
+    val diagText = if (diagParts.isNotEmpty()) {
+        diagParts.joinToString(" · ")
+    } else if (status != null) {
+        uiString("file.root.diag.noMethod")
+    } else {
+        null
+    }
+    val hintText = when {
+        canRestart && canUseSu -> uiString("file.root.hintBoth")
+        canRestart -> uiString("file.root.hintAdbRoot")
+        canUseSu -> uiString("file.root.hintSuOnly")
+        status != null -> uiString("file.root.hintUnavailable")
+        else -> null
+    }
+    val shape = RoundedCornerShape(tokens.controlRadius)
+
+    Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+        Column(
+            modifier = Modifier.widthIn(max = 520.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Surface(
+                modifier = Modifier.size(44.dp),
+                shape = RoundedCornerShape(50),
+                color = tokens.panel,
+                border = BorderStroke(1.dp, tokens.rule)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Outlined.Lock,
+                        contentDescription = null,
+                        tint = tokens.statusWarn,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            Text(
+                text = uiString("file.root.deniedTitle", state.parentPath),
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = tokens.ink,
+                textAlign = TextAlign.Center
+            )
+            Text(
+                text = state.listingError.orEmpty(),
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+                color = tokens.muted,
+                textAlign = TextAlign.Center
+            )
+            if (diagText != null) {
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = tokens.panel,
+                    border = BorderStroke(1.dp, tokens.rule)
+                ) {
+                    Text(
+                        text = diagText,
+                        fontSize = 11.5.sp,
+                        color = tokens.muted,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (canRestart) {
+                    Surface(
+                        modifier = Modifier
+                            .height(34.dp)
+                            .clip(shape)
+                            .then(
+                                if (!state.isSwitchingPrivilege) {
+                                    Modifier
+                                        .pointerHoverIcon(PointerIcon.Hand)
+                                        .clickable { onEvent(FileUiEvent.Privilege.RestartAdbRoot) }
+                                } else Modifier
+                            ),
+                        shape = shape,
+                        color = if (state.isSwitchingPrivilege) tokens.accent.copy(alpha = 0.65f) else tokens.accent,
+                        contentColor = tokens.onAccent
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (state.isSwitchingPrivilege) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(13.dp),
+                                    strokeWidth = 1.6.dp,
+                                    color = tokens.onAccent
+                                )
+                            }
+                            Text(
+                                text = uiString(
+                                    if (state.isSwitchingPrivilege) "file.root.restartingAdb"
+                                    else "file.root.restartAdb"
+                                ),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+                if (canUseSu) {
+                    val isPrimary = !canRestart
+                    Surface(
+                        modifier = Modifier
+                            .height(34.dp)
+                            .clip(shape)
+                            .then(
+                                if (!state.isSwitchingPrivilege) {
+                                    Modifier
+                                        .pointerHoverIcon(PointerIcon.Hand)
+                                        .clickable { onEvent(FileUiEvent.Privilege.EnableSuMode) }
+                                } else Modifier
+                            ),
+                        shape = shape,
+                        color = if (isPrimary) tokens.accent else tokens.controlFill,
+                        contentColor = if (isPrimary) tokens.onAccent else tokens.ink,
+                        border = if (isPrimary) null else BorderStroke(1.dp, tokens.rule)
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = uiString("file.root.useSuTemp"),
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+                TextButton(
+                    onClick = { onEvent(FileUiEvent.Navigation.Refresh) },
+                    enabled = !state.isSwitchingPrivilege
+                ) {
+                    Text(uiString("file.refresh"), fontSize = 12.sp)
+                }
+            }
+            if (hintText != null) {
+                Text(
+                    text = hintText,
+                    fontSize = 11.5.sp,
+                    color = tokens.muted,
+                    textAlign = TextAlign.Center
+                )
             }
         }
     }

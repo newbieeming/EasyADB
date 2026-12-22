@@ -211,6 +211,16 @@ object DeviceOperate {
         return regex.find(shell)?.value?.replace("}", "")?.trim() ?: ""
     }
 
+    suspend fun findFocusedAppActivity(target: IDevice? = device): String {
+        val current = target ?: return ""
+        return UiHierarchyActivitySource.findFocusedAppActivity(current)
+    }
+
+    suspend fun dumpActivityViewHierarchy(component: String?, target: IDevice? = device): String {
+        val current = target ?: throw IOException("No device selected")
+        return UiHierarchyActivitySource.dumpActivityViewHierarchy(current, component)
+    }
+
     suspend fun sendBroadcast(command: String, target: IDevice? = device): String {
         val current = target ?: throw IOException("No device selected")
         return readShellOutput(current, command)
@@ -223,7 +233,7 @@ object DeviceOperate {
 
     suspend fun dumpUiHierarchyXml(target: IDevice? = device): String {
         val current = target ?: throw IOException("No device selected")
-        return UiHierarchyCapture.capture(current).xml
+        return UiHierarchyCapture.capture(current)
     }
 
     suspend fun ls(device: IDevice, parentPath: String): List<DeviceFileEntry> =

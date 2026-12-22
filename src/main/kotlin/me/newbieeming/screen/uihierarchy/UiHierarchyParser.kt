@@ -48,7 +48,8 @@ fun parseUiHierarchyXml(xml: String): UiHierarchyTree {
                 depth = 0,
                 childIndex = 0,
                 windowLayer = window.layer,
-                windowTitle = window.title
+                windowTitle = window.title,
+                windowType = window.type
             )
         }
         return UiHierarchyTree(roots = roots, windows = windows)
@@ -90,12 +91,14 @@ private fun parseNode(
     depth: Int,
     childIndex: Int,
     windowLayer: Int,
-    windowTitle: String
+    windowTitle: String,
+    windowType: String = ""
 ): UiHierarchyNode {
     val displayIndex = element.getAttribute("index").toIntOrNull()?.takeIf { it >= 0 } ?: childIndex
     val className = element.getAttribute("class").orEmpty()
     val resourceId = element.getAttribute("resource-id").orEmpty()
     val rawBounds = element.getAttribute("bounds").orEmpty()
+    val password = element.flag("password")
     return UiHierarchyNode(
         id = id,
         parentId = parentId,
@@ -105,8 +108,8 @@ private fun parseNode(
         shortClassName = shortClassName(className),
         resourceId = resourceId,
         shortResourceId = resourceId.substringAfterLast('/'),
-        text = element.getAttribute("text").orEmpty(),
-        contentDesc = element.getAttribute("content-desc").orEmpty(),
+        text = element.getAttribute("text").maskPassword(password),
+        contentDesc = element.getAttribute("content-desc").maskPassword(password),
         packageName = element.getAttribute("package").orEmpty(),
         bounds = parseBounds(rawBounds) ?: UiBounds.Zero,
         rawBounds = rawBounds,
@@ -119,7 +122,7 @@ private fun parseNode(
         checkable = element.flag("checkable"),
         scrollable = element.flag("scrollable"),
         longClickable = element.flag("long-clickable"),
-        password = element.flag("password"),
+        password = password,
         children = element.childElements()
             .filter { it.tagName == "node" }
             .mapIndexed { childIndex, child ->
@@ -130,24 +133,41 @@ private fun parseNode(
                     depth = depth + 1,
                     childIndex = childIndex,
                     windowLayer = windowLayer,
-                    windowTitle = windowTitle
+                    windowTitle = windowTitle,
+                    windowType = windowType
                 )
             },
         windowLayer = windowLayer,
-        windowTitle = windowTitle
+        windowTitle = windowTitle,
+        windowType = windowType
     )
 }
 
 private fun Element.flag(name: String): Boolean =
     getAttribute(name).equals("true", ignoreCase = true)
 
-private fun shortClassName(className: String): String {
+// Android InputType 的低 12 位包含输入类别和变体，其他标记不参与密码判断。
+private val passwordInputTypes = setOf(0x81, 0x91, 0xe1, 0x12)
+
+internal fun isPasswordInput(inputType: String?): Boolean {
+    val value = inputType ?: return false
+    val type = value.toIntOrNull() ?: value.takeIf { it.startsWith("0x", ignoreCase = true) }
+        ?.drop(2)?.toIntOrNull(16) ?: return false
+    return (type and 0xfff) in passwordInputTypes
+}
+
+internal fun String?.maskPassword(password: Boolean): String {
+    if (password && !isNullOrEmpty()) return "***"
+    return orEmpty()
+}
+
+internal fun shortClassName(className: String): String {
     val simpleName = className.substringAfterLast('.')
         .substringAfterLast('$')
     return simpleName.ifEmpty { "Node" }
 }
 
-private fun parseBounds(raw: String): UiBounds? {
+internal fun parseBounds(raw: String): UiBounds? {
     val match = BOUNDS_PATTERN.matchEntire(raw.trim()) ?: return null
     return UiBounds(
         left = match.groupValues[1].toInt(),
@@ -185,7 +205,7 @@ fun findDeepestNodeAt(tree: UiHierarchyTree, x: Int, y: Int): UiHierarchyNode? {
     var result: UiHierarchyNode? = null
     var resultOrder = -1
     tree.allNodes.forEachIndexed { order, node ->
-        if (!node.hasValidBounds || !node.bounds.contains(x, y)) return@forEachIndexed
+        if (!node.windowTouchable || !node.hasValidBounds || !node.bounds.contains(x, y)) return@forEachIndexed
         val current = result
         val moreSpecific = current == null ||
             when {

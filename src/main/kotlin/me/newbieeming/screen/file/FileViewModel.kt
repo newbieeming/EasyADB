@@ -10,6 +10,7 @@ import io.github.vinceglb.filekit.path
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,17 +25,44 @@ import me.newbieeming.ddmlib.DeviceFileEntry
 import me.newbieeming.ddmlib.DeviceOperate
 import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.ddmlib.DevicePathType
+import me.newbieeming.ddmlib.DevicePrivilegeStatus
+import me.newbieeming.ddmlib.DeviceRootAccess
+import me.newbieeming.ddmlib.FilePrivilegeMode
 import me.newbieeming.ddmlib.Log
+import me.newbieeming.ddmlib.SuFlavor
 import me.newbieeming.util.PreferencesUtil
 import me.newbieeming.screen.tasks.AdbTasks
 
 class FileViewModel internal constructor(
     private val selectedDevice: StateFlow<IDevice?>,
     private val readPathType: suspend (IDevice, String) -> DevicePathType = DeviceOperate::pathType,
+    private val readPathTypeWithPrivilege: (suspend (IDevice, String, SuFlavor?) -> DevicePathType)? = null,
+    private val listDirectoryWithPrivilege: (suspend (IDevice, String, SuFlavor?) -> List<DeviceFileEntry>)? = null,
+    private val probePrivilege: suspend (IDevice) -> DevicePrivilegeStatus? = { device ->
+        try {
+            DeviceRootAccess.probePrivilegeStatus(device)
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (_: Exception) {
+            null
+        }
+    },
+    private val restartAdbRoot: suspend (IDevice) -> Boolean = { device ->
+        val executable = checkNotNull(DeviceManager.adbExecutablePath.value) { "ADB is not configured" }
+        DeviceRootAccess.restartAdbAsRoot(device, executable)
+    },
+    private val rootPollIntervalMs: Long = 300L,
+    private val rootWaitAttempts: Int = 34,
     private val listDirectory: suspend (IDevice, String) -> List<DeviceFileEntry>
 ) : BaseViewModel<FileUiState>() {
 
-    constructor() : this(DeviceManager.device, listDirectory = DeviceOperate::ls)
+    constructor() : this(
+        selectedDevice = DeviceManager.device,
+        readPathType = DeviceOperate::pathType,
+        readPathTypeWithPrivilege = DeviceRootAccess::pathType,
+        listDirectoryWithPrivilege = DeviceRootAccess::ls,
+        listDirectory = DeviceOperate::ls
+    )
 
     companion object {
         private const val TAG = "FileViewModel"
@@ -53,14 +81,32 @@ class FileViewModel internal constructor(
     private var directoryEntries: List<DeviceFileEntry> = emptyList()
     private var listingJob: Job? = null
     private var filterJob: Job? = null
+    private var privilegeJob: Job? = null
     private var hasOpened = false
 
     init {
         viewModelScope.launch {
             selectedDevice.collect { device ->
                 if (uiState.value.device !== device) {
+                    val sameSerialSwitchingRoot = uiState.value.isSwitchingPrivilege &&
+                        device != null &&
+                        uiState.value.device?.serialNumber == device.serialNumber
                     filterJob?.cancel()
+                    if (!sameSerialSwitchingRoot) {
+                        privilegeJob?.cancel()
+                        _uiState.update {
+                            it.copy(
+                                privilegeMode = FilePrivilegeMode.Shell,
+                                privilegeStatus = null,
+                                isPermissionDenied = false,
+                                isSwitchingPrivilege = false
+                            )
+                        }
+                    }
                     resetDirectory(uiState.value.parentPath, device)
+                    if (device != null && !sameSerialSwitchingRoot) {
+                        refreshPrivilegeStatus(device)
+                    }
                 }
             }
         }
@@ -87,6 +133,7 @@ class FileViewModel internal constructor(
                     handleNavigationEvent(event, directory)
                 }
                 is FileUiEvent.Drag -> handleDragEvent(event)
+                is FileUiEvent.Privilege -> handlePrivilegeEvent(event, directory)
                 is FileUiEvent.Favorites -> handleFavoritesEvent(event)
                 is FileUiEvent.UI -> Unit
             }
@@ -197,17 +244,184 @@ class FileViewModel internal constructor(
         refreshCurrentDirectory(path.trimEnd('/').ifEmpty { "/" })
     }
 
+    private suspend fun resolvePathType(device: IDevice, path: String, suFlavor: SuFlavor?): DevicePathType =
+        readPathTypeWithPrivilege?.invoke(device, path, suFlavor) ?: readPathType(device, path)
+
+    private suspend fun resolveDirectory(device: IDevice, path: String, suFlavor: SuFlavor?): List<DeviceFileEntry> =
+        listDirectoryWithPrivilege?.invoke(device, path, suFlavor) ?: listDirectory(device, path)
+
+    private fun refreshPrivilegeStatus(device: IDevice) {
+        privilegeJob?.cancel()
+        privilegeJob = viewModelScope.launch {
+            val status = probePrivilege(device)
+            ensureActive()
+            if (uiState.value.device !== device || status == null) return@launch
+            _uiState.update { state ->
+                val mode = when {
+                    status.isAdbRoot -> FilePrivilegeMode.AdbRoot
+                    state.privilegeMode == FilePrivilegeMode.Su && status.canUseSu -> FilePrivilegeMode.Su
+                    else -> FilePrivilegeMode.Shell
+                }
+                state.copy(privilegeStatus = status, privilegeMode = mode)
+            }
+        }
+    }
+
+    private fun handlePrivilegeEvent(event: FileUiEvent.Privilege, directory: FileUiState) {
+        when (event) {
+            is FileUiEvent.Privilege.RestartAdbRoot -> {
+                privilegeJob?.cancel()
+                privilegeJob = viewModelScope.launch { handleRestartAdbRoot(directory) }
+            }
+            is FileUiEvent.Privilege.EnableSuMode -> {
+                privilegeJob?.cancel()
+                privilegeJob = viewModelScope.launch { handleEnableSuMode(directory) }
+            }
+            is FileUiEvent.Privilege.DisableSuMode -> {
+                if (uiState.value.device !== directory.device) return
+                filterJob?.cancel()
+                directoryEntries = emptyList()
+                _uiState.update {
+                    it.copy(
+                        children = emptyList(),
+                        selectedFilePaths = emptySet(),
+                        isSelectionMode = false,
+                        privilegeMode = if (it.privilegeStatus?.isAdbRoot == true) {
+                            FilePrivilegeMode.AdbRoot
+                        } else {
+                            FilePrivilegeMode.Shell
+                        }
+                    )
+                }
+                refreshCurrentDirectory()
+            }
+        }
+    }
+
+    private suspend fun handleEnableSuMode(directory: FileUiState) {
+        val device = directory.device ?: return
+        val status = uiState.value.privilegeStatus ?: probePrivilege(device)
+        currentCoroutineContext().ensureActive()
+        if (uiState.value.device !== device) return
+        if (status?.isAdbRoot == true) {
+            _uiState.update {
+                it.copy(privilegeStatus = status, privilegeMode = FilePrivilegeMode.AdbRoot, isPermissionDenied = false)
+            }
+            refreshCurrentDirectory()
+            return
+        }
+        if (status == null || !status.canUseSu) {
+            _uiState.update {
+                it.copy(
+                    privilegeStatus = status ?: it.privilegeStatus,
+                    toast = getString("file.root.suUnavailable")
+                )
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                privilegeStatus = status,
+                privilegeMode = FilePrivilegeMode.Su,
+                isPermissionDenied = false
+            )
+        }
+        refreshCurrentDirectory()
+    }
+
+    private suspend fun handleRestartAdbRoot(directory: FileUiState) {
+        val device = directory.device ?: return
+        if (uiState.value.isSwitchingPrivilege) return
+        _uiState.update { it.copy(isSwitchingPrivilege = true) }
+        try {
+            val alreadyRoot = restartAdbRoot(device)
+            if (alreadyRoot) {
+                val status = probePrivilege(device)
+                currentCoroutineContext().ensureActive()
+                if (uiState.value.device?.serialNumber == device.serialNumber) {
+                    _uiState.update {
+                        it.copy(
+                            isSwitchingPrivilege = false,
+                            privilegeMode = FilePrivilegeMode.AdbRoot,
+                            privilegeStatus = status ?: it.privilegeStatus?.copy(isAdbRoot = true),
+                            isPermissionDenied = false,
+                            toast = getString("file.root.alreadyRoot")
+                        )
+                    }
+                    refreshCurrentDirectory()
+                }
+                return
+            }
+
+            var activeDevice: IDevice? = null
+            var rootStatus: DevicePrivilegeStatus? = null
+            for (attempt in 0 until rootWaitAttempts) {
+                delay(rootPollIntervalMs)
+                val candidate = selectedDevice.value
+                if (candidate != null && candidate.serialNumber == device.serialNumber && candidate.isOnline) {
+                    val status = probePrivilege(candidate)
+                    if (status?.isAdbRoot == true) {
+                        activeDevice = candidate
+                        rootStatus = status
+                        break
+                    }
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            val current = selectedDevice.value
+            if (activeDevice != null && rootStatus != null && current === activeDevice) {
+                _uiState.update {
+                    it.copy(
+                        device = activeDevice,
+                        isSwitchingPrivilege = false,
+                        privilegeMode = FilePrivilegeMode.AdbRoot,
+                        privilegeStatus = rootStatus,
+                        isPermissionDenied = false,
+                        toast = getString("file.root.adbRootSuccess")
+                    )
+                }
+                refreshCurrentDirectory()
+            } else if (uiState.value.device?.serialNumber == device.serialNumber) {
+                _uiState.update {
+                    it.copy(
+                        isSwitchingPrivilege = false,
+                        toast = getString("file.root.adbRootTimeout")
+                    )
+                }
+            }
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: Exception) {
+            Log.e(TAG, "Failed to restart adbd as root", exception)
+            if (uiState.value.device?.serialNumber == device.serialNumber) {
+                _uiState.update {
+                    it.copy(
+                        isSwitchingPrivilege = false,
+                        toast = getString("file.root.adbRootFailed", exception.message.orEmpty())
+                    )
+                }
+            }
+        }
+    }
+
     private fun refreshCurrentDirectory(pathToResolve: String? = null) {
         listingJob?.cancel()
         val origin = uiState.value
         val device = origin.device ?: return
-        _uiState.update { it.copy(isLoading = true, listingError = if (pathToResolve == null) null else it.listingError) }
+        val suFlavor = origin.activeSuFlavor
+        _uiState.update {
+            it.copy(
+                isLoading = true,
+                listingError = if (pathToResolve == null) null else it.listingError,
+                isPermissionDenied = if (pathToResolve == null) false else it.isPermissionDenied
+            )
+        }
         listingJob = viewModelScope.launch {
             var directory = origin
             var resolving = pathToResolve != null
             try {
                 if (pathToResolve != null) {
-                    val type = readPathType(device, pathToResolve)
+                    val type = resolvePathType(device, pathToResolve, suFlavor)
                     ensureActive()
                     if (!isCurrentDirectory(origin)) return@launch
                     val destination = when (type) {
@@ -225,12 +439,12 @@ class FileViewModel internal constructor(
                     directory = uiState.value
                     resolving = false
                 }
-                val entries = listDirectory(device, directory.parentPath)
+                val entries = resolveDirectory(device, directory.parentPath, directory.activeSuFlavor)
                 ensureActive()
                 if (isCurrentDirectory(directory)) {
                     directoryEntries = entries
                     publishEntries(uiState.value.filterStr)
-                    _uiState.update { it.copy(isLoading = false) }
+                    _uiState.update { it.copy(isLoading = false, isPermissionDenied = false) }
                 }
             } catch (exception: CancellationException) {
                 throw exception
@@ -240,9 +454,24 @@ class FileViewModel internal constructor(
                 if (isCurrentDirectory(directory)) {
                     val path = if (resolving) pathToResolve.orEmpty() else directory.parentPath
                     Log.e(TAG, "Could not open $path", exception)
+                    val denied = DeviceRootAccess.isPermissionDeniedError(exception.message)
                     val message = getString("file.list.failed", exception.message.orEmpty())
+                    if (!resolving && denied) {
+                        directoryEntries = emptyList()
+                    }
                     _uiState.update {
-                        it.copy(isLoading = false, listingError = if (resolving) it.listingError else message, toast = message)
+                        it.copy(
+                            children = if (!resolving && denied) emptyList() else it.children,
+                            selectedFilePaths = if (!resolving && denied) emptySet() else it.selectedFilePaths,
+                            isSelectionMode = if (!resolving && denied) false else it.isSelectionMode,
+                            isLoading = false,
+                            listingError = if (resolving) it.listingError else message,
+                            isPermissionDenied = if (resolving) it.isPermissionDenied else denied,
+                            toast = message
+                        )
+                    }
+                    if (!resolving && denied && uiState.value.privilegeStatus == null) {
+                        refreshPrivilegeStatus(device)
                     }
                 }
             }
@@ -263,6 +492,7 @@ class FileViewModel internal constructor(
                 children = emptyList(),
                 isLoading = loading,
                 listingError = null,
+                isPermissionDenied = false,
                 filterStr = "",
                 isDragging = false,
                 isSelectionMode = false,
@@ -361,7 +591,7 @@ class FileViewModel internal constructor(
 
     private suspend fun handleUploadFiles(files: List<String>, directory: FileUiState, device: IDevice) {
         if (files.isEmpty()) return
-        val task = AdbTasks.upload(device, files, directory.parentPath)
+        val task = AdbTasks.upload(device, files, directory.parentPath, directory.activeSuFlavor)
         handleToast(getString("tasks.added"))
         task.join()
         if (isCurrentDirectory(directory)) refreshCurrentDirectory()
@@ -378,7 +608,7 @@ class FileViewModel internal constructor(
             handleToast(getString("file.operation.contextChanged"))
             return
         }
-        AdbTasks.download(device, files, localPath)
+        AdbTasks.download(device, files, localPath, directory.activeSuFlavor)
         handleToast(getString("tasks.added"))
     }
 
@@ -388,7 +618,7 @@ class FileViewModel internal constructor(
         device: IDevice
     ) {
         if (files.isEmpty()) return
-        DeviceOperate.rm(device, files.map { it.absolutePath })
+        DeviceRootAccess.rm(device, files.map { it.absolutePath }, directory.activeSuFlavor)
         if (isCurrentDirectory(directory)) {
             _uiState.update { it.copy(isSelectionMode = false, selectedFilePaths = emptySet()) }
             refreshCurrentDirectory()
@@ -414,7 +644,7 @@ class FileViewModel internal constructor(
         }
 
         val path = calculatePath(directory.parentPath, folderName)
-        DeviceOperate.mkdir(device, path, 755)
+        DeviceRootAccess.mkdir(device, path, 755, directory.activeSuFlavor)
         if (isCurrentDirectory(directory)) {
             handleToast(getString("file.create.folder.success", folderName))
             refreshCurrentDirectory()
@@ -428,7 +658,7 @@ class FileViewModel internal constructor(
         }
 
         val path = calculatePath(directory.parentPath, fileName)
-        DeviceOperate.touch(device, path)
+        DeviceRootAccess.touch(device, path, directory.activeSuFlavor)
         if (isCurrentDirectory(directory)) {
             handleToast(getString("file.create.file.success", fileName))
             refreshCurrentDirectory()
@@ -442,7 +672,7 @@ class FileViewModel internal constructor(
         }
 
         val parentPath = oldPath.substringBeforeLast(FILE_SPLIT).ifEmpty { FILE_SPLIT }
-        DeviceOperate.mv(device, oldPath, calculatePath(parentPath, newName))
+        DeviceRootAccess.mv(device, oldPath, calculatePath(parentPath, newName), directory.activeSuFlavor)
         if (isCurrentDirectory(directory)) {
             handleToast(getString("file.rename.success"))
             refreshCurrentDirectory()
@@ -469,7 +699,7 @@ class FileViewModel internal constructor(
                 return
             }
 
-            val fileEntry = getFileEntry(device, path)
+            val fileEntry = getFileEntry(device, path, directory.activeSuFlavor)
             if (!isCurrentDirectory(directory)) return
             if (fileEntry == null) {
                 handleToast(getString("file.jumpToClipboard.pathNotExist"))
@@ -484,9 +714,9 @@ class FileViewModel internal constructor(
         }
     }
 
-    private suspend fun getFileEntry(device: IDevice, path: String): DeviceFileEntry? {
+    private suspend fun getFileEntry(device: IDevice, path: String, suFlavor: SuFlavor?): DeviceFileEntry? {
         val fileName = path.substringAfterLast(FILE_SPLIT)
-        return DeviceOperate.ls(device, parentPathOf(path)).find { it.name == fileName }
+        return resolveDirectory(device, parentPathOf(path), suFlavor).find { it.name == fileName }
     }
 
     private fun parentPathOf(path: String) = path.substringBeforeLast(FILE_SPLIT).ifEmpty { FILE_SPLIT }
@@ -523,7 +753,7 @@ class FileViewModel internal constructor(
     private suspend fun handleNavigateToFavorite(favoritePath: String, directory: FileUiState) {
         val device = directory.device ?: return
         try {
-            val fileEntry = getFileEntry(device, favoritePath)
+            val fileEntry = getFileEntry(device, favoritePath, directory.activeSuFlavor)
             if (!isCurrentDirectory(directory)) return
             if (fileEntry == null) {
                 handleToast(getString("favorites.pathNotExist", favoritePath))
