@@ -48,18 +48,19 @@ internal fun parseFileMetadata(output: String): DeviceFileMetadata? {
 }
 
 internal object DirectoryListing {
-    // Names and metadata are serialized separately so a filename cannot be mistaken
-    // for whitespace between columns or a delimiter between metadata rows.
+    // Emit all names, compact directory-link flags, and stat lines in bulk so Android mksh
+    // (where printf is an external binary) does not fork per directory entry.
     private val readBatch = """
-        printf '%s\0' "${'$'}#"
+        printf '%s\0' "${'$'}#" "${'$'}@"
+        flags=""
         for entry do
-            printf '%s\0' "${'$'}entry"
             if [ -L "${'$'}entry" ] && [ -d "${'$'}entry" ]; then
-                printf 'directory\0'
+                flags="${'$'}{flags}d"
             else
-                printf 'other\0'
+                flags="${'$'}{flags}o"
             fi
         done
+        printf '%s\0' "${'$'}flags"
         stat -c '%A %s %y' -- "${'$'}@" || exit ${'$'}?
         printf '\0'
     """.trimIndent()
@@ -77,16 +78,20 @@ internal object DirectoryListing {
             if (batchSize.isEmpty() && !fields.hasNext()) break
             val size = batchSize.toIntOrNull() ?: invalidListing()
             if (size <= 0) invalidListing()
-            val files = mutableListOf<Pair<String, Boolean>>()
-            repeat(size) {
+            val names = List(size) {
                 val name = fields.nextOrInvalid().removePrefix("./")
                 if (name.isEmpty() || name == "." || name == ".." || '/' in name) invalidListing()
-                val directoryLink = when (fields.nextOrInvalid()) {
-                    "directory" -> true
-                    "other" -> false
+                name
+            }
+            val flags = fields.nextOrInvalid()
+            if (flags.length != size) invalidListing()
+            val files = names.mapIndexed { index, name ->
+                val directoryLink = when (flags[index]) {
+                    'd' -> true
+                    'o' -> false
                     else -> invalidListing()
                 }
-                files.add(name to directoryLink)
+                name to directoryLink
             }
             val metadata = fields.nextOrInvalid().trimEnd('\r', '\n').lines()
             if (metadata.size != files.size) invalidListing()
