@@ -5,7 +5,7 @@
   #define AppName "EasyADB"
 #endif
 #ifndef AppVersion
-  #define AppVersion "2.0.7"
+  #define AppVersion "2.0.8"
 #endif
 #ifndef AppArch
   #define AppArch "x64"
