@@ -61,12 +61,13 @@ import me.newbieeming.ddmlib.ProcessInfo
 import me.newbieeming.ddmlib.loadApkMetadata
 import me.newbieeming.ddmlib.loadInfo
 import me.newbieeming.screen.empty.EmptyScreen
+import me.newbieeming.screen.file.FilePathRequest
 import me.newbieeming.theme.LocalDesktopTokens
 import me.newbieeming.util.PreferencesUtil
 
 @Composable
-fun AppScreen(
-    onOpenFileLocation: (IDevice, String) -> Unit,
+internal fun AppScreen(
+    onOpenFileLocation: (FilePathRequest) -> Unit,
     taskPaneOpen: Boolean = false,
     onCloseTaskPane: () -> Unit = {},
     onOpenSettings: () -> Unit = {},
@@ -103,7 +104,7 @@ fun AppScreen(
             inlineDetails = maxWidth >= 760.dp && !taskPaneOpen,
             taskPaneOpen = taskPaneOpen,
             onCloseTaskPane = onCloseTaskPane,
-            onOpenFileLocation = { path -> onOpenFileLocation(device, path) }
+            onOpenFileLocation = onOpenFileLocation
         )
     }
 }
@@ -116,7 +117,7 @@ private fun AppWorkspace(
     inlineDetails: Boolean,
     taskPaneOpen: Boolean,
     onCloseTaskPane: () -> Unit,
-    onOpenFileLocation: (String) -> Unit
+    onOpenFileLocation: (FilePathRequest) -> Unit
 ) {
     val tokens = LocalDesktopTokens.current
     val snackbar = LocalSnackbarHostState.current
@@ -499,7 +500,7 @@ private fun AppRow(
 @Composable
 private fun AppDetails(
     app: AppInfo, archive: ApkMetadata?, device: IDevice, revision: Long,
-    loadingManifest: Boolean, onOpenFileLocation: (String) -> Unit,
+    loadingManifest: Boolean, onOpenFileLocation: (FilePathRequest) -> Unit,
     onCopy: (String) -> Unit,
     onClose: () -> Unit, operate: (AppUiEvent.AppOperation) -> Unit,
     confirm: (String, AppUiEvent.AppOperation) -> Unit
@@ -613,20 +614,26 @@ private fun AppDetails(
         HorizontalDivider(thickness = 1.dp, color = tokens.rule)
         Text(uiString("app.apkPath"), style = MaterialTheme.typography.titleSmall, color = tokens.ink)
         paths.forEach { path ->
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                DetailField(path.substringAfterLast('/'), path, Modifier.weight(1f))
-                TooltipIconButton(
-                    tooltip = uiString("app.openApkLocation"),
-                    onClick = { onOpenFileLocation(path) }
-                ) {
-                    Icon(Icons.Outlined.FolderOpen, uiString("app.openApkLocation"), modifier = Modifier.size(18.dp), tint = tokens.muted)
-                }
-                TooltipIconButton(
-                    tooltip = uiString("file.copyPath"),
-                    onClick = { onCopy(path) }
-                ) {
-                    Icon(Icons.Outlined.ContentCopy, uiString("file.copyPath"), modifier = Modifier.size(16.dp), tint = tokens.muted)
-                }
+            PathDetailField(
+                label = path.substringAfterLast('/'),
+                path = path,
+                openLabel = uiString("app.openApkLocation"),
+                onOpen = { onOpenFileLocation(FilePathRequest(device, path)) },
+                onCopy = onCopy
+            )
+        }
+        if (detail != null && metadata != null) {
+            if (metadata.installedAt.isNotBlank()) DetailField(uiString("app.installedAt"), metadata.installedAt)
+            DetailField(uiString("file.column.size"), detail.size)
+            val dataDir = metadata.dataDir
+            if (dataDir.isNotBlank()) {
+                PathDetailField(
+                    label = uiString("app.dataDir"),
+                    path = dataDir,
+                    openLabel = uiString("app.openDataDir"),
+                    onOpen = { onOpenFileLocation(FilePathRequest(device, dataDir, isDirectory = true)) },
+                    onCopy = onCopy
+                )
             }
         }
         HorizontalDivider(thickness = 1.dp, color = tokens.rule)
@@ -638,12 +645,30 @@ private fun AppDetails(
             packageName = app.packageName,
             operate = operate
         )
-        if (detail != null && metadata != null) {
+        if (metadata != null && metadata.installer.isNotBlank()) {
             HorizontalDivider(thickness = 1.dp, color = tokens.rule)
-            if (metadata.installedAt.isNotBlank()) DetailField(uiString("app.installedAt"), metadata.installedAt)
-            DetailField(uiString("file.column.size"), detail.size)
-            if (metadata.installer.isNotBlank()) DetailField(uiString("app.installer"), metadata.installer)
-            if (metadata.dataDir.isNotBlank()) DetailField(uiString("app.dataDir"), metadata.dataDir)
+            DetailField(uiString("app.installer"), metadata.installer)
+        }
+    }
+}
+
+@Composable
+private fun PathDetailField(
+    label: String,
+    path: String,
+    openLabel: String,
+    onOpen: () -> Unit,
+    onCopy: (String) -> Unit
+) {
+    val tokens = LocalDesktopTokens.current
+    val copyLabel = uiString("file.copyPath")
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        DetailField(label, path, Modifier.weight(1f))
+        TooltipIconButton(tooltip = openLabel, onClick = onOpen) {
+            Icon(Icons.Outlined.FolderOpen, openLabel, modifier = Modifier.size(18.dp), tint = tokens.muted)
+        }
+        TooltipIconButton(tooltip = copyLabel, onClick = { onCopy(path) }) {
+            Icon(Icons.Outlined.ContentCopy, copyLabel, modifier = Modifier.size(16.dp), tint = tokens.muted)
         }
     }
 }

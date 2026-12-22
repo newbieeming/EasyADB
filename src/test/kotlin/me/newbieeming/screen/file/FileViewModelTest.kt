@@ -71,6 +71,10 @@ class FileViewModelTest {
 
                 withContext(Dispatchers.Main) { viewModel.onEvent(FileUiEvent.Navigation.OpenPath("/product/priv-app/")) }
                 viewModel.uiState.first { it.parentPath == "/product/priv-app" && !it.isLoading }
+
+                val dataDir = "/data/user/0/com.android.settings"
+                withContext(Dispatchers.Main) { viewModel.openPath("$dataDir/", device, isDirectory = true) }
+                viewModel.uiState.first { it.parentPath == dataDir && !it.isLoading }
             }
         } finally {
             viewModel.viewModelScope.cancel()

@@ -302,9 +302,9 @@ fun NaviScreen(
                             onFilePathHandled = { request ->
                                 if (filePathRequest === request) filePathRequest = null
                             },
-                            onOpenFileLocation = { target, path ->
-                                if (DeviceManager.device.value === target) {
-                                    filePathRequest = FilePathRequest(target, path)
+                            onOpenFileLocation = { request ->
+                                if (DeviceManager.device.value === request.device) {
+                                    filePathRequest = request
                                     viewModel.onEvent(NaviUiEvent.Navigation.SelectDestination(FileRoute))
                                 }
                             },
@@ -1690,7 +1690,7 @@ private fun NavigationContent(
     onCloseTaskPane: () -> Unit,
     onApkDrop: (ApkActionRequest) -> Unit,
     onFilePathHandled: (FilePathRequest) -> Unit,
-    onOpenFileLocation: (IDevice, String) -> Unit,
+    onOpenFileLocation: (FilePathRequest) -> Unit,
     onOpenFiles: () -> Unit,
     onOpenTasks: () -> Unit,
     onOpenSettings: () -> Unit,

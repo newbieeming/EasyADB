@@ -234,14 +234,16 @@ class FileViewModel internal constructor(
         directory.device != null && directory.device === selectedDevice.value &&
             directory.device === uiState.value.device && directory.parentPath == uiState.value.parentPath
 
-    internal fun openPath(path: String, expectedDevice: IDevice) {
+    internal fun openPath(path: String, expectedDevice: IDevice, isDirectory: Boolean = false) {
         val directory = uiState.value
         if (directory.device !== expectedDevice || !isCurrentDirectory(directory)) return
         if (!path.startsWith('/') || '\u0000' in path) {
             handleToast(getString("file.pathUnavailable", path))
             return
         }
-        refreshCurrentDirectory(path.trimEnd('/').ifEmpty { "/" })
+        val normalizedPath = path.trimEnd('/').ifEmpty { "/" }
+        if (isDirectory) navigateToPath(normalizedPath)
+        else refreshCurrentDirectory(normalizedPath)
     }
 
     private suspend fun resolvePathType(device: IDevice, path: String, suFlavor: SuFlavor?): DevicePathType =

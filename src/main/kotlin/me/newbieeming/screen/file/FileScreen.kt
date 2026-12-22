@@ -72,7 +72,7 @@ import me.newbieeming.screen.tasks.fileSize
 import me.newbieeming.theme.LocalDesktopTokens
 import org.jetbrains.skiko.hostOs
 
-internal data class FilePathRequest(val device: IDevice, val path: String)
+internal data class FilePathRequest(val device: IDevice, val path: String, val isDirectory: Boolean = false)
 
 private val quickDirectories = listOf(
     "/sdcard",
@@ -100,7 +100,7 @@ internal fun FileScreen(
         val request = pathRequest ?: return@LaunchedEffect
         if (request.device !== target) onPathHandled(request)
         else if (state.device === request.device) {
-            viewModel.openPath(request.path, request.device)
+            viewModel.openPath(request.path, request.device, request.isDirectory)
             onPathHandled(request)
         }
     }
