@@ -32,8 +32,12 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DefaultWindowExceptionHandlerFactory
 import androidx.compose.ui.window.FrameWindowScope
+import androidx.compose.ui.window.LocalWindowExceptionHandlerFactory
 import androidx.compose.ui.window.WindowDecoration
+import androidx.compose.ui.window.WindowExceptionHandler
+import androidx.compose.ui.window.WindowExceptionHandlerFactory
 import androidx.compose.ui.window.application
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
@@ -381,7 +385,25 @@ fun main() {
             onExit = ::exitApplication
         )
 
-        SwingWindow(
+        val windowExceptionHandlerFactory = remember {
+            object : WindowExceptionHandlerFactory {
+                override fun exceptionHandler(window: Window): WindowExceptionHandler {
+                    val defaultHandler = DefaultWindowExceptionHandlerFactory.exceptionHandler(window)
+                    return object : WindowExceptionHandler {
+                        override fun onException(throwable: Throwable) {
+                            // 先记录完整异常栈，避免默认弹窗只展示 getMessage() 或在重抛后被包装成 CoroutinesInternalError。
+                            ErrorLogger.log(throwable)
+                            defaultHandler.onException(throwable)
+                        }
+                    }
+                }
+            }
+        }
+
+        CompositionLocalProvider(
+            LocalWindowExceptionHandlerFactory provides windowExceptionHandlerFactory
+        ) {
+            SwingWindow(
             title = "EasyADB",
             visible = isWindowVisible,
             onCloseRequest = requestClose,
@@ -550,6 +572,7 @@ fun main() {
                     }
                 )
             }
+        }
         }
     }
 }

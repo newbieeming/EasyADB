@@ -3,6 +3,7 @@ import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import org.jetbrains.compose.desktop.application.tasks.AbstractJLinkTask
 import org.jetbrains.compose.desktop.application.tasks.AbstractJPackageTask
 import java.io.File
+import java.nio.file.Files
 import java.text.SimpleDateFormat
 import java.util.Date
 
@@ -67,13 +68,13 @@ compose.desktop {
             "-XX:G1PeriodicGCInterval=60000"
         )
 
-        buildTypes.release{
+        buildTypes.release {
             jvmArgs += listOf(
                 "-Denv=release",
                 "-Dbuild=${SimpleDateFormat("yyMMddHHmmss").format(Date())}",
                 "-Dbuild_version=${version}"
             )
-            proguard{
+            proguard {
                 isEnabled.set(true)
                 configurationFiles.from(project.file("compose-desktop.pro"))
             }
@@ -145,7 +146,8 @@ val preparePortableMarker = tasks.register("preparePortableMarker") {
 tasks.withType<AbstractJLinkTask>().configureEach {
     // Compose Desktop already defaults stripDebug, noHeaderFiles, noManPages, and stripNativeCommands to true.
     stripJreFonts.set(true)
-    val compressFlag = if (JavaVersion.current() >= JavaVersion.VERSION_21) "--compress=zip-6" else "--compress=2"
+    val compressFlag =
+        if (JavaVersion.current() >= JavaVersion.VERSION_21) "--compress=zip-6" else "--compress=2"
     freeArgs.add(compressFlag)
 }
 
@@ -153,7 +155,7 @@ fun runExternalCommandChecked(
     command: List<String>,
     workingDir: File = projectDir,
     extraPathDirs: List<File> = emptyList(),
-    logger: org.gradle.api.logging.Logger
+    logger: org.gradle.api.logging.Logger,
 ) {
     val pb = ProcessBuilder(command)
         .directory(workingDir)
@@ -163,7 +165,8 @@ fun runExternalCommandChecked(
         val pathKey = env.keys.firstOrNull { it.equals("PATH", ignoreCase = true) } ?: "PATH"
         val existingPath = env[pathKey].orEmpty()
         val prefix = extraPathDirs.joinToString(File.pathSeparator) { it.absolutePath }
-        env[pathKey] = if (existingPath.isBlank()) prefix else "$prefix${File.pathSeparator}$existingPath"
+        env[pathKey] =
+            if (existingPath.isBlank()) prefix else "$prefix${File.pathSeparator}$existingPath"
     }
     val process = pb.start()
     process.inputStream.bufferedReader().useLines { lines ->
@@ -191,7 +194,8 @@ when {
 
         tasks.register("packageReleaseCustomMsi") {
             group = "compose desktop"
-            description = "Packages an optimized Windows MSI with no-reboot WiX overrides and embedded zh-CN/zh-TW transforms."
+            description =
+                "Packages an optimized Windows MSI with no-reboot WiX overrides and embedded zh-CN/zh-TW transforms."
             dependsOn("createReleaseDistributable")
             dependsOn(rootProject.tasks.matching { it.name == "unzipWix" })
 
@@ -224,7 +228,8 @@ when {
                     stagedDir.deleteRecursively()
                 }
                 stagedDir.mkdirs()
-                project.file("packaging/windows/main.wxs").copyTo(File(stagedDir, "main.wxs"), overwrite = true)
+                project.file("packaging/windows/main.wxs")
+                    .copyTo(File(stagedDir, "main.wxs"), overwrite = true)
                 project.file("packaging/windows/MsiInstallerStrings_en.wxl")
                     .copyTo(File(stagedDir, "MsiInstallerStrings_en.wxl"), overwrite = true)
 
@@ -262,7 +267,8 @@ when {
                 )
 
                 val msiFile = expectedMsiFile.get().asFile.takeIf { it.isFile }
-                    ?: msiOutDir.listFiles()?.firstOrNull { it.isFile && it.extension.equals("msi", ignoreCase = true) }
+                    ?: msiOutDir.listFiles()
+                        ?.firstOrNull { it.isFile && it.extension.equals("msi", ignoreCase = true) }
                     ?: throw GradleException("Expected MSI output not found in ${msiOutDir.absolutePath}")
 
                 val embedScript = project.file("packaging/windows/embed-msi-transforms.ps1")
@@ -290,14 +296,16 @@ when {
 
         tasks.register("packageReleaseInnoSetup") {
             group = "compose desktop"
-            description = "Packages a compressed multi-language Windows Inno Setup installer (.exe) from the release app image."
+            description =
+                "Packages a compressed multi-language Windows Inno Setup installer (.exe) from the release app image."
             dependsOn("createReleaseDistributable")
 
             val appImageProvider = releaseAppDir.map { it.dir(appName) }
             val issScriptProvider = layout.projectDirectory.file("packaging/windows/EasyADB.iss")
             val langsDirProvider = layout.projectDirectory.dir("packaging/windows/inno-langs")
             val iconProvider = layout.projectDirectory.file("launcher/logo.ico")
-            val expectedExeFile = releaseInnoDir.map { it.file("${appName}-${appVersion}-windows-${hostArch}-setup.exe") }
+            val expectedExeFile =
+                releaseInnoDir.map { it.file("${appName}-${appVersion}-windows-${hostArch}-setup.exe") }
 
             inputs.dir(appImageProvider)
             inputs.file(issScriptProvider)
@@ -306,7 +314,8 @@ when {
             outputs.file(expectedExeFile)
 
             doLast {
-                val envIscc = System.getenv("INNO_SETUP_ISCC")?.takeIf { it.isNotBlank() }?.let(::File)
+                val envIscc =
+                    System.getenv("INNO_SETUP_ISCC")?.takeIf { it.isNotBlank() }?.let(::File)
                 val pathIscc = System.getenv("PATH")
                     ?.split(File.pathSeparatorChar)
                     ?.map { File(it.trim('"'), "ISCC.exe") }
@@ -357,13 +366,16 @@ when {
             }
         }
     }
+
     hostOsName.contains("mac") -> {
         tasks.register<Exec>("packageReleasePortable") {
             group = "compose desktop"
-            description = "Packages a portable macOS ZIP archive preserving .app symlinks and permissions."
+            description =
+                "Packages a portable macOS ZIP archive preserving .app symlinks and permissions."
             dependsOn("createReleaseDistributable")
             val appBundle = releaseAppDir.map { it.dir("${appName}.app") }
-            val archiveFile = portableDir.map { it.file("${appName}-${appVersion}-macos-${hostArch}-portable.zip") }
+            val archiveFile =
+                portableDir.map { it.file("${appName}-${appVersion}-macos-${hostArch}-portable.zip") }
             inputs.dir(appBundle)
             outputs.file(archiveFile)
             doFirst {
@@ -377,6 +389,7 @@ when {
             )
         }
     }
+
     else -> {
         tasks.register<Tar>("packageReleasePortable") {
             group = "compose desktop"
@@ -392,3 +405,39 @@ when {
         }
     }
 }
+
+// 运行期间其他 Gradle 构建（如 :jar、:test）会原地覆盖仓库内的项目 JAR，
+// 导致运行中的 JVM 懒加载类时抛出 NoClassDefFoundError；启动前将项目 JAR 复制到临时目录隔离。
+tasks.withType<JavaExec>()
+    .matching { it.name == "run" || it.name == "runRelease" }
+    .configureEach {
+        var snapshotDir: File? = null
+        doFirst {
+            val rootPath = rootProject.projectDir.toPath().toAbsolutePath().normalize()
+            val entries = classpath.files
+            val localJars = entries.filter { file ->
+                file.isFile &&
+                        file.extension.equals("jar", ignoreCase = true) &&
+                        file.toPath().toAbsolutePath().normalize().startsWith(rootPath)
+            }.toHashSet()
+            if (localJars.isEmpty()) return@doFirst
+            val dir = Files.createTempDirectory("easyadb-run-").toFile()
+            snapshotDir = dir
+            val remapped = entries.map { file ->
+                if (file !in localJars) {
+                    file
+                } else {
+                    val rel = rootPath.relativize(file.toPath().toAbsolutePath().normalize())
+                    val target = dir.toPath().resolve(rel).toFile()
+                    target.parentFile.mkdirs()
+                    file.copyTo(target, overwrite = true)
+                    target
+                }
+            }
+            classpath = project.files(remapped)
+        }
+        doLast {
+            snapshotDir?.deleteRecursively()
+            snapshotDir = null
+        }
+    }
