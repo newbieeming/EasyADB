@@ -21,8 +21,7 @@ class UiHierarchyRouteLayoutTest {
         val layout = layoutRouteGrid(
             segments = segments,
             widthsPx = widths,
-            maxWidthPx = 520,
-            columnGapPx = 0
+            maxWidthPx = 520
         )
 
         assertEquals(6, layout.rows.size)
@@ -32,7 +31,6 @@ class UiHierarchyRouteLayoutTest {
         assertTrue(layout.rows[3].isFullWidth)
         assertTrue(layout.rows[4].isFullWidth)
         assertEquals(listOf(segments[6], segments[7]), layout.rows[5].segments)
-        assertEquals(listOf(248, 240), layout.columnWidthsPx)
         assertEquals(560, layout.contentWidthPx)
     }
 
@@ -48,13 +46,12 @@ class UiHierarchyRouteLayoutTest {
         val layout = layoutRouteGrid(
             segments = segments,
             widthsPx = widths,
-            maxWidthPx = 920,
-            columnGapPx = 0
+            maxWidthPx = 920
         )
 
         assertEquals(1, layout.rows.size)
         assertEquals(4, layout.rows.first().segments.size)
-        assertEquals(listOf(220, 230, 220, 190), layout.columnWidthsPx)
+        assertEquals(860, layout.contentWidthPx)
     }
 
     @Test
@@ -66,8 +63,7 @@ class UiHierarchyRouteLayoutTest {
         val layout = layoutRouteGrid(
             segments = segments,
             widthsPx = listOf(240, 250),
-            maxWidthPx = 420,
-            columnGapPx = 0
+            maxWidthPx = 420
         )
 
         assertEquals(2, layout.rows.size)

@@ -7,15 +7,21 @@ import com.android.ddmlib.IDevice
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import me.newbieeming.base.BaseViewModel
 import me.newbieeming.ddmlib.ClipboardUtil
 import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.ddmlib.DeviceOperate
+import me.newbieeming.ddmlib.Log
 import me.newbieeming.ddmlib.UiHierarchyCapture
 import java.awt.image.BufferedImage
 import java.io.IOException
@@ -46,6 +52,7 @@ internal data class UiHierarchyUiState(
 }
 
 private val CAPTURE_TIME_FORMATTER = DateTimeFormatter.ofPattern("HH:mm:ss")
+private const val CAPTURE_TIMEOUT_MS = 30_000L
 
 internal class UiHierarchyViewModel : BaseViewModel<UiHierarchyUiState>() {
     private var captureJob: Job? = null
@@ -92,32 +99,44 @@ internal class UiHierarchyViewModel : BaseViewModel<UiHierarchyUiState>() {
         val current = _uiState.value
         if (current.capturing) return
         val device = current.device ?: return
-        _uiState.update {
-            it.copy(
-                capturing = true,
-                error = null
-            )
-        }
         captureJob?.cancel()
         captureJob = viewModelScope.launch {
+            _uiState.update { it.copy(capturing = true, error = null) }
+            val request = coroutineContext.job
+            var stage = "screenshot"
+            // 在主线程独立结束等待，并校验设备与请求归属，防止旧超时污染新状态。
+            val timeout = launch {
+                delay(CAPTURE_TIMEOUT_MS)
+                if (!isActive || !isCurrentDevice(device) || captureJob !== request) return@launch
+                Log.w("UiHierarchy", "Capture timed out at $stage, enhanced=${current.enhanced}")
+                _uiState.update { it.copy(capturing = false, error = getString("uihierarchy.error.timeout")) }
+                request.cancel()
+            }
             try {
                 // 截图、层级与 Activity 都按当前设备校验，设备切换后丢弃旧结果。
-                val image = withContext(Dispatchers.IO) {
+                val image = runInterruptible(Dispatchers.IO) {
                     DeviceOperate.screenshot(device)
                         ?: throw IOException(getString("uihierarchy.error.screenshot"))
                 }
-                if (!isCurrentDevice(device)) return@launch
+                ensureActive()
+                if (!isCurrentDevice(device) || captureJob !== request) return@launch
+                stage = "focusedActivity"
                 val focusedActivity = DeviceOperate.findFocusedAppActivity(device)
                     .ifBlank { DeviceOperate.findCurrentActivity(device) }
-                if (!isCurrentDevice(device)) return@launch
+                ensureActive()
+                if (!isCurrentDevice(device) || captureJob !== request) return@launch
+                stage = "hierarchy"
                 val tree = withContext(Dispatchers.Default) {
                     captureWithFocusCompensation(device, focusedActivity, current.enhanced)
                 }
-                if (!isCurrentDevice(device)) return@launch
+                ensureActive()
+                if (!isCurrentDevice(device) || captureJob !== request) return@launch
+                stage = "bitmap"
                 val bitmap = withContext(Dispatchers.Default) {
                     (image as BufferedImage).toComposeImageBitmap()
                 }
-                if (!isCurrentDevice(device)) return@launch
+                ensureActive()
+                if (!isCurrentDevice(device) || captureJob !== request) return@launch
                 val expanded = initialExpandedNodeIds(tree)
                 _uiState.update {
                     it.copy(
@@ -138,16 +157,21 @@ internal class UiHierarchyViewModel : BaseViewModel<UiHierarchyUiState>() {
                         scrollToNodeId = null
                     )
                 }
-            } catch (exception: CancellationException) {
-                throw exception
             } catch (exception: Exception) {
-                if (!isCurrentDevice(device)) return@launch
+                ensureActive()
+                if (!isCurrentDevice(device) || captureJob !== request) return@launch
+                Log.e("UiHierarchy", "Capture failed at $stage, enhanced=${current.enhanced}", exception)
                 _uiState.update {
                     it.copy(
                         capturing = false,
                         error = exception.message?.takeIf(String::isNotBlank)
                             ?: getString("uihierarchy.error.captureFailed")
                     )
+                }
+            } finally {
+                timeout.cancel()
+                if (captureJob === request && _uiState.value.capturing) {
+                    _uiState.update { it.copy(capturing = false) }
                 }
             }
         }
@@ -310,22 +334,18 @@ internal class UiHierarchyViewModel : BaseViewModel<UiHierarchyUiState>() {
         focusedActivity: String,
         device: IDevice
     ): UiHierarchyTree {
-        val focusedPackage = focusedActivity.substringBefore('/')
-            .takeIf { '/' in focusedActivity && it.isNotBlank() }
-            ?: return tree
-        if (tree.windows.any { it.title == focusedActivity } || containsFocusedPackage(tree, focusedPackage)) return tree
+        if (focusedActivity.isBlank() || tree.containsActivity(focusedActivity)) return tree
         val supplement = loadActivitySupplement(device, focusedActivity) ?: return tree
-        // 焦点分裂时把 Activity 的 dumpsys 树放到应用窗口之上，同时保留系统浮窗层级。
-        return mergeSupplementWindow(tree, supplement.window, supplement.root)
-    }
-
-    private fun containsFocusedPackage(tree: UiHierarchyTree, focusedPackage: String): Boolean {
-        if (tree.windows.isNotEmpty()) {
-            return tree.windows.zip(tree.roots).any { (window, root) ->
-                window.type == "application" && root.packageName == focusedPackage
-            }
-        }
-        return tree.roots.any { it.packageName == focusedPackage }
+        // 仅在需要补窗时读取真实 Z-order，避免底层桌面覆盖上层嵌入窗口。
+        val windowDump = DeviceOperate.queryShell("dumpsys window windows", device)
+        val windows = if (windowDump.isNotBlank()) windowInfo(windowDump) else emptyList()
+        return mergeSupplementWindow(
+            baseTree = tree,
+            supplementWindow = supplement.window,
+            supplementRoot = supplement.root,
+            focusedActivity = focusedActivity,
+            windowInfos = windows
+        )
     }
 
     private suspend fun loadActivitySupplement(

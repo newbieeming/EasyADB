@@ -204,6 +204,28 @@ class ActivityViewHierarchyParserTest {
     }
 
     @Test
+    fun recognizesLauncherBehindEmbeddedMapWithoutAddingAnotherFullScreenWindow() {
+        val tree = parseUiHierarchyXml(
+            """
+                <hierarchy>
+                  <window title="com.syu.launcher/com.syu.launcher.MainActivity" type="BASE_APPLICATION" layer="5">
+                    <node class="FrameLayout" package="com.syu.launcher" bounds="[0,0][1280,720]" />
+                  </window>
+                  <window title="地图" type="application" layer="6" focused="true">
+                    <node class="FrameLayout" package="com.google.android.apps.maps" bounds="[721,70][1263,426]">
+                      <node class="FrameLayout" content-desc="已保存" bounds="[940,374][1043,426]" />
+                    </node>
+                  </window>
+                </hierarchy>
+            """.trimIndent()
+        )
+        assertTrue(tree.containsActivity("com.syu.launcher/.MainActivity"))
+        assertTrue(tree.containsActivity("com.google.android.apps.maps/com.google.android.maps.MapsActivity"))
+        assertFalse(tree.containsActivity("com.syu.launcher/.OtherActivity"))
+        assertEquals("已保存", findDeepestNodeAt(tree, 941, 375)?.contentDesc)
+    }
+
+    @Test
     fun preservesOverlayOrderWhenInsertingAboveWindowManagerApplication() {
         val base = parseUiHierarchyXml(
             """
@@ -244,5 +266,89 @@ class ActivityViewHierarchyParserTest {
         assertEquals(listOf(0, 1), merged.windows.map(UiHierarchyWindow::layer))
         assertEquals(merged.windows.size, merged.roots.size)
         assertEquals("com.google.android.apps.maps", merged.windows.first().title)
+    }
+
+    @Test
+    fun ignoresUntitledFloatingBallWhenCheckingFocusedActivityPresence() {
+        val tree = parseUiHierarchyXml(
+            """
+                <hierarchy>
+                  <window id="full" title="地图" type="application" layer="1" active="true" focused="true" bounds="[0,0][1280,720]">
+                    <node class="android.widget.FrameLayout" package="com.google.android.apps.maps" bounds="[0,0][1280,720]" />
+                  </window>
+                  <window id="ball" title="" type="application" layer="2" bounds="[1180,340][1280,440]">
+                    <node class="android.widget.FrameLayout" package="com.txznet.txz" bounds="[1180,340][1280,440]" />
+                  </window>
+                </hierarchy>
+            """.trimIndent()
+        )
+        assertFalse(tree.containsActivity("com.txznet.txz/com.txznet.reserve.activity.ReserveNoHistoryStandardActivity6"))
+        assertTrue(tree.containsActivity("com.google.android.apps.maps/com.google.android.apps.maps.MapsActivity"))
+    }
+
+    @Test
+    fun normalizesComponentWithWindowTokenPrefix() {
+        assertEquals(
+            ComponentKey("com.syu.launcher", "com.syu.launcher.MainActivity"),
+            normalizeComponent("5826b6d com.syu.launcher/com.syu.launcher.MainActivity")
+        )
+    }
+
+    @Test
+    fun keepsLauncherSupplementBelowEmbeddedMapUsingRealZOrder() {
+        val base = parseUiHierarchyXml(
+            """
+                <hierarchy>
+                  <window id="maps" title="地图" type="application" layer="1" active="true" focused="true" bounds="[721,70][1263,426]">
+                    <node class="android.widget.FrameLayout" package="com.google.android.apps.maps" bounds="[721,70][1263,426]">
+                      <node class="android.widget.FrameLayout" content-desc="探索" bounds="[730,360][820,420]" />
+                    </node>
+                  </window>
+                </hierarchy>
+            """.trimIndent()
+        )
+        val launcherDump = """
+            ACTIVITY com.syu.launcher/.MainActivity 123 pid=1613
+              View Hierarchy:
+                DecorView@74a9f89[MainActivity]
+                  android.widget.LinearLayout{457db8e V.E...... ........ 0,0-1280,720}
+                    android.widget.FrameLayout{1168068 V.E...... ........ 721,70-1263,426 #7f0b0307 app:id/task_root}
+        """.trimIndent()
+        val supplement = assertNotNull(parseActivityViewHierarchy(launcherDump, "com.syu.launcher/.MainActivity"))
+        val windowInfos = listOf(
+            WindowInfo(
+                token = "907cf12",
+                title = "com.google.android.apps.maps/com.google.android.apps.maps.MapsActivity",
+                layer = 6,
+                type = "BASE_APPLICATION",
+                bounds = UiBounds(721, 70, 1263, 426),
+                packageName = "com.google.android.apps.maps",
+                pid = 2909,
+                app = true,
+                touchable = true
+            ),
+            WindowInfo(
+                token = "5826b6d",
+                title = "com.syu.launcher/com.syu.launcher.MainActivity",
+                layer = 5,
+                type = "BASE_APPLICATION",
+                bounds = UiBounds(0, 0, 1280, 720),
+                packageName = "com.syu.launcher",
+                pid = 1613,
+                app = true,
+                touchable = true
+            )
+        )
+        val merged = mergeSupplementWindow(
+            baseTree = base,
+            supplementWindow = supplement.window,
+            supplementRoot = supplement.root,
+            focusedActivity = "com.syu.launcher/.MainActivity",
+            windowInfos = windowInfos
+        )
+        val mapsLayer = merged.windows.first { it.id == "maps" }.layer
+        val launcherLayer = merged.windows.first { it.id == "dumpsys-0" }.layer
+        assertTrue(launcherLayer < mapsLayer)
+        assertEquals("探索", findDeepestNodeAt(merged, 760, 380)?.contentDesc)
     }
 }

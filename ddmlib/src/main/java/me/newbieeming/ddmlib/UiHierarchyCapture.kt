@@ -10,20 +10,17 @@ import java.io.IOException
 
 object UiHierarchyCapture {
     private const val AGENT_RESOURCE = "/agent/ui-hierarchy-agent.dex"
-    private const val REMOTE_AGENT_DEX = "/data/local/tmp/easyadb_ui_agent.dex"
-    private const val AGENT_COMMAND =
-        "CLASSPATH=$REMOTE_AGENT_DEX app_process /data/local/tmp me.newbieeming.uiagent.UiHierarchyAgent"
     private const val AGENT_TIMEOUT_MS = 12_000L
+    private const val CLEANUP_TIMEOUT_MS = 2_000L
     private const val MAX_XML_BYTES = 8 * 1024 * 1024
 
     suspend fun capture(device: IDevice): String {
-        // DEX 以临时文件形式上传，设备端与本地副本都在 finally 中删除。
-        var localDex: File? = null
+        // 超时后用户可以立即重试，每次只清理本次上传的文件。
+        val dexFile = withContext(Dispatchers.IO) {
+            File.createTempFile("easyadb-ui-agent-", ".dex")
+        }
+        val remoteDex = "/data/local/tmp/${dexFile.name}"
         try {
-            val dexFile = withContext(Dispatchers.IO) {
-                File.createTempFile("easyadb-ui-agent-", ".dex")
-            }
-            localDex = dexFile
             withContext(Dispatchers.IO) {
                 val input = UiHierarchyCapture::class.java.getResourceAsStream(AGENT_RESOURCE)
                     ?: throw IOException("Missing packaged UI hierarchy agent")
@@ -32,12 +29,12 @@ object UiHierarchyCapture {
                 }
             }
             runInterruptible(Dispatchers.IO) {
-                device.pushFile(dexFile.absolutePath, REMOTE_AGENT_DEX)
+                device.pushFile(dexFile.absolutePath, remoteDex)
             }
             val output = String(
                 DeviceOperate.readShellBytes(
                     device,
-                    AGENT_COMMAND,
+                    "CLASSPATH=$remoteDex app_process /data/local/tmp me.newbieeming.uiagent.UiHierarchyAgent",
                     MAX_XML_BYTES,
                     AGENT_TIMEOUT_MS
                 ),
@@ -45,10 +42,11 @@ object UiHierarchyCapture {
             )
             return extractAgentXml(output)
         } finally {
-            localDex?.delete()
+            dexFile.delete()
             withContext(NonCancellable) {
                 runCatching {
-                    DeviceOperate.readShellOutput(device, "rm -f $REMOTE_AGENT_DEX")
+                    // 设备断开或挂死时限制清理耗时，避免长期占用 IO 线程。
+                    DeviceOperate.readShellOutput(device, "rm -f $remoteDex", CLEANUP_TIMEOUT_MS)
                 }
             }
         }

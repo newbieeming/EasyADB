@@ -12,7 +12,7 @@ internal data class ActivityViewHierarchy(
     val root: UiHierarchyNode
 )
 
-private data class ComponentKey(
+internal data class ComponentKey(
     val packageName: String,
     val className: String
 )
@@ -279,8 +279,33 @@ private fun MutableViewNode.toUiHierarchyNode(
     )
 }
 
-private fun normalizeComponent(raw: String): ComponentKey? {
-    val token = raw.trim().substringBefore(' ')
+internal fun UiHierarchyTree.containsActivity(component: String): Boolean {
+    val target = normalizeComponent(component) ?: return false
+    if (windows.isEmpty()) return roots.any { it.packageName == target.packageName }
+    val pairs = windows.zip(roots)
+    val maxAppArea = pairs
+        .filter { (window, _) -> window.type in applicationWindowTypes }
+        .maxOfOrNull { (window, root) -> maxOf(window.bounds.area, root.bounds.area) }
+        ?: 0L
+    return pairs.any { (window, root) ->
+        if (window.type !in applicationWindowTypes) return@any false
+        // WindowManager 使用组件全名，UiAutomation 通常只提供应用标题。
+        val namedActivity = normalizeComponent(window.title)
+        if (namedActivity != null) return@any namedActivity == target
+        if (root.packageName != target.packageName) return@any false
+        // 同包无标题且非焦点的小悬浮窗（例如悬浮球）不能代表目标 Activity 已存在。
+        window.title.isNotBlank() ||
+            window.active ||
+            window.focused ||
+            maxAppArea == 0L ||
+            maxOf(window.bounds.area, root.bounds.area) * 2 >= maxAppArea
+    }
+}
+
+private val WHITESPACE = Regex("""\s+""")
+
+internal fun normalizeComponent(raw: String): ComponentKey? {
+    val token = raw.trim().split(WHITESPACE).firstOrNull { '/' in it } ?: return null
     val slash = token.indexOf('/')
     if (slash <= 0 || slash == token.lastIndex) return null
     val packageName = token.substring(0, slash)

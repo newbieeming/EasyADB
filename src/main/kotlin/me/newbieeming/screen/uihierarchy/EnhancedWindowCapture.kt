@@ -1,9 +1,9 @@
 package me.newbieeming.screen.uihierarchy
 
 import com.android.ddmlib.IDevice
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withTimeoutOrNull
 import me.newbieeming.ddmlib.DeviceOperate
 import me.newbieeming.ddmlib.Log
 import me.newbieeming.ddmlib.WindowViewCapture
@@ -62,13 +62,11 @@ internal fun matchPrimaryWindows(
     }
 }
 
-private suspend inline fun <T> optionalCapture(block: () -> T): T? = try {
+private suspend inline fun <T> optionalCapture(stage: String, block: () -> T): T? = try {
     block()
-} catch (cancelled: CancellationException) {
-    throw cancelled
 } catch (error: Exception) {
     currentCoroutineContext().ensureActive()
-    Log.w("WindowViewCapture", error.message.orEmpty())
+    Log.w("WindowViewCapture", "$stage failed: $error")
     null
 }
 
@@ -76,7 +74,7 @@ internal suspend fun captureEnhancedWindows(
     device: IDevice, primary: UiHierarchyTree?, focusedActivity: String
 ): UiHierarchyTree? {
     val windows = windowInfo(DeviceOperate.queryShell("dumpsys window windows", device))
-    val encoded = optionalCapture { decodeWindowViews(WindowViewCapture.visibleWindows(device)) }
+    val encoded = optionalCapture("dump-visible-window-views") { decodeWindowViews(WindowViewCapture.visibleWindows(device)) }
         .orEmpty().associateBy { it.title.substringBefore(' ') }
     val remaining = primary?.windows.orEmpty().zip(primary?.roots.orEmpty()).toMutableList()
     val matches = matchPrimaryWindows(windows, remaining, encoded)
@@ -93,7 +91,9 @@ internal suspend fun captureEnhancedWindows(
         val window = match.first.copy(layer = info.layer)
         results += window to match.second.withWindow(window, info)
     }
-    supplementViewProperties(device, missing)
+    // 所有进程共享一次查询和一次属性导出的时间，超时后保留已经读到的窗口。
+    withTimeoutOrNull(6_500L) { supplementViewProperties(device, missing) }
+        ?: Log.w("WindowViewCapture", "JDWP property capture timed out after 6500 ms")
     for ((info, view) in missing) {
         val root = view?.root ?: continue
         val focused = info.title == focusedActivity
@@ -113,10 +113,10 @@ private suspend fun supplementViewProperties(device: IDevice, missing: MutableMa
         info.app && info.bounds.area > 0 && missing[info]?.root?.text.isNullOrEmpty()
     }.groupBy { it.pid }
     if (targets.keys.none { it != null }) return
-    val pids = optionalCapture { WindowViewCapture.debuggablePids(device) } ?: return
+    val pids = optionalCapture("track-jdwp") { WindowViewCapture.debuggablePids(device) } ?: return
     for ((pid, group) in targets) {
         if (pid == null || pid !in pids) continue
-        val dumps = optionalCapture {
+        val dumps = optionalCapture("jdwp:$pid") {
             WindowViewCapture.viewProperties(device, pid, group.mapTo(mutableSetOf()) { it.title })
         } ?: continue
         val available = dumps.entries.mapIndexedNotNullTo(mutableListOf()) { i, entry ->

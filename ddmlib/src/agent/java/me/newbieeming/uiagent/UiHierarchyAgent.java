@@ -6,6 +6,7 @@ import android.graphics.Rect;
 import android.os.Build;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
 
@@ -25,6 +26,7 @@ import java.util.List;
 @SuppressWarnings("deprecation")
 public final class UiHierarchyAgent {
     private static final int MAX_DEPTH = 128;
+    private static final int WINDOW_READY_TIMEOUT_MS = 400;
 
     private UiHierarchyAgent() {
     }
@@ -149,6 +151,37 @@ public final class UiHierarchyAgent {
     }
 
     private static List<WindowCapture> collectWindows(UiAutomation uiAutomation) {
+        // 轮询等待期间只读取窗口元数据并按排序后的 ID 判稳，避免反复跨进程拉取根节点树。
+        long deadline = SystemClock.uptimeMillis() + WINDOW_READY_TIMEOUT_MS;
+        List<Integer> previousIds = Collections.emptyList();
+        while (true) {
+            List<AccessibilityWindowInfo> windows = uiAutomation.getWindows();
+            List<Integer> ids = new ArrayList<>();
+            boolean hasActiveWindow = false;
+            if (windows != null) {
+                for (AccessibilityWindowInfo window : windows) {
+                    if (window == null) {
+                        continue;
+                    }
+                    Rect bounds = new Rect();
+                    window.getBoundsInScreen(bounds);
+                    if (!hasArea(bounds)) {
+                        continue;
+                    }
+                    ids.add(window.getId());
+                    hasActiveWindow |= window.isActive() || window.isFocused();
+                }
+            }
+            Collections.sort(ids);
+            if (SystemClock.uptimeMillis() >= deadline || (hasActiveWindow && ids.equals(previousIds))) {
+                return readWindows(uiAutomation);
+            }
+            previousIds = ids;
+            SystemClock.sleep(40);
+        }
+    }
+
+    private static List<WindowCapture> readWindows(UiAutomation uiAutomation) {
         List<WindowCapture> captures = new ArrayList<>();
         List<AccessibilityWindowInfo> windows = uiAutomation.getWindows();
         if (windows == null) {
