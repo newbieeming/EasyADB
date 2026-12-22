@@ -29,6 +29,13 @@ sealed class FileUiEvent {
         data object DragEnd : Drag()
     }
 
+    // 权限模式相关事件
+    sealed class Privilege : FileUiEvent() {
+        data object RestartAdbRoot : Privilege()
+        data object EnableSuMode : Privilege()
+        data object DisableSuMode : Privilege()
+    }
+
     // 收藏夹相关事件
     sealed class Favorites : FileUiEvent() {
         data class ToggleFavorite(val filePath: String) : Favorites()
