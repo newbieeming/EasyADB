@@ -51,6 +51,9 @@ object PreferencesUtil {
      */
     const val PREFERENCES_NAV_BAR_POSITION = "settings.nav.position"
 
+    /** 文件侧边栏展开状态 */
+    const val PREFERENCES_FILE_SIDEBAR_EXPANDED = "file.sidebar.expanded"
+
     /** 文件预览自动换行状态 */
     const val PREFERENCES_FILE_PREVIEW_WRAP = "file.preview.wrap"
 

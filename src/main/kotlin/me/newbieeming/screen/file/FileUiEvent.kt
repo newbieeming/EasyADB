@@ -6,6 +6,8 @@ sealed class FileUiEvent {
     // 导航相关事件
     sealed class Navigation : FileUiEvent() {
         data object Refresh : Navigation()
+        data object GoBack : Navigation()
+        data object GoForward : Navigation()
         data class NavigateToPath(val path: String) : Navigation()
         data class OpenPath(val path: String) : Navigation()
         data object JumpToClipboardPath : Navigation()

@@ -83,6 +83,7 @@ class FileViewModel internal constructor(
     private var filterJob: Job? = null
     private var privilegeJob: Job? = null
     private var hasOpened = false
+    private val navigationHistory = FileNavigationHistory()
 
     init {
         viewModelScope.launch {
@@ -93,13 +94,16 @@ class FileViewModel internal constructor(
                         uiState.value.device?.serialNumber == device.serialNumber
                     filterJob?.cancel()
                     if (!sameSerialSwitchingRoot) {
+                        navigationHistory.clear()
                         privilegeJob?.cancel()
                         _uiState.update {
                             it.copy(
                                 privilegeMode = FilePrivilegeMode.Shell,
                                 privilegeStatus = null,
                                 isPermissionDenied = false,
-                                isSwitchingPrivilege = false
+                                isSwitchingPrivilege = false,
+                                canGoBack = navigationHistory.canGoBack(),
+                                canGoForward = navigationHistory.canGoForward()
                             )
                         }
                     }
@@ -164,6 +168,8 @@ class FileViewModel internal constructor(
     private suspend fun handleNavigationEvent(event: FileUiEvent.Navigation, directory: FileUiState) {
         when (event) {
             is FileUiEvent.Navigation.Refresh -> refreshCurrentDirectory()
+            is FileUiEvent.Navigation.GoBack -> navigateBack()
+            is FileUiEvent.Navigation.GoForward -> navigateForward()
             is FileUiEvent.Navigation.NavigateToPath -> navigateToPath(event.path)
             is FileUiEvent.Navigation.OpenPath -> openPath(event.path, directory.device ?: return)
             is FileUiEvent.Navigation.JumpToClipboardPath -> handleJumpToClipboardPath(directory)
@@ -437,6 +443,7 @@ class FileViewModel internal constructor(
                         }
                     }
                     filterJob?.cancel()
+                    navigationHistory.record(origin.parentPath, destination)
                     setDirectory(destination, device, loading = true)
                     directory = uiState.value
                     resolving = false
@@ -498,14 +505,28 @@ class FileViewModel internal constructor(
                 filterStr = "",
                 isDragging = false,
                 isSelectionMode = false,
-                selectedFilePaths = emptySet()
+                selectedFilePaths = emptySet(),
+                canGoBack = navigationHistory.canGoBack(),
+                canGoForward = navigationHistory.canGoForward()
             )
         }
     }
 
-    private fun navigateToPath(path: String) {
+    private fun navigateToPath(path: String, recordHistory: Boolean = true) {
+        val destination = path.trimEnd('/').ifEmpty { "/" }
+        if (recordHistory) navigationHistory.record(uiState.value.parentPath, destination)
         filterJob?.cancel()
-        resetDirectory(path, uiState.value.device)
+        resetDirectory(destination, uiState.value.device)
+    }
+
+    private fun navigateBack() {
+        val destination = navigationHistory.goBack(uiState.value.parentPath) ?: return
+        navigateToPath(destination, recordHistory = false)
+    }
+
+    private fun navigateForward() {
+        val destination = navigationHistory.goForward(uiState.value.parentPath) ?: return
+        navigateToPath(destination, recordHistory = false)
     }
 
     private fun handleUpdateFilterWithDebounce(filter: String) {
