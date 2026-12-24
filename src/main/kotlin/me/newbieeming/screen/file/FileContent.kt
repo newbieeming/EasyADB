@@ -197,6 +197,7 @@ internal fun FileContent(
     onEvent: (FileUiEvent) -> Unit,
     onOperation: (FileUiEvent.FileOperation) -> Unit,
     onInspect: () -> Unit,
+    onPreview: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -227,6 +228,9 @@ internal fun FileContent(
 
     val dismissMenu: () -> Unit = { menuOpen = false }
     val menuContent: @Composable ColumnScope.() -> Unit = {
+        if (!file.isDirectory) {
+            DropdownMenuItem(text = { Text(uiString("file.preview")) }, onClick = { dismissMenu(); onPreview() })
+        }
         DropdownMenuItem(text = { Text(uiString("file.details")) }, onClick = { dismissMenu(); onInspect() })
         DropdownMenuItem(
             text = { Text(uiString("file.copyPath")) },

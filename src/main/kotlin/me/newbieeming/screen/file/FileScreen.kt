@@ -67,6 +67,7 @@ import me.newbieeming.ddmlib.FilePrivilegeMode
 import me.newbieeming.ddmlib.SuFlavor
 import me.newbieeming.ddmlib.readApkMetadata
 import me.newbieeming.screen.empty.EmptyScreen
+import me.newbieeming.screen.file.preview.FilePreviewManager
 import me.newbieeming.screen.tasks.ApkActionRequest
 import me.newbieeming.screen.tasks.fileSize
 import me.newbieeming.theme.LocalDesktopTokens
@@ -132,6 +133,12 @@ private fun FileBrowser(
     var sortState by remember { mutableStateOf(FileSortState()) }
     val inspected = state.children.firstOrNull { it.absolutePath == inspectedPath }
     val sortedChildren = remember(state.children, sortState) { sortFileEntries(state.children, sortState) }
+    val previewSiblings = remember(sortedChildren) { sortedChildren.filterNot { it.isDirectory } }
+    val openPreview: (DeviceFileEntry) -> Unit = { target ->
+        if (!target.isDirectory) {
+            FilePreviewManager.open(device, target, previewSiblings, state.activeSuFlavor)
+        }
+    }
     val searchValue = searchInput.takeIf { it.text == state.filterStr }
         ?: TextFieldValue(state.filterStr, TextRange(state.filterStr.length))
     val windowInfo = LocalWindowInfo.current
@@ -176,6 +183,12 @@ private fun FileBrowser(
                     true
                 }
                 event.key == Key.Escape && inspectedPath != null -> { inspectedPath = null; true }
+                event.key == Key.Spacebar &&
+                    !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed && !event.isShiftPressed &&
+                    inspected != null && !inspected.isDirectory -> {
+                    openPreview(inspected)
+                    true
+                }
                 event.key == Key.Escape || event.key == Key.Backspace -> {
                     if (state.filterStr.isNotEmpty()) {
                         val query = if (event.key == Key.Backspace) state.filterStr.dropLast(1) else ""
@@ -360,6 +373,7 @@ private fun FileBrowser(
                                             if (taskPaneOpen) onCloseTaskPane()
                                             inspectedPath = entry.absolutePath
                                         },
+                                        onPreview = { openPreview(entry) },
                                         onRename = { prompt = FilePrompt.Name(state, entry) },
                                         onDelete = { prompt = FilePrompt.Delete(state, listOf(entry)) }
                                     )

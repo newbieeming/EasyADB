@@ -68,6 +68,8 @@ import me.newbieeming.module.InstallKind
 import me.newbieeming.module.ManagedTool
 import me.newbieeming.module.ManagedTools
 import me.newbieeming.module.ScrcpySessionManager
+import me.newbieeming.screen.file.preview.FilePreviewManager
+import me.newbieeming.screen.file.preview.FilePreviewWindowsHost
 import me.newbieeming.screen.home.DeviceOverviewCache
 import me.newbieeming.screen.loading.LoadingScreen
 import me.newbieeming.screen.navigation.NaviRoute
@@ -335,10 +337,28 @@ fun main() {
             }
         }
 
+        val exitAppWithCleanup: () -> Unit = {
+            FilePreviewManager.requestCloseAll {
+                exitApplication()
+            }
+        }
+        val activeTheme by Config.activeTheme.collectAsState()
+        val appearanceMode by Config.appearanceMode.collectAsState()
+        val isPreviewDark = when (appearanceMode) {
+            AppearanceMode.System -> isSystemInDarkTheme()
+            AppearanceMode.Light -> false
+            AppearanceMode.Dark -> true
+        }
+        val previewTokens = activeTheme.tokensFor(isPreviewDark)
+
+        DisposableEffect(Unit) {
+            onDispose { FilePreviewManager.closeAll() }
+        }
+
         val requestClose: () -> Unit = {
             when (closeBehavior) {
                 Config.CloseBehavior.MinimizeToTray -> minimizeToTray()
-                Config.CloseBehavior.Exit -> exitApplication()
+                Config.CloseBehavior.Exit -> exitAppWithCleanup()
                 Config.CloseBehavior.Ask -> showCloseDialog = true
             }
         }
@@ -382,7 +402,7 @@ fun main() {
                     runCatching { ScreenshotHelper.capture(device) }
                 }
             },
-            onExit = ::exitApplication
+            onExit = exitAppWithCleanup
         )
 
         val windowExceptionHandlerFactory = remember {
@@ -539,11 +559,13 @@ fun main() {
 
             val exitForUpdate: () -> Unit = remember {
                 {
-                    runCatching { ScrcpySessionManager.stopAll() }
-                    exitApplication()
-                    thread(isDaemon = true, name = "update-exit-watchdog") {
-                        runCatching { Thread.sleep(1500) }
-                        exitProcess(0)
+                    FilePreviewManager.requestCloseAll {
+                        runCatching { ScrcpySessionManager.stopAll() }
+                        exitApplication()
+                        thread(isDaemon = true, name = "update-exit-watchdog") {
+                            runCatching { Thread.sleep(1500) }
+                            exitProcess(0)
+                        }
                     }
                 }
             }
@@ -566,13 +588,22 @@ fun main() {
                         }
                         when (chosenBehavior) {
                             Config.CloseBehavior.MinimizeToTray -> minimizeToTray()
-                            Config.CloseBehavior.Exit -> exitApplication()
+                            Config.CloseBehavior.Exit -> exitAppWithCleanup()
                             Config.CloseBehavior.Ask -> Unit
                         }
                     }
                 )
             }
         }
+        }
+        // Independent preview windows live at application scope so hiding the main window keeps them open
+        CompositionLocalProvider(LocalDesktopTokens provides previewTokens) {
+            Material3Theme(
+                colorScheme = previewTokens.toMaterial3ColorScheme(),
+                shapes = previewTokens.toMaterial3Shapes()
+            ) {
+                FilePreviewWindowsHost()
+            }
         }
     }
 }

@@ -479,6 +479,8 @@ object DeviceOperate {
         if (target == null) return ""
         return try {
             readShellOutput(target, command)
+        } catch (exception: InterruptedException) {
+            throw exception
         } catch (exception: CancellationException) {
             throw exception
         } catch (exception: Exception) {
@@ -499,15 +501,21 @@ object DeviceOperate {
         }
     }
 
-    private fun checkedShellOutput(device: IDevice, command: String, timeoutMillis: Long): String {
+    internal fun checkedShellOutput(
+        device: IDevice,
+        command: String,
+        timeoutMillis: Long,
+        errorMessage: String = "ADB did not report successful completion",
+        commandWrapper: (String) -> String = { it }
+    ): String {
         val marker = "easyadb-exit-${UUID.randomUUID()}:"
-        val output = collectShellOutput(device, "$command; printf '\\n%s%d\\n' '$marker' \"\$?\"", timeoutMillis)
-            .trimEnd('\r', '\n')
+        val wrapped = commandWrapper("$command; printf '\\n%s%d\\n' '$marker' \"\$?\"")
+        val output = collectShellOutput(device, wrapped, timeoutMillis).trimEnd('\r', '\n')
         val status = output.lineSequence().lastOrNull()?.takeIf { it.startsWith(marker) }
             ?.removePrefix(marker)?.toIntOrNull()
         val commandOutput = output.substringBeforeLast("\n$marker").removeSuffix("\r")
         if (status != 0) {
-            throw IOException(commandOutput.trimEnd().ifBlank { "ADB did not report successful completion" })
+            throw IOException(commandOutput.trimEnd().ifBlank { errorMessage })
         }
         return commandOutput
     }
@@ -557,7 +565,7 @@ object DeviceOperate {
         collectShellBytes(device, command, timeoutMillis, maxBytes)
     }
 
-    private fun collectShellOutput(device: IDevice, command: String, timeoutMillis: Long): String =
+    internal fun collectShellOutput(device: IDevice, command: String, timeoutMillis: Long): String =
         Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(collectShellBytes(device, command, timeoutMillis))).toString()
 
     private fun collectShellBytes(

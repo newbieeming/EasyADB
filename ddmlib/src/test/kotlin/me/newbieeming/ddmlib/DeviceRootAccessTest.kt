@@ -94,4 +94,32 @@ class DeviceRootAccessTest {
             DeviceRootAccess.parseRestartAdbRootOutput("adbd cannot run as root in production builds")
         }
     }
+
+    @Test
+    fun buildsAtomicWriteScriptWithoutTruncatingTarget() {
+        val script = DeviceRootAccess.buildAtomicWriteScript(
+            stagedPath = "/data/local/tmp/.easyadb-write-1/file.xml",
+            remotePath = "/data/data/pkg/shared_prefs/file.xml",
+            tempPath = "/data/data/pkg/shared_prefs/.easyadb-tmp-1",
+            expectedVersion = DeviceFileVersion(100, 200, 300)
+        )
+        assertFalse(script.contains("> '/data/data/pkg/shared_prefs/file.xml'"))
+        assertTrue(script.contains("mv -f --"))
+        assertTrue(script.contains("EASYADB_CONFLICT"))
+        assertTrue(script.contains("chcon"))
+        assertTrue(script.contains("chown"))
+        assertTrue(script.contains("chmod"))
+        assertTrue(script.contains("tr -d"))
+    }
+
+    @Test
+    fun parsesRemoteFileStatKindsAndVersions() {
+        val regular = DeviceRootAccess.parseRemoteFileStat("regular file|123|456|789")
+        assertEquals(RemoteFileKind.RegularFile, regular?.kind)
+        assertEquals(123L, regular?.size)
+        assertEquals(DeviceFileVersion(123, 456, 789), regular?.version)
+        assertEquals(RemoteFileKind.Special, DeviceRootAccess.parseRemoteFileStat("fifo|0|456|789")?.kind)
+        assertEquals(RemoteFileKind.Directory, DeviceRootAccess.parseRemoteFileStat("directory|4096|1|2")?.kind)
+        assertEquals(RemoteFileKind.Missing, DeviceRootAccess.parseRemoteFileStat("MISSING")?.kind)
+    }
 }

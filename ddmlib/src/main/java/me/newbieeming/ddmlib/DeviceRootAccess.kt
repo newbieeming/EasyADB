@@ -6,14 +6,39 @@ import com.android.ddmlib.IShellOutputReceiver
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
-import java.nio.ByteBuffer
 import java.util.UUID
-import java.util.concurrent.TimeUnit
+
+/**
+ * 远端文件类型与版本信息快照
+ */
+enum class RemoteFileKind {
+    RegularFile,
+    Directory,
+    Special,
+    Missing
+}
+
+data class DeviceFileVersion(
+    val size: Long,
+    val modifiedEpochSeconds: Long,
+    val inode: Long
+) {
+    fun toStatToken(): String = "$size|$modifiedEpochSeconds|$inode"
+}
+
+data class RemoteFileStat(
+    val kind: RemoteFileKind,
+    val size: Long?,
+    val version: DeviceFileVersion?
+)
+
+class FileConflictException(message: String) : IOException(message)
 
 enum class SuFlavor(val displayName: String) {
     AospZero("su 0"),
@@ -43,6 +68,10 @@ object DeviceRootAccess {
     private const val PROBE_TIMEOUT_MS = 6_000L
     private const val TRANSFER_OP_TIMEOUT_MS = 60_000L
     private const val STAGE_PARENT = "/data/local/tmp"
+    private const val STAGE_PRIVATE_MODE = 700
+    private const val EXIT_CODE_CONFLICT = 75
+    private const val CONFLICT_MARKER = "EASYADB_CONFLICT"
+    private const val STAT_FORMAT_FULL = "%F|%s|%Y|%i"
 
     private val permissionDeniedPatterns = listOf(
         "permission denied",
@@ -124,7 +153,7 @@ object DeviceRootAccess {
                     fi
                 fi
             """.trimIndent()
-            val output = collectShellOutput(device, script, PROBE_TIMEOUT_MS)
+            val output = DeviceOperate.collectShellOutput(device, script, PROBE_TIMEOUT_MS)
             parsePrivilegeProbe(output)
         }
 
@@ -255,6 +284,201 @@ object DeviceRootAccess {
         }
     }
 
+    /**
+     * 读取远端路径的真实类型、大小与版本快照（跟随符号链接）
+     *
+     * @param device 目标设备
+     * @param path 设备端绝对路径
+     * @param suFlavor 当前 su 调用方式，为空时使用普通 shell
+     * @return 文件状态信息，路径不存在或无法查询时返回对应状态或 null
+     */
+    suspend fun readRemoteFileStat(
+        device: IDevice,
+        path: String,
+        suFlavor: SuFlavor? = null
+    ): RemoteFileStat? = runInterruptible(Dispatchers.IO) {
+        val target = remotePathArgument(path)
+        val command = "if [ ! -e $target ] && [ ! -L $target ]; then printf 'MISSING'; " +
+            "else stat -L -c ${quoteShellArgument(STAT_FORMAT_FULL)} -- $target; fi"
+        try {
+            val output = if (suFlavor != null) {
+                checkedSuShellOutput(device, command, suFlavor, SHELL_TIMEOUT_MS)
+            } else {
+                DeviceOperate.checkedShellOutput(device, command, SHELL_TIMEOUT_MS)
+            }
+            parseRemoteFileStat(output.trim())
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (exception: InterruptedException) {
+            throw exception
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * 在设备端先校验普通文件并按上限截断到临时文件后下载，避免未知大小或增长文件撑爆内存
+     *
+     * @param device 目标设备
+     * @param executable ADB 可执行文件路径
+     * @param entry 目标文件条目
+     * @param localName 本地文件名
+     * @param localDirectory 本地临时目录
+     * @param maxBytes 允许读取的最大字节数
+     * @param suFlavor 当前 su 调用方式，为空时使用普通 shell
+     */
+    suspend fun downloadFilePrefix(
+        device: IDevice,
+        executable: String,
+        entry: DeviceFileEntry,
+        localName: String,
+        localDirectory: String,
+        maxBytes: Long,
+        suFlavor: SuFlavor? = null
+    ) {
+        val stageDir = "$STAGE_PARENT/.easyadb-preview-${UUID.randomUUID()}"
+        val stagedPath = "$stageDir/$localName"
+        try {
+            val stageMode = if (suFlavor != null) "755" else "700"
+            val copyMode = if (suFlavor != null) " && chmod 644 -- ${remotePathArgument(stagedPath)}" else ""
+            val command = "mkdir -m $stageMode -- ${remotePathArgument(stageDir)} " +
+                "&& head -c $maxBytes -- ${remotePathArgument(entry.absolutePath)} > ${remotePathArgument(stagedPath)}" +
+                copyMode
+            runInterruptible(Dispatchers.IO) {
+                if (suFlavor != null) {
+                    checkedSuShellOutput(device, command, suFlavor, TRANSFER_OP_TIMEOUT_MS)
+                } else {
+                    DeviceOperate.checkedShellOutput(device, command, TRANSFER_OP_TIMEOUT_MS)
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            val stagedEntry = entry.copy(name = localName, absolutePath = stagedPath)
+            AdbTransfer.download(device, executable, listOf(stagedEntry), localDirectory) {}
+        } finally {
+            withContext(NonCancellable) {
+                cleanupStageDirectory(device, stageDir, suFlavor)
+            }
+        }
+    }
+
+    /**
+     * 上传到私有临时目录后，在目标目录内准备并校验新文件，最后原子替换目标文件
+     *
+     * @param device 目标设备
+     * @param executable ADB 可执行文件路径
+     * @param localFile 待上传的本地文件
+     * @param remotePath 需要覆盖的设备文件绝对路径
+     * @param suFlavor 当前 su 调用方式，为空时使用普通 shell
+     * @param expectedVersion 保存前期望的远端文件版本，不匹配时抛出 [FileConflictException]
+     */
+    suspend fun writeFileInPlace(
+        device: IDevice,
+        executable: String,
+        localFile: File,
+        remotePath: String,
+        suFlavor: SuFlavor? = null,
+        expectedVersion: DeviceFileVersion? = null
+    ) {
+        require(remotePath.startsWith('/') && remotePath.length > 1 && !remotePath.endsWith('/') && '\u0000' !in remotePath) {
+            "A regular absolute Android file path is required"
+        }
+        val stageDir = "$STAGE_PARENT/.easyadb-write-${UUID.randomUUID()}"
+        val stagedPath = "$stageDir/${localFile.name}"
+        val tempPath = buildSiblingTempPath(remotePath)
+        try {
+            DeviceOperate.mkdir(device, stageDir, STAGE_PRIVATE_MODE)
+            AdbTransfer.upload(device, executable, listOf(localFile.absolutePath), stageDir) {}
+            currentCoroutineContext().ensureActive()
+            val command = buildAtomicWriteScript(
+                stagedPath = stagedPath,
+                remotePath = remotePath,
+                tempPath = tempPath,
+                expectedVersion = expectedVersion
+            )
+            try {
+                runInterruptible(Dispatchers.IO) {
+                    if (suFlavor != null) {
+                        checkedSuShellOutput(device, command, suFlavor, TRANSFER_OP_TIMEOUT_MS)
+                    } else {
+                        DeviceOperate.checkedShellOutput(device, command, TRANSFER_OP_TIMEOUT_MS)
+                    }
+                }
+            } catch (exception: IOException) {
+                if (exception.message?.contains(CONFLICT_MARKER) == true) {
+                    throw FileConflictException("Remote file changed before save")
+                }
+                throw exception
+            }
+        } finally {
+            withContext(NonCancellable) {
+                cleanupStageDirectory(device, stageDir, suFlavor)
+            }
+        }
+    }
+
+    internal fun parseRemoteFileStat(raw: String): RemoteFileStat? {
+        if (raw == "MISSING") return RemoteFileStat(RemoteFileKind.Missing, null, null)
+        val parts = raw.split('|')
+        if (parts.size < 4) return null
+        val typeLabel = parts[0].trim().lowercase()
+        val kind = when {
+            typeLabel.contains("regular") -> RemoteFileKind.RegularFile
+            typeLabel.contains("directory") -> RemoteFileKind.Directory
+            else -> RemoteFileKind.Special
+        }
+        val size = parts[1].trim().toLongOrNull()
+        val modified = parts[2].trim().toLongOrNull()
+        val inode = parts[3].trim().toLongOrNull()
+        val version = if (size != null && modified != null && inode != null) {
+            DeviceFileVersion(size, modified, inode)
+        } else null
+        return RemoteFileStat(kind, size, version)
+    }
+
+    internal fun buildSiblingTempPath(remotePath: String): String {
+        val parent = remotePath.substringBeforeLast('/').ifEmpty { "/" }
+        val prefix = if (parent == "/") "" else parent
+        return "$prefix/.easyadb-tmp-${UUID.randomUUID()}"
+    }
+
+    internal fun buildAtomicWriteScript(
+        stagedPath: String,
+        remotePath: String,
+        tempPath: String,
+        expectedVersion: DeviceFileVersion?
+    ): String {
+        val staged = remotePathArgument(stagedPath)
+        val target = remotePathArgument(remotePath)
+        val tmp = remotePathArgument(tempPath)
+        val versionCheck = if (expectedVersion != null) {
+            val expected = quoteShellArgument(expectedVersion.toStatToken())
+            "actual=${'$'}(stat -c '%s|%Y|%i' -- $target 2>/dev/null || true); " +
+                "if [ \"${'$'}actual\" != $expected ]; then echo '$CONFLICT_MARKER'; exit $EXIT_CODE_CONFLICT; fi; "
+        } else ""
+        return buildString {
+            append("[ -f $staged ] && [ ! -L $staged ] || { echo 'Staged file is missing or not regular'; exit 1; }; ")
+            append("[ -f $target ] && [ ! -L $target ] || { echo 'Target path is not a regular file'; exit 1; }; ")
+            append(versionCheck)
+            append("rm -f -- $tmp; ")
+            append("trap 'rm -f -- $tmp' EXIT; ")
+            append("mode=${'$'}(stat -c '%a' -- $target) || exit 1; ")
+            append("ug=${'$'}(stat -c '%u:%g' -- $target) || exit 1; ")
+            append("ctx=${'$'}(stat -c '%C' -- $target 2>/dev/null || true); ")
+            append("cp -- $staged $tmp || exit 1; ")
+            append("src_sz=${'$'}(wc -c < $staged | tr -d ' \\t\\r\\n') || exit 1; ")
+            append("dst_sz=${'$'}(wc -c < $tmp | tr -d ' \\t\\r\\n') || exit 1; ")
+            append("[ \"${'$'}src_sz\" = \"${'$'}dst_sz\" ] || { echo 'Staged copy size mismatch'; exit 1; }; ")
+            append("chmod \"${'$'}mode\" -- $tmp || exit 1; ")
+            append("if [ \"${'$'}(id -u)\" = '0' ]; then chown \"${'$'}ug\" -- $tmp || exit 1; fi; ")
+            append("if [ -n \"${'$'}ctx\" ] && [ \"${'$'}ctx\" != '?' ]; then ")
+            append("tmp_ctx=${'$'}(stat -c '%C' -- $tmp 2>/dev/null || true); ")
+            append("if [ \"${'$'}tmp_ctx\" != \"${'$'}ctx\" ]; then ")
+            append("chcon \"${'$'}ctx\" -- $tmp || { echo 'Failed to preserve SELinux context'; exit 1; }; fi; fi; ")
+            append("mv -f -- $tmp $target || exit 1; ")
+            append("trap - EXIT")
+        }
+    }
+
     suspend fun uploadWithSu(
         device: IDevice,
         executable: String,
@@ -267,7 +491,7 @@ object DeviceRootAccess {
         val stageDir = "$STAGE_PARENT/.easyadb-su-up-${UUID.randomUUID()}"
         val failures = mutableListOf<String>()
         try {
-            DeviceOperate.mkdir(device, stageDir, 777)
+            DeviceOperate.mkdir(device, stageDir, STAGE_PRIVATE_MODE)
             for ((index, localPath) in files.withIndex()) {
                 val file = File(localPath)
                 try {
@@ -371,6 +595,28 @@ object DeviceRootAccess {
         if (failures.isNotEmpty()) throw IOException(failures.joinToString("\n"))
     }
 
+    private suspend fun cleanupStageDirectory(device: IDevice, stageDir: String, suFlavor: SuFlavor?) {
+        try {
+            if (suFlavor != null) {
+                runInterruptible(Dispatchers.IO) {
+                    checkedSuShellOutput(
+                        device,
+                        "rm -rf -- ${remotePathArgument(stageDir)}",
+                        suFlavor,
+                        SHELL_TIMEOUT_MS
+                    )
+                }
+            } else {
+                DeviceOperate.rm(device, listOf(stageDir))
+            }
+        } catch (exception: InterruptedException) {
+            throw exception
+        } catch (exception: CancellationException) {
+            throw exception
+        } catch (_: Exception) {
+        }
+    }
+
     private fun remotePathArgument(path: String): String {
         require(path.startsWith('/') && '\u0000' !in path) { "An absolute Android path is required" }
         return quoteShellArgument(path)
@@ -381,33 +627,11 @@ object DeviceRootAccess {
         command: String,
         flavor: SuFlavor,
         timeoutMillis: Long
-    ): String {
-        val marker = "easyadb-exit-${UUID.randomUUID()}:"
-        val innerCommand = "$command; printf '\\n%s%d\\n' '$marker' \"\$?\""
-        val output = collectShellOutput(device, wrapSuCommand(innerCommand, flavor), timeoutMillis)
-            .trimEnd('\r', '\n')
-        val status = output.lineSequence().lastOrNull()?.takeIf { it.startsWith(marker) }
-            ?.removePrefix(marker)?.toIntOrNull()
-        val commandOutput = output.substringBeforeLast("\n$marker").removeSuffix("\r")
-        if (status != 0) {
-            throw IOException(commandOutput.trimEnd().ifBlank { "ADB su command did not report successful completion" })
-        }
-        return commandOutput
-    }
-
-    private fun collectShellOutput(device: IDevice, command: String, timeoutMillis: Long): String =
-        Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(collectShellBytes(device, command, timeoutMillis))).toString()
-
-    private fun collectShellBytes(device: IDevice, command: String, timeoutMillis: Long): ByteArray {
-        val output = ByteArrayOutputStream()
-        val receiver = object : IShellOutputReceiver {
-            override fun isCancelled() = Thread.currentThread().isInterrupted
-            override fun addOutput(data: ByteArray, offset: Int, length: Int) {
-                output.write(data, offset, length)
-            }
-            override fun flush() = Unit
-        }
-        device.executeShellCommand(command, receiver, timeoutMillis, timeoutMillis, TimeUnit.MILLISECONDS)
-        return output.toByteArray()
-    }
+    ): String = DeviceOperate.checkedShellOutput(
+        device = device,
+        command = command,
+        timeoutMillis = timeoutMillis,
+        errorMessage = "ADB su command did not report successful completion",
+        commandWrapper = { wrapSuCommand(it, flavor) }
+    )
 }
