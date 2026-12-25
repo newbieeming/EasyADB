@@ -244,15 +244,23 @@ object DeviceOperate {
         }
 
     suspend fun pathType(device: IDevice, path: String): DevicePathType = runInterruptible(Dispatchers.IO) {
-        val target = remotePathArgument(path)
-        val command = "if [ -d $target ]; then printf directory; " +
-            "elif [ -e $target ] || [ -L $target ]; then printf file; else printf missing; fi"
-        when (checkedShellOutput(device, command, SHELL_TIMEOUT_MS)) {
-            "directory" -> DevicePathType.Directory
-            "file" -> DevicePathType.File
-            "missing" -> DevicePathType.Missing
-            else -> throw IOException("ADB returned an invalid path type")
-        }
+        val command = pathTypeCommand(remotePathArgument(path))
+        parsePathType(checkedShellOutput(device, command, SHELL_TIMEOUT_MS))
+    }
+
+    internal fun pathTypeCommand(target: String): String =
+        "if [ -d $target ]; then printf directory; " +
+            "elif [ -e $target ] || [ -L $target ]; then printf file; " +
+            "else err=\$(ls -d -- $target 2>&1); " +
+            "case \"\$err\" in *[Pp]ermission\\ denied*|*[Oo]peration\\ not\\ permitted*) printf denied ;; " +
+            "*) printf missing ;; esac; fi"
+
+    internal fun parsePathType(output: String): DevicePathType = when (output.trim()) {
+        "directory" -> DevicePathType.Directory
+        "file" -> DevicePathType.File
+        "denied" -> DevicePathType.PermissionDenied
+        "missing" -> DevicePathType.Missing
+        else -> throw IOException("ADB returned an invalid path type")
     }
 
     suspend fun fileMetadata(device: IDevice, path: String): DeviceFileMetadata? =

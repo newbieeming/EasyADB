@@ -288,6 +288,176 @@ class FileViewModelTest {
         }
     }
 
+    @Test
+    fun restrictedFavoriteEntersPrivilegePromptAndOpensDirectlyAfterSu() = runBlocking<Unit> {
+        val device = fakeDevice()
+        val favoriteDir = "/data/data/com.example/shared_prefs"
+        val prefsEntry = DeviceFileEntry(
+            "app.xml", "$favoriteDir/app.xml", "-rw-rw----", "128",
+            "2026-12-25", "10:00", FileListingService.TYPE_FILE
+        )
+        val probeStatus = DevicePrivilegeStatus(2000, false, true, "userdebug", "/system/xbin/su", SuFlavor.AospZero)
+        val viewModel = withContext(Dispatchers.Main) {
+            FileViewModel(
+                selectedDevice = MutableStateFlow(device),
+                readPathTypeWithPrivilege = { _, path, suFlavor ->
+                    if (path == favoriteDir && suFlavor == null) DevicePathType.PermissionDenied
+                    else if (path == favoriteDir && suFlavor == SuFlavor.AospZero) DevicePathType.Directory
+                    else DevicePathType.Missing
+                },
+                listDirectory = { _, _ -> emptyList() },
+                listDirectoryWithPrivilege = { _, path, suFlavor ->
+                    if (path == favoriteDir && suFlavor == SuFlavor.AospZero) listOf(prefsEntry) else emptyList()
+                },
+                probePrivilege = { probeStatus }
+            )
+        }
+        try {
+            withTimeout(5_000.milliseconds) {
+                viewModel.uiState.first { it.device === device && !it.isLoading }
+                withContext(Dispatchers.Main) {
+                    viewModel.onEvent(FileUiEvent.Navigation.NavigateToFavorite("$favoriteDir/"))
+                }
+                val denied = viewModel.uiState.first { !it.isLoading && it.isPermissionDenied }
+                assertEquals(favoriteDir, denied.parentPath)
+                assertTrue(denied.canGoBack)
+                assertEquals("", denied.toast)
+
+                withContext(Dispatchers.Main) {
+                    viewModel.onEvent(FileUiEvent.Privilege.EnableSuMode)
+                }
+                val opened = viewModel.uiState.first {
+                    !it.isLoading && it.privilegeMode == FilePrivilegeMode.Su && it.children == listOf(prefsEntry)
+                }
+                assertEquals(favoriteDir, opened.parentPath)
+                assertEquals(false, opened.isPermissionDenied)
+            }
+        } finally {
+            viewModel.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun restrictedFavoriteFileResolvesParentAfterAdbRootReconnect() = runBlocking<Unit> {
+        val shellDevice = fakeDevice(serial = "fav-root-serial", online = true)
+        val rootDevice = fakeDevice(serial = "fav-root-serial", online = true)
+        val selected = MutableStateFlow<IDevice?>(shellDevice)
+        val favoriteParent = "/data/data/com.example/shared_prefs"
+        val favoriteFile = "$favoriteParent/app.xml"
+        val prefsEntry = DeviceFileEntry(
+            "app.xml", favoriteFile, "-rw-rw----", "128",
+            "2026-12-25", "10:00", FileListingService.TYPE_FILE
+        )
+        val shellStatus = DevicePrivilegeStatus(2000, false, true, "userdebug", "/system/xbin/su", SuFlavor.AospZero)
+        val rootStatus = DevicePrivilegeStatus(0, true, true, "userdebug", "/system/xbin/su", null)
+
+        val viewModel = withContext(Dispatchers.Main) {
+            FileViewModel(
+                selectedDevice = selected,
+                readPathTypeWithPrivilege = { target, path, _ ->
+                    when {
+                        path == favoriteFile && target === shellDevice -> DevicePathType.PermissionDenied
+                        path == favoriteFile && target === rootDevice -> DevicePathType.File
+                        else -> DevicePathType.Missing
+                    }
+                },
+                listDirectory = { _, _ -> emptyList() },
+                listDirectoryWithPrivilege = { target, path, _ ->
+                    if (path == favoriteParent && target === rootDevice) listOf(prefsEntry) else emptyList()
+                },
+                probePrivilege = { target -> if (target === rootDevice) rootStatus else shellStatus },
+                restartAdbRoot = {
+                    selected.value = rootDevice
+                    false
+                },
+                rootPollIntervalMs = 10L,
+                rootWaitAttempts = 10
+            )
+        }
+        try {
+            withTimeout(5_000.milliseconds) {
+                viewModel.uiState.first { it.device === shellDevice && !it.isLoading }
+                withContext(Dispatchers.Main) {
+                    viewModel.onEvent(FileUiEvent.Navigation.NavigateToFavorite(favoriteFile))
+                }
+                val denied = viewModel.uiState.first { !it.isLoading && it.isPermissionDenied }
+                assertEquals(favoriteFile, denied.parentPath)
+
+                withContext(Dispatchers.Main) {
+                    viewModel.onEvent(FileUiEvent.Privilege.RestartAdbRoot)
+                }
+                val opened = viewModel.uiState.first {
+                    !it.isLoading &&
+                        it.privilegeMode == FilePrivilegeMode.AdbRoot &&
+                        it.parentPath == favoriteParent &&
+                        it.children == listOf(prefsEntry)
+                }
+                assertEquals(false, opened.isPermissionDenied)
+            }
+        } finally {
+            viewModel.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun restrictedFavoriteWithThrownPermissionErrorEntersPrivilegePrompt() = runBlocking<Unit> {
+        val device = fakeDevice()
+        val favoriteDir = "/data/data/com.example/plugin"
+        val viewModel = withContext(Dispatchers.Main) {
+            FileViewModel(
+                selectedDevice = MutableStateFlow(device),
+                readPathTypeWithPrivilege = { _, path, _ ->
+                    if (path == favoriteDir) throw IOException("find: .: Permission denied")
+                    DevicePathType.Missing
+                },
+                listDirectory = { _, _ -> emptyList() },
+                probePrivilege = {
+                    DevicePrivilegeStatus(2000, false, false, "user", "/system/bin/su", SuFlavor.DashC)
+                }
+            )
+        }
+        try {
+            withTimeout(5_000.milliseconds) {
+                viewModel.uiState.first { it.device === device && !it.isLoading }
+                withContext(Dispatchers.Main) {
+                    viewModel.onEvent(FileUiEvent.Navigation.NavigateToFavorite(favoriteDir))
+                }
+                val denied = viewModel.uiState.first { !it.isLoading && it.isPermissionDenied }
+                assertEquals(favoriteDir, denied.parentPath)
+                assertEquals(SuFlavor.DashC, denied.privilegeStatus?.suFlavor)
+                assertEquals("", denied.toast)
+            }
+        } finally {
+            viewModel.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun missingFavoriteShowsToastWithoutEnteringPermissionPrompt() = runBlocking<Unit> {
+        val device = fakeDevice()
+        val missingPath = "/sdcard/does-not-exist"
+        val viewModel = withContext(Dispatchers.Main) {
+            FileViewModel(
+                selectedDevice = MutableStateFlow(device),
+                readPathTypeWithPrivilege = { _, _, _ -> DevicePathType.Missing },
+                listDirectory = { _, _ -> emptyList() }
+            )
+        }
+        try {
+            withTimeout(5_000.milliseconds) {
+                viewModel.uiState.first { it.device === device && !it.isLoading }
+                withContext(Dispatchers.Main) {
+                    viewModel.onEvent(FileUiEvent.Navigation.NavigateToFavorite(missingPath))
+                }
+                val updated = viewModel.uiState.first { !it.isLoading && it.toast.contains(missingPath) }
+                assertEquals("/sdcard", updated.parentPath)
+                assertEquals(false, updated.isPermissionDenied)
+            }
+        } finally {
+            viewModel.viewModelScope.cancel()
+        }
+    }
+
     private fun fakeDevice(serial: String = "file-view-model-test-device", online: Boolean = true): IDevice =
         Proxy.newProxyInstance(
             IDevice::class.java.classLoader,

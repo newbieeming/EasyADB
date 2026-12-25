@@ -186,15 +186,8 @@ object DeviceRootAccess {
     ): DevicePathType {
         if (suFlavor == null) return DeviceOperate.pathType(device, path)
         return runInterruptible(Dispatchers.IO) {
-            val target = remotePathArgument(path)
-            val command = "if [ -d $target ]; then printf directory; " +
-                "elif [ -e $target ] || [ -L $target ]; then printf file; else printf missing; fi"
-            when (checkedSuShellOutput(device, command, suFlavor, SHELL_TIMEOUT_MS)) {
-                "directory" -> DevicePathType.Directory
-                "file" -> DevicePathType.File
-                "missing" -> DevicePathType.Missing
-                else -> throw IOException("ADB returned an invalid path type")
-            }
+            val command = DeviceOperate.pathTypeCommand(remotePathArgument(path))
+            DeviceOperate.parsePathType(checkedSuShellOutput(device, command, suFlavor, SHELL_TIMEOUT_MS))
         }
     }
 
