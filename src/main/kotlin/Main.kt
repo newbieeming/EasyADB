@@ -240,6 +240,11 @@ fun FrameWindowScope.App(
 
 @OptIn(ExperimentalComposeUiApi::class)
 fun main() {
+    if (hostOs.isMacOS && System.getProperty("apple.awt.application.appearance") == null) {
+        System.setProperty("apple.awt.application.appearance", "system")
+    } else if (hostOs.isWindows) {
+        WindowsTitleBarUtil.enableSystemDarkModeSupport()
+    }
     Thread.setDefaultUncaughtExceptionHandler { _, throwable ->
         ErrorLogger.log(throwable)
     }

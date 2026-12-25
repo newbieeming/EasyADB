@@ -3,9 +3,6 @@ package me.newbieeming.screen.app
 import androidx.lifecycle.viewModelScope
 import com.android.ddmlib.FileListingService
 import com.android.ddmlib.IDevice
-import io.github.vinceglb.filekit.FileKit
-import io.github.vinceglb.filekit.dialogs.openDirectoryPicker
-import io.github.vinceglb.filekit.path
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -24,6 +21,7 @@ import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.ddmlib.DeviceOperate
 import me.newbieeming.ddmlib.loadApkMetadata
 import me.newbieeming.screen.tasks.AdbTasks
+import me.newbieeming.util.NativeFileDialog
 import me.newbieeming.util.PreferencesUtil
 import java.io.File
 import java.io.IOException
@@ -152,11 +150,14 @@ class AppViewModel : BaseViewModel<AppUiState>() {
     private suspend fun extractApk(device: IDevice, packageName: String, paths: List<String>) {
         val validPaths = paths.filter(String::isNotBlank)
         if (validPaths.isEmpty()) return
-        val dir = FileKit.openDirectoryPicker(title = getString("app.extractApk.selectDir")) ?: return
-        val targetDir = if (validPaths.size > 1) {
-            File(dir.path, packageName).apply { mkdirs() }.absolutePath
-        } else {
-            dir.path
+        val dir = NativeFileDialog.pickDirectory(title = getString("app.extractApk.selectDir")) ?: return
+        val targetDir = withContext(Dispatchers.IO) {
+            val multiplePackages = validPaths.size > 1
+            val target = when (multiplePackages) {
+                true -> File(dir, packageName).apply { mkdirs() }
+                false -> dir
+            }
+            target.absolutePath
         }
         val entries = validPaths.map { apkPath ->
             val fileName = if (validPaths.size == 1) "$packageName.apk" else apkPath.substringAfterLast('/')

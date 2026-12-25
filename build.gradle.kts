@@ -1,4 +1,7 @@
+import org.gradle.api.file.RegularFile
 import org.gradle.internal.jvm.Jvm
+import org.gradle.jvm.toolchain.JavaInstallationMetadata
+import org.gradle.jvm.toolchain.JavaLauncher
 import org.jetbrains.compose.desktop.application.dsl.TargetFormat
 import org.jetbrains.compose.desktop.application.tasks.AbstractJLinkTask
 import org.jetbrains.compose.desktop.application.tasks.AbstractJPackageTask
@@ -17,6 +20,43 @@ group = "me.newbieeming"
 version = "2.0.8"
 val appName by extra("EasyADB")
 val appVersion by extra("2.0.8")
+val hostOsName = System.getProperty("os.name").lowercase()
+
+val macOsDevLprojLocales = listOf(
+    "en",
+    "zh-Hans",
+    "zh_CN",
+    "zh-Hant",
+    "zh_TW",
+    "zh_HK",
+    "ja",
+    "ko",
+    "de",
+    "fr",
+    "es",
+    "it",
+    "pt-BR",
+    "pt-PT",
+    "ru",
+    "ar",
+    "nl",
+    "sv",
+    "pl",
+    "tr",
+    "vi",
+    "th"
+)
+
+val macOsLocalizationInfoPlistXml = buildString {
+    appendLine("<key>CFBundleAllowMixedLocalizations</key>")
+    appendLine("<true/>")
+    appendLine("<key>CFBundleLocalizations</key>")
+    appendLine("<array>")
+    macOsDevLprojLocales.forEach { locale ->
+        appendLine("    <string>$locale</string>")
+    }
+    append("</array>")
+}
 
 repositories {
     mavenLocal()
@@ -67,6 +107,9 @@ compose.desktop {
             "-XX:MaxHeapFreeRatio=35",
             "-XX:G1PeriodicGCInterval=60000"
         )
+        if (hostOsName.contains("mac")) {
+            jvmArgs += "-Dapple.awt.application.appearance=system"
+        }
 
         buildTypes.release {
             jvmArgs += listOf(
@@ -108,6 +151,9 @@ compose.desktop {
                 dmgPackageBuildVersion = appVersion
                 pkgPackageBuildVersion = appVersion
                 iconFile.set(project.file("launcher/logo.icns"))
+                infoPlist {
+                    extraKeysRawXml = macOsLocalizationInfoPlistXml
+                }
             }
 
             linux {
@@ -120,7 +166,6 @@ compose.desktop {
     }
 }
 
-val hostOsName = System.getProperty("os.name").lowercase()
 val hostArch = when (System.getProperty("os.arch").lowercase()) {
     "amd64", "x86_64" -> "x64"
     "aarch64", "arm64" -> "arm64"
@@ -406,13 +451,120 @@ when {
     }
 }
 
+val macOsDevBundleDir = layout.buildDirectory.dir("compose/tmp/macos-dev-bundle/$appName.app")
+val prepareMacOsDevBundle = if (hostOsName.contains("mac")) {
+    val devBundleName = appName
+    val devPlistXml = macOsLocalizationInfoPlistXml
+    val devLocales = macOsDevLprojLocales
+    val baseLauncherProvider = javaToolchains.launcherFor {}
+    tasks.register("prepareMacOsDevBundle") {
+        group = "compose desktop"
+        description = "Prepares a lightweight macOS .app bundle shim so dev runs inherit system localization in native panels"
+        inputs.property("appName", devBundleName)
+        inputs.property("plistXml", devPlistXml)
+        inputs.property("locales", devLocales)
+        inputs.property("javaExecutable", baseLauncherProvider.map { it.executablePath.asFile.absolutePath })
+        inputs.property("shimStrategy", "copied-binary-v1")
+        outputs.dir(macOsDevBundleDir)
+        doLast {
+            val bundleDir = macOsDevBundleDir.get().asFile
+            val contentsDir = File(bundleDir, "Contents")
+            val macOsDir = File(contentsDir, "MacOS")
+            val resourcesDir = File(contentsDir, "Resources")
+            macOsDir.mkdirs()
+            resourcesDir.mkdirs()
+            devLocales.forEach { locale ->
+                File(resourcesDir, "$locale.lproj").mkdirs()
+            }
+
+            val infoPlist = File(contentsDir, "Info.plist")
+            infoPlist.writeText(
+                buildString {
+                    appendLine("""<?xml version="1.0" encoding="UTF-8"?>""")
+                    appendLine("""<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">""")
+                    appendLine("""<plist version="1.0">""")
+                    appendLine("<dict>")
+                    appendLine("    <key>CFBundleExecutable</key>")
+                    appendLine("    <string>java</string>")
+                    appendLine("    <key>CFBundleIdentifier</key>")
+                    appendLine("    <string>me.newbieeming.easyadb.dev</string>")
+                    appendLine("    <key>CFBundleName</key>")
+                    appendLine("    <string>$devBundleName</string>")
+                    appendLine("    <key>CFBundlePackageType</key>")
+                    appendLine("    <string>APPL</string>")
+                    appendLine("    <key>NSHighResolutionCapable</key>")
+                    appendLine("    <true/>")
+                    devPlistXml.lineSequence().forEach { line ->
+                        appendLine("    $line")
+                    }
+                    appendLine("</dict>")
+                    appendLine("</plist>")
+                },
+                Charsets.UTF_8
+            )
+
+            val targetJava = baseLauncherProvider.get().executablePath.asFile.toPath().toAbsolutePath().normalize().toFile()
+            val javaHomeDir = targetJava.parentFile.parentFile
+            val targetLibPath = File(javaHomeDir, "lib").toPath().toAbsolutePath().normalize()
+            val libLink = File(contentsDir, "lib")
+            val libLinkPath = libLink.toPath().toAbsolutePath().normalize()
+            val currentLibTarget = if (Files.isSymbolicLink(libLinkPath)) {
+                runCatching { Files.readSymbolicLink(libLinkPath).toAbsolutePath().normalize() }.getOrNull()
+            } else {
+                null
+            }
+            if (currentLibTarget != targetLibPath) {
+                if (Files.isSymbolicLink(libLinkPath)) {
+                    Files.deleteIfExists(libLinkPath)
+                } else if (libLink.exists()) {
+                    libLink.deleteRecursively()
+                }
+                Files.createSymbolicLink(libLinkPath, targetLibPath)
+            }
+
+            // Copy as a real Mach-O binary so LaunchServices keeps bundle path inside EasyADB.app instead of JDK
+            val shimJava = File(macOsDir, "java")
+            val shimPath = shimJava.toPath().toAbsolutePath().normalize()
+            Files.deleteIfExists(shimPath)
+            targetJava.copyTo(shimJava, overwrite = true)
+            shimJava.setExecutable(true)
+            runExternalCommandChecked(
+                command = listOf("codesign", "--force", "--sign", "-", shimJava.absolutePath),
+                logger = logger
+            )
+        }
+    }
+} else {
+    null
+}
+
 // 运行期间其他 Gradle 构建（如 :jar、:test）会原地覆盖仓库内的项目 JAR，
 // 导致运行中的 JVM 懒加载类时抛出 NoClassDefFoundError；启动前将项目 JAR 复制到临时目录隔离。
 tasks.withType<JavaExec>()
     .matching { it.name == "run" || it.name == "runRelease" }
     .configureEach {
+        val shimJavaFile = if (prepareMacOsDevBundle != null) {
+            dependsOn(prepareMacOsDevBundle)
+            val shim = macOsDevBundleDir.map { it.file("Contents/MacOS/java") }
+            val baseLauncher = javaToolchains.launcherFor {}
+            // Gradle 8.7 JavaExec.exec() reads javaLauncher instead of executable set in doFirst
+            javaLauncher.set(
+                baseLauncher.map { base ->
+                    object : JavaLauncher {
+                        override fun getMetadata(): JavaInstallationMetadata = base.metadata
+                        override fun getExecutablePath(): RegularFile = shim.get()
+                    }
+                }
+            )
+            shim
+        } else {
+            null
+        }
         var snapshotDir: File? = null
         doFirst {
+            if (shimJavaFile != null) {
+                setExecutable(shimJavaFile.get().asFile.absolutePath)
+            }
             val rootPath = rootProject.projectDir.toPath().toAbsolutePath().normalize()
             val entries = classpath.files
             val localJars = entries.filter { file ->

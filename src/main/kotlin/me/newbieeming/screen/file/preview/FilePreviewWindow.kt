@@ -102,9 +102,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.WindowDecoration
 import androidx.compose.ui.window.WindowScope
 import androidx.compose.ui.window.rememberWindowState
-import io.github.vinceglb.filekit.FileKit
-import io.github.vinceglb.filekit.dialogs.openDirectoryPicker
-import io.github.vinceglb.filekit.path
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import me.newbieeming.component.DesktopTooltip
@@ -122,6 +119,7 @@ import me.newbieeming.screen.tasks.fileSize
 import me.newbieeming.theme.DesktopTokens
 import me.newbieeming.theme.LocalDesktopTokens
 import me.newbieeming.util.MacTitleBarUtil
+import me.newbieeming.util.NativeFileDialog
 import me.newbieeming.util.PreferencesUtil
 import me.newbieeming.util.WindowsTitleBarUtil
 import org.jetbrains.skiko.hostOs
@@ -461,8 +459,8 @@ private fun rememberPreviewWindowActions(
         switchSibling = { delta -> requestAction(PreviewPendingAction.SwitchSibling(delta)) },
         download = {
             scope.launch {
-                val directory = FileKit.openDirectoryPicker(title = uiString("file.saveTo")) ?: return@launch
-                AdbTasks.download(request.device, listOf(entry), directory.path, request.suFlavor)
+                val directory = NativeFileDialog.pickDirectory(title = uiString("file.saveTo")) ?: return@launch
+                AdbTasks.download(request.device, listOf(entry), directory.absolutePath, request.suFlavor)
                 announce(uiString("tasks.added"))
             }
         },
