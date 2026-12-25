@@ -42,6 +42,11 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.isCtrlPressed as isControlHeld
 import androidx.compose.ui.input.pointer.isMetaPressed as isCommandHeld
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
@@ -67,12 +72,27 @@ import me.newbieeming.ddmlib.FilePrivilegeMode
 import me.newbieeming.ddmlib.SuFlavor
 import me.newbieeming.ddmlib.readApkMetadata
 import me.newbieeming.screen.empty.EmptyScreen
+import me.newbieeming.screen.file.preview.FilePreviewManager
 import me.newbieeming.screen.tasks.ApkActionRequest
 import me.newbieeming.screen.tasks.fileSize
 import me.newbieeming.theme.LocalDesktopTokens
+import me.newbieeming.util.PreferencesUtil
 import org.jetbrains.skiko.hostOs
+import java.awt.AWTEvent
+import java.awt.Toolkit
+import java.awt.Window
+import java.awt.event.AWTEventListener
+import java.awt.event.MouseEvent
+import javax.swing.RootPaneContainer
+import javax.swing.SwingUtilities
 
 internal data class FilePathRequest(val device: IDevice, val path: String, val isDirectory: Boolean = false)
+
+private const val MOUSE_BACK_BUTTON = 4
+private const val MOUSE_FORWARD_BUTTON = 5
+private val SIDEBAR_EXPANDED_WIDTH = 162.dp
+private val SIDEBAR_COLLAPSED_WIDTH = 48.dp
+private val SIDEBAR_BREAKPOINT = 760.dp
 
 private val quickDirectories = listOf(
     "/sdcard",
@@ -130,8 +150,17 @@ private fun FileBrowser(
     var prompt by remember { mutableStateOf<FilePrompt?>(null) }
     var inspectedPath by remember(state.parentPath) { mutableStateOf<String?>(null) }
     var sortState by remember { mutableStateOf(FileSortState()) }
+    var sidebarExpanded by remember {
+        mutableStateOf(PreferencesUtil.get(PreferencesUtil.PREFERENCES_FILE_SIDEBAR_EXPANDED, true))
+    }
     val inspected = state.children.firstOrNull { it.absolutePath == inspectedPath }
     val sortedChildren = remember(state.children, sortState) { sortFileEntries(state.children, sortState) }
+    val previewSiblings = remember(sortedChildren) { sortedChildren.filterNot { it.isDirectory } }
+    val openPreview: (DeviceFileEntry) -> Unit = { target ->
+        if (!target.isDirectory) {
+            FilePreviewManager.open(device, target, previewSiblings, state.activeSuFlavor)
+        }
+    }
     val searchValue = searchInput.takeIf { it.text == state.filterStr }
         ?: TextFieldValue(state.filterStr, TextRange(state.filterStr.length))
     val windowInfo = LocalWindowInfo.current
@@ -176,6 +205,12 @@ private fun FileBrowser(
                     true
                 }
                 event.key == Key.Escape && inspectedPath != null -> { inspectedPath = null; true }
+                event.key == Key.Spacebar &&
+                    !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed && !event.isShiftPressed &&
+                    inspected != null && !inspected.isDirectory -> {
+                    openPreview(inspected)
+                    true
+                }
                 event.key == Key.Escape || event.key == Key.Backspace -> {
                     if (state.filterStr.isNotEmpty()) {
                         val query = if (event.key == Key.Backspace) state.filterStr.dropLast(1) else ""
@@ -217,11 +252,50 @@ private fun FileBrowser(
         }
     }
 
+    val density = LocalDensity.current.density
+    var fileAreaBounds by remember { mutableStateOf<Rect?>(null) }
+    val handleMouseSideButton by rememberUpdatedState<(MouseEvent) -> Unit>({ mouseEvent ->
+        if (!windowInfo.isWindowFocused || pathFocused || searchFocused) return@rememberUpdatedState
+        val component = mouseEvent.component ?: return@rememberUpdatedState
+        val sourceWindow = component as? Window ?: SwingUtilities.getWindowAncestor(component) ?: return@rememberUpdatedState
+        if (!sourceWindow.isFocused || FilePreviewManager.isPreviewWindow(sourceWindow)) return@rememberUpdatedState
+        val area = fileAreaBounds ?: return@rememberUpdatedState
+        val contentRoot = (sourceWindow as? RootPaneContainer)?.contentPane ?: sourceWindow
+        val localPoint = SwingUtilities.convertPoint(component, mouseEvent.point, contentRoot)
+        if (!area.contains(Offset(localPoint.x * density, localPoint.y * density))) return@rememberUpdatedState
+        when (mouseEvent.button) {
+            MOUSE_BACK_BUTTON -> viewModel.onEvent(FileUiEvent.Navigation.GoBack)
+            MOUSE_FORWARD_BUTTON -> viewModel.onEvent(FileUiEvent.Navigation.GoForward)
+        }
+    })
+    DisposableEffect(Unit) {
+        val listener = AWTEventListener { event ->
+            val mouseEvent = event as? MouseEvent ?: return@AWTEventListener
+            if (mouseEvent.id != MouseEvent.MOUSE_PRESSED) return@AWTEventListener
+            if (mouseEvent.button == MOUSE_BACK_BUTTON || mouseEvent.button == MOUSE_FORWARD_BUTTON) {
+                handleMouseSideButton(mouseEvent)
+            }
+        }
+        val toolkit = Toolkit.getDefaultToolkit()
+        toolkit.addAWTEventListener(listener, AWTEvent.MOUSE_EVENT_MASK)
+        onDispose { toolkit.removeAWTEventListener(listener) }
+    }
+
     LaunchedEffect(state.isSelectionMode) {
         // The toolbar replaces the focused entry and exit buttons when selection mode changes.
         areaFocus.requestFocus()
     }
-    LaunchedEffect(state.parentPath) { listState.scrollToItem(0) }
+    LaunchedEffect(state.parentPath) {
+        listState.scrollToItem(0)
+        if (!editingPath && !searchFocused) {
+            areaFocus.requestFocus()
+        }
+    }
+    LaunchedEffect(inspectedPath, editingPath, searchFocused) {
+        if (inspectedPath != null && !editingPath && !searchFocused) {
+            areaFocus.requestFocus()
+        }
+    }
     LaunchedEffect(taskPaneOpen) {
         if (taskPaneOpen) inspectedPath = null
     }
@@ -237,17 +311,20 @@ private fun FileBrowser(
         Modifier
             .fillMaxSize()
             .background(tokens.canvas)
+            .onGloballyPositioned { fileAreaBounds = it.boundsInRoot() }
             .dragAndDropTarget(::acceptsFileDrop, rememberFileDropTarget(viewModel, state, onApkDrop))
             .focusRequester(areaFocus)
             .focusable()
     ) {
         val availableWidth = maxWidth
-        val showSidebar = availableWidth >= 760.dp
+        val showSidebar = availableWidth >= SIDEBAR_BREAKPOINT
+        val sidebarCollapsed = showSidebar && !sidebarExpanded
+        val sidebarWidth = if (sidebarCollapsed) SIDEBAR_COLLAPSED_WIDTH else SIDEBAR_EXPANDED_WIDTH
         val dockDetails = availableWidth >= 960.dp && !taskPaneOpen
         val detailsWidth = 296.dp
         val showDetails = dockDetails && inspected != null
         val tableWidth = availableWidth -
-            (if (showSidebar) 163.dp else 0.dp) -
+            (if (showSidebar) sidebarWidth + 1.dp else 0.dp) -
             (if (showDetails) detailsWidth + 1.dp else 0.dp)
         val showDetailsColumns = tableWidth >= 460.dp
         val showPermissions = tableWidth >= 620.dp
@@ -284,7 +361,15 @@ private fun FileBrowser(
                 onSearchFocus = { searchFocused = it },
                 onEvent = viewModel::onEvent,
                 onOperation = { viewModel.onFileOperation(it, state) },
-                onPrompt = { prompt = it }
+                onPrompt = { prompt = it },
+                sidebarExpanded = sidebarExpanded,
+                onToggleSidebar = if (showSidebar) {
+                    {
+                        val next = !sidebarExpanded
+                        sidebarExpanded = next
+                        PreferencesUtil.set(PreferencesUtil.PREFERENCES_FILE_SIDEBAR_EXPANDED, next)
+                    }
+                } else null
             )
             Box(Modifier.fillMaxWidth().height(2.dp), contentAlignment = Alignment.BottomCenter) {
                 if (state.isLoading) {
@@ -303,6 +388,7 @@ private fun FileBrowser(
                     FileSidebar(
                         parentPath = state.parentPath,
                         favorites = state.favorites,
+                        collapsed = sidebarCollapsed,
                         onNavigatePath = { viewModel.onEvent(FileUiEvent.Navigation.NavigateToPath(it)) },
                         onNavigateFavorite = { viewModel.onEvent(FileUiEvent.Navigation.NavigateToFavorite(it)) },
                         onRemoveFavorite = { viewModel.onEvent(FileUiEvent.Favorites.ToggleFavorite(it)) }
@@ -360,6 +446,7 @@ private fun FileBrowser(
                                             if (taskPaneOpen) onCloseTaskPane()
                                             inspectedPath = entry.absolutePath
                                         },
+                                        onPreview = { openPreview(entry) },
                                         onRename = { prompt = FilePrompt.Name(state, entry) },
                                         onDelete = { prompt = FilePrompt.Delete(state, listOf(entry)) }
                                     )
@@ -445,6 +532,7 @@ private fun FileBrowser(
 private fun FileSidebar(
     parentPath: String,
     favorites: List<String>,
+    collapsed: Boolean,
     onNavigatePath: (String) -> Unit,
     onNavigateFavorite: (String) -> Unit,
     onRemoveFavorite: (String) -> Unit
@@ -457,81 +545,96 @@ private fun FileSidebar(
 
     Column(
         modifier = Modifier
-            .width(162.dp)
+            .width(if (collapsed) SIDEBAR_COLLAPSED_WIDTH else SIDEBAR_EXPANDED_WIDTH)
             .fillMaxHeight()
             .background(tokens.panel)
             .verticalScroll(rememberScrollState())
-            .padding(vertical = 10.dp)
+            .padding(vertical = 10.dp),
+        horizontalAlignment = if (collapsed) Alignment.CenterHorizontally else Alignment.Start
     ) {
-        Text(
-            text = uiString("file.quickDirs"),
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = tokens.muted,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-        )
+        if (!collapsed) SidebarSectionLabel(uiString("file.quickDirs"))
         quickDirectories.forEach { path ->
-            val (dirIcon, dirTint) = when (path) {
-                "/sdcard/Download" -> Icons.Outlined.Download to icons.apk
-                "/sdcard/DCIM" -> Icons.Outlined.PhotoLibrary to icons.image
-                "/data/local/tmp" -> Icons.Outlined.Terminal to icons.code
-                else -> Icons.Filled.Folder to icons.folder
-            }
+            val (dirIcon, dirTint) = quickDirectoryIcon(path, icons)
             SidebarItemRow(
                 label = displayLabels[path] ?: path,
                 tooltip = path,
                 active = parentPath == path,
+                collapsed = collapsed,
                 leadingIcon = {
-                    Icon(
-                        imageVector = dirIcon,
-                        contentDescription = null,
-                        tint = dirTint,
-                        modifier = Modifier.size(16.dp)
-                    )
+                    Icon(dirIcon, contentDescription = null, tint = dirTint, modifier = Modifier.size(16.dp))
                 },
                 onClick = { onNavigatePath(path) }
             )
         }
-
         HorizontalDivider(
             thickness = 1.dp,
             color = tokens.rule,
-            modifier = Modifier.padding(vertical = 8.dp)
+            modifier = Modifier.padding(horizontal = if (collapsed) 8.dp else 0.dp, vertical = 8.dp)
         )
+        if (!collapsed) SidebarSectionLabel(uiString("favorites.title"))
+        FavoriteSidebarItems(
+            favorites = favorites,
+            displayLabels = displayLabels,
+            parentPath = parentPath,
+            collapsed = collapsed,
+            favoriteTint = icons.favorite,
+            onNavigateFavorite = onNavigateFavorite,
+            onRemoveFavorite = onRemoveFavorite
+        )
+    }
+}
 
-        Text(
-            text = uiString("favorites.title"),
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = tokens.muted,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-        )
-        if (favorites.isEmpty()) {
+private fun quickDirectoryIcon(path: String, icons: me.newbieeming.theme.FileIconPalette) = when (path) {
+    "/sdcard/Download" -> Icons.Outlined.Download to icons.apk
+    "/sdcard/DCIM" -> Icons.Outlined.PhotoLibrary to icons.image
+    "/data/local/tmp" -> Icons.Outlined.Terminal to icons.code
+    else -> Icons.Filled.Folder to icons.folder
+}
+
+@Composable
+private fun SidebarSectionLabel(text: String) {
+    Text(
+        text = text,
+        fontSize = 11.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = LocalDesktopTokens.current.muted,
+        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+    )
+}
+
+@Composable
+private fun FavoriteSidebarItems(
+    favorites: List<String>,
+    displayLabels: Map<String, String>,
+    parentPath: String,
+    collapsed: Boolean,
+    favoriteTint: Color,
+    onNavigateFavorite: (String) -> Unit,
+    onRemoveFavorite: (String) -> Unit
+) {
+    if (favorites.isEmpty()) {
+        if (!collapsed) {
             Text(
                 text = uiString("favorites.empty"),
                 fontSize = 12.sp,
-                color = tokens.muted,
+                color = LocalDesktopTokens.current.muted,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
             )
-        } else {
-            favorites.forEach { path ->
-                SidebarItemRow(
-                    label = displayLabels[path] ?: path,
-                    tooltip = path,
-                    active = parentPath == path,
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Filled.Star,
-                            contentDescription = null,
-                            tint = icons.favorite,
-                            modifier = Modifier.size(15.dp)
-                        )
-                    },
-                    trailingRemove = { onRemoveFavorite(path) },
-                    onClick = { onNavigateFavorite(path) }
-                )
-            }
         }
+        return
+    }
+    favorites.forEach { path ->
+        SidebarItemRow(
+            label = displayLabels[path] ?: path,
+            tooltip = path,
+            active = parentPath == path,
+            collapsed = collapsed,
+            leadingIcon = {
+                Icon(Icons.Filled.Star, contentDescription = null, tint = favoriteTint, modifier = Modifier.size(15.dp))
+            },
+            trailingRemove = if (collapsed) null else { { onRemoveFavorite(path) } },
+            onClick = { onNavigateFavorite(path) }
+        )
     }
 }
 
@@ -540,6 +643,7 @@ private fun SidebarItemRow(
     label: String,
     tooltip: String,
     active: Boolean,
+    collapsed: Boolean = false,
     leadingIcon: @Composable () -> Unit,
     trailingRemove: (() -> Unit)? = null,
     onClick: () -> Unit
@@ -553,46 +657,88 @@ private fun SidebarItemRow(
         hovered -> tokens.controlFill
         else -> Color.Transparent
     }
-
     FileTooltip(tooltip) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 1.dp)
-                .clip(shape)
-                .background(bg)
-                .hoverable(interactionSource)
-                .pointerHoverIcon(PointerIcon.Hand)
-                .clickable(onClick = onClick)
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            leadingIcon()
-            Text(
-                text = label,
-                modifier = Modifier.weight(1f),
-                fontSize = 12.sp,
-                fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
-                color = if (active || hovered) tokens.ink else tokens.muted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            if (trailingRemove != null) {
-                Box(
-                    modifier = Modifier
-                        .size(18.dp)
-                        .clip(RoundedCornerShape(3.dp))
-                        .clickable(onClick = trailingRemove),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = uiString("favorites.cancel"),
-                        tint = if (hovered) tokens.ink else tokens.muted.copy(alpha = 0.65f),
-                        modifier = Modifier.size(12.dp)
-                    )
-                }
+        if (collapsed) {
+            CollapsedSidebarIcon(bg, shape, interactionSource, leadingIcon, onClick)
+        } else {
+            ExpandedSidebarRow(label, active, hovered, bg, shape, interactionSource, leadingIcon, trailingRemove, onClick)
+        }
+    }
+}
+
+@Composable
+private fun CollapsedSidebarIcon(
+    background: Color,
+    shape: RoundedCornerShape,
+    interactionSource: MutableInteractionSource,
+    leadingIcon: @Composable () -> Unit,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .padding(vertical = 2.dp)
+            .size(32.dp)
+            .clip(shape)
+            .background(background)
+            .hoverable(interactionSource)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        leadingIcon()
+    }
+}
+
+@Composable
+private fun ExpandedSidebarRow(
+    label: String,
+    active: Boolean,
+    hovered: Boolean,
+    background: Color,
+    shape: RoundedCornerShape,
+    interactionSource: MutableInteractionSource,
+    leadingIcon: @Composable () -> Unit,
+    trailingRemove: (() -> Unit)?,
+    onClick: () -> Unit
+) {
+    val tokens = LocalDesktopTokens.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp, vertical = 1.dp)
+            .clip(shape)
+            .background(background)
+            .hoverable(interactionSource)
+            .pointerHoverIcon(PointerIcon.Hand)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        leadingIcon()
+        Text(
+            text = label,
+            modifier = Modifier.weight(1f),
+            fontSize = 12.sp,
+            fontWeight = if (active) FontWeight.Medium else FontWeight.Normal,
+            color = if (active || hovered) tokens.ink else tokens.muted,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (trailingRemove != null) {
+            Box(
+                modifier = Modifier
+                    .size(18.dp)
+                    .clip(RoundedCornerShape((tokens.controlRadius / 2).coerceAtLeast(2.dp)))
+                    .clickable(onClick = trailingRemove),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = uiString("favorites.cancel"),
+                    tint = if (hovered) tokens.ink else tokens.muted.copy(alpha = 0.65f),
+                    modifier = Modifier.size(12.dp)
+                )
             }
         }
     }

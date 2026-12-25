@@ -25,7 +25,12 @@ import androidx.compose.material.icons.automirrored.outlined.Article
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DataObject
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.StarOutline
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -71,6 +76,9 @@ private val timeWidth = 132.dp
 private val permWidth = 92.dp
 private val compactTrailingWidth = 32.dp
 private val expandedTrailingWidth = 90.dp
+private val menuIconSize = 16.dp
+private val menuItemGap = 8.dp
+private val menuItemHorizontalPadding = 12.dp
 
 @Composable
 internal fun FileColumnLabels(
@@ -197,6 +205,7 @@ internal fun FileContent(
     onEvent: (FileUiEvent) -> Unit,
     onOperation: (FileUiEvent.FileOperation) -> Unit,
     onInspect: () -> Unit,
+    onPreview: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -227,26 +236,48 @@ internal fun FileContent(
 
     val dismissMenu: () -> Unit = { menuOpen = false }
     val menuContent: @Composable ColumnScope.() -> Unit = {
-        DropdownMenuItem(text = { Text(uiString("file.details")) }, onClick = { dismissMenu(); onInspect() })
-        DropdownMenuItem(
-            text = { Text(uiString("file.copyPath")) },
+        if (!file.isDirectory) {
+            FileMenuItem(
+                label = uiString("file.preview"),
+                icon = Icons.Outlined.Visibility,
+                onClick = { dismissMenu(); onPreview() }
+            )
+        }
+        FileMenuItem(
+            label = uiString("file.details"),
+            icon = Icons.Outlined.Info,
+            onClick = { dismissMenu(); onInspect() }
+        )
+        FileMenuItem(
+            label = uiString("file.copyPath"),
+            icon = Icons.Outlined.ContentCopy,
             onClick = {
                 dismissMenu()
                 onEvent(FileUiEvent.UI.CopyPath(file.absolutePath))
             }
         )
-        DropdownMenuItem(
-            text = { Text(uiString(if (favorite) "favorites.cancel" else "favorites.add")) },
+        FileMenuItem(
+            label = uiString(if (favorite) "favorites.cancel" else "favorites.add"),
+            icon = if (favorite) Icons.Filled.Star else Icons.Outlined.StarOutline,
+            iconTint = if (favorite) tokens.fileIcons.favorite else tokens.muted,
             onClick = { dismissMenu(); onEvent(FileUiEvent.Favorites.ToggleFavorite(file.absolutePath)) }
         )
-        DropdownMenuItem(
-            text = { Text(uiString("file.download")) },
+        FileMenuItem(
+            label = uiString("file.download"),
+            icon = Icons.Outlined.Download,
             onClick = { dismissMenu(); onOperation(FileUiEvent.FileOperation.DownloadFiles(listOf(file))) }
         )
-        DropdownMenuItem(text = { Text(uiString("file.rename")) }, onClick = { dismissMenu(); onRename() })
+        FileMenuItem(
+            label = uiString("file.rename"),
+            icon = Icons.Outlined.Edit,
+            onClick = { dismissMenu(); onRename() }
+        )
         HorizontalDivider()
-        DropdownMenuItem(
-            text = { Text(uiString("file.delete"), color = tokens.statusDanger) },
+        FileMenuItem(
+            label = uiString("file.delete"),
+            icon = Icons.Outlined.DeleteOutline,
+            textColor = tokens.statusDanger,
+            iconTint = tokens.statusDanger,
             onClick = { dismissMenu(); onDelete() }
         )
     }
@@ -402,6 +433,34 @@ internal fun FileContent(
             }
         }
     }
+}
+
+@Composable
+private fun FileMenuItem(
+    label: String,
+    icon: ImageVector,
+    textColor: Color = LocalDesktopTokens.current.ink,
+    iconTint: Color = LocalDesktopTokens.current.muted,
+    onClick: () -> Unit
+) {
+    DropdownMenuItem(
+        text = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(menuItemGap)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(menuIconSize)
+                )
+                Text(text = label, color = textColor)
+            }
+        },
+        contentPadding = PaddingValues(horizontal = menuItemHorizontalPadding, vertical = 0.dp),
+        onClick = onClick
+    )
 }
 
 @Composable

@@ -2,10 +2,6 @@ package me.newbieeming.screen.debug
 
 import androidx.lifecycle.viewModelScope
 import com.android.ddmlib.IDevice
-import io.github.vinceglb.filekit.FileKit
-import io.github.vinceglb.filekit.dialogs.openDirectoryPicker
-import io.github.vinceglb.filekit.dialogs.openFileSaver
-import io.github.vinceglb.filekit.path
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -22,6 +18,7 @@ import me.newbieeming.base.BaseViewModel
 import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.ddmlib.DeviceOperate
 import me.newbieeming.defaultScreenshotSavePath
+import me.newbieeming.util.NativeFileDialog
 import me.newbieeming.util.PreferencesUtil
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_LOGCAT_AUTO_SCROLL
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_LOGCAT_FIND_MATCH_CASE
@@ -434,22 +431,33 @@ internal class LogcatViewModel : BaseViewModel<LogcatUiState>() {
 
     fun pickOutputDir() {
         viewModelScope.launch {
-            val dir = FileKit.openDirectoryPicker(title = getString("logcat.outputDir")) ?: return@launch
-            PreferencesUtil.set(PREFERENCES_LOGCAT_OUTPUT_DIR, dir.path)
-            _uiState.update { it.copy(outputDir = dir.path) }
+            val initialDirectory = _uiState.value.outputDir
+                .takeIf(String::isNotBlank)
+                ?.let(::File)
+            val dir = NativeFileDialog.pickDirectory(
+                title = getString("logcat.outputDir"),
+                initialDirectory = initialDirectory
+            ) ?: return@launch
+            PreferencesUtil.set(PREFERENCES_LOGCAT_OUTPUT_DIR, dir.absolutePath)
+            _uiState.update { it.copy(outputDir = dir.absolutePath) }
         }
     }
 
     fun exportFilteredLogs(filtered: List<LogcatEntry>) {
         viewModelScope.launch {
-            val file = FileKit.openFileSaver(
+            val initialDirectory = _uiState.value.outputDir
+                .takeIf(String::isNotBlank)
+                ?.let(::File)
+            val file = NativeFileDialog.saveFile(
+                title = getString("logcat.export"),
+                suggestedName = "logcat_${LocalDateTime.now().format(FILE_TS_FORMAT)}",
                 extension = "log",
-                suggestedName = "logcat_${LocalDateTime.now().format(FILE_TS_FORMAT)}"
+                initialDirectory = initialDirectory
             ) ?: return@launch
             withContext(Dispatchers.IO) {
-                File(file.path).writeText(filtered.joinToString("\n") { it.raw })
+                file.writeText(filtered.joinToString("\n") { it.raw })
             }
-            _uiState.update { it.copy(message = getString("logcat.record.saved", file.path)) }
+            _uiState.update { it.copy(message = getString("logcat.record.saved", file.absolutePath)) }
         }
     }
 

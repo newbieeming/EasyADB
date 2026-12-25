@@ -4,10 +4,6 @@ import androidx.lifecycle.viewModelScope
 import com.android.ddmlib.IDevice
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
-import io.github.vinceglb.filekit.FileKit
-import io.github.vinceglb.filekit.dialogs.openFilePicker
-import io.github.vinceglb.filekit.dialogs.openFileSaver
-import io.github.vinceglb.filekit.path
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,6 +19,7 @@ import me.newbieeming.ddmlib.DeviceOperate
 import me.newbieeming.ddmlib.Log
 import me.newbieeming.locale.PropertiesLocalization
 import me.newbieeming.screen.customer.entity.*
+import me.newbieeming.util.NativeFileDialog
 import me.newbieeming.util.PreferencesUtil
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_DEBUG_SHORTCUT_INPUTS
 import java.io.File
@@ -134,51 +131,44 @@ class CustomerViewModel : BaseViewModel<CustomerUiState>() {
     }
 
     private suspend fun handleExportConfig() {
-        withContext(Dispatchers.IO) {
-            try {
-                val file = FileKit.openFileSaver(
-                    extension = "json",
-                    suggestedName = "config"
-                )
-
-                if (file != null) {
-                    val saved = configFile.takeIf(File::exists)?.readText()
-                    val configContent = saved?.takeUnless {
-                        runCatching { parseConfig(it) }.getOrNull() == legacyDefaults
-                    } ?: gson.toJson(getDefaultConfig())
-                    File(file.path).writeText(configContent)
-                    _uiState.value = _uiState.value.copy(toast = getString("customer.export.success"))
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-                _uiState.value = _uiState.value.copy(toast = "${getString("customer.export.failed")}: ${e.message}")
+        val file = NativeFileDialog.saveFile(
+            title = getString("customer.export.title"),
+            suggestedName = "config",
+            extension = "json"
+        ) ?: return
+        try {
+            val configContent = withContext(Dispatchers.IO) {
+                val saved = configFile.takeIf(File::exists)?.readText()
+                saved?.takeUnless {
+                    runCatching { parseConfig(it) }.getOrNull() == legacyDefaults
+                } ?: gson.toJson(getDefaultConfig())
             }
+            withContext(Dispatchers.IO) { file.writeText(configContent) }
+            _uiState.value = _uiState.value.copy(toast = getString("customer.export.success"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            e.printStackTrace()
+            _uiState.value = _uiState.value.copy(toast = "${getString("customer.export.failed")}: ${e.message}")
         }
     }
 
     private suspend fun handleImportConfig() {
-        withContext(Dispatchers.IO) {
-            try {
-                val file = FileKit.openFilePicker(
-                    title = getString("customer.import.title")
-                ) ?: return@withContext
-
-                val configJson = File(file.path).readText()
-
-                // Validate and parse config
-                val validationResult = validateConfigJson(configJson)
-                if (!validationResult.isValid) {
-                    _uiState.value = _uiState.value.copy(toast = validationResult.errorMessage!!)
-                    return@withContext
-                }
-
-                saveConfig(configJson)
-                _uiState.value = _uiState.value.copy(toast = getString("customer.import.success"))
-
-            } catch (e: Exception) {
-                Log.e(TAG, "Import config failed: ${e.message}")
-                _uiState.value = _uiState.value.copy(toast = "${getString("customer.import.failed")}: ${e.message}")
+        val file = NativeFileDialog.pickFile(title = getString("customer.import.title")) ?: return
+        try {
+            val configJson = withContext(Dispatchers.IO) { file.readText() }
+            val validationResult = validateConfigJson(configJson)
+            if (!validationResult.isValid) {
+                _uiState.value = _uiState.value.copy(toast = validationResult.errorMessage!!)
+                return
             }
+            saveConfig(configJson)
+            _uiState.value = _uiState.value.copy(toast = getString("customer.import.success"))
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Import config failed: ${e.message}")
+            _uiState.value = _uiState.value.copy(toast = "${getString("customer.import.failed")}: ${e.message}")
         }
     }
 
@@ -222,9 +212,11 @@ class CustomerViewModel : BaseViewModel<CustomerUiState>() {
         val errorMessage: String? = null
     )
 
-    private fun saveConfig(str: String) {
-        configFile.parentFile.mkdirs()
-        configFile.writeText(str)
+    private suspend fun saveConfig(str: String) {
+        withContext(Dispatchers.IO) {
+            configFile.parentFile.mkdirs()
+            configFile.writeText(str)
+        }
         loadConfig()
     }
 

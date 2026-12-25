@@ -2,11 +2,6 @@ package me.newbieeming.screen.file
 
 import androidx.lifecycle.viewModelScope
 import com.android.ddmlib.IDevice
-import io.github.vinceglb.filekit.FileKit
-import io.github.vinceglb.filekit.dialogs.FileKitMode
-import io.github.vinceglb.filekit.dialogs.openDirectoryPicker
-import io.github.vinceglb.filekit.dialogs.openFilePicker
-import io.github.vinceglb.filekit.path
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -30,6 +25,7 @@ import me.newbieeming.ddmlib.DeviceRootAccess
 import me.newbieeming.ddmlib.FilePrivilegeMode
 import me.newbieeming.ddmlib.Log
 import me.newbieeming.ddmlib.SuFlavor
+import me.newbieeming.util.NativeFileDialog
 import me.newbieeming.util.PreferencesUtil
 import me.newbieeming.screen.tasks.AdbTasks
 
@@ -67,6 +63,7 @@ class FileViewModel internal constructor(
     companion object {
         private const val TAG = "FileViewModel"
         private const val FILTER_DEBOUNCE_DELAY = 300L // 防抖动延迟时间（毫秒）
+        private const val PERMISSION_DENIED_FALLBACK = "Permission denied"
     }
 
     override val _uiState: MutableStateFlow<FileUiState> =
@@ -83,6 +80,9 @@ class FileViewModel internal constructor(
     private var filterJob: Job? = null
     private var privilegeJob: Job? = null
     private var hasOpened = false
+    private val navigationHistory = FileNavigationHistory()
+    // Target path entered in permission-denied state before its type could be determined
+    private var pendingPathResolution: String? = null
 
     init {
         viewModelScope.launch {
@@ -93,13 +93,17 @@ class FileViewModel internal constructor(
                         uiState.value.device?.serialNumber == device.serialNumber
                     filterJob?.cancel()
                     if (!sameSerialSwitchingRoot) {
+                        navigationHistory.clear()
+                        pendingPathResolution = null
                         privilegeJob?.cancel()
                         _uiState.update {
                             it.copy(
                                 privilegeMode = FilePrivilegeMode.Shell,
                                 privilegeStatus = null,
                                 isPermissionDenied = false,
-                                isSwitchingPrivilege = false
+                                isSwitchingPrivilege = false,
+                                canGoBack = navigationHistory.canGoBack(),
+                                canGoForward = navigationHistory.canGoForward()
                             )
                         }
                     }
@@ -164,6 +168,8 @@ class FileViewModel internal constructor(
     private suspend fun handleNavigationEvent(event: FileUiEvent.Navigation, directory: FileUiState) {
         when (event) {
             is FileUiEvent.Navigation.Refresh -> refreshCurrentDirectory()
+            is FileUiEvent.Navigation.GoBack -> navigateBack()
+            is FileUiEvent.Navigation.GoForward -> navigateForward()
             is FileUiEvent.Navigation.NavigateToPath -> navigateToPath(event.path)
             is FileUiEvent.Navigation.OpenPath -> openPath(event.path, directory.device ?: return)
             is FileUiEvent.Navigation.JumpToClipboardPath -> handleJumpToClipboardPath(directory)
@@ -406,37 +412,68 @@ class FileViewModel internal constructor(
         }
     }
 
-    private fun refreshCurrentDirectory(pathToResolve: String? = null) {
+    private fun refreshCurrentDirectory(
+        pathToResolve: String? = null,
+        missingMessage: (String) -> String = { getString("file.pathUnavailable", it) }
+    ) {
         listingJob?.cancel()
         val origin = uiState.value
         val device = origin.device ?: return
         val suFlavor = origin.activeSuFlavor
+        val targetToResolve = pathToResolve ?: pendingPathResolution?.takeIf { it == origin.parentPath }
         _uiState.update {
             it.copy(
                 isLoading = true,
-                listingError = if (pathToResolve == null) null else it.listingError,
-                isPermissionDenied = if (pathToResolve == null) false else it.isPermissionDenied
+                listingError = if (targetToResolve == null) null else it.listingError,
+                isPermissionDenied = if (targetToResolve == null) false else it.isPermissionDenied
             )
         }
         listingJob = viewModelScope.launch {
             var directory = origin
-            var resolving = pathToResolve != null
+            var resolving = targetToResolve != null
             try {
-                if (pathToResolve != null) {
-                    val type = resolvePathType(device, pathToResolve, suFlavor)
+                if (targetToResolve != null) {
+                    val type = resolvePathType(device, targetToResolve, suFlavor)
                     ensureActive()
                     if (!isCurrentDirectory(origin)) return@launch
                     val destination = when (type) {
-                        DevicePathType.Directory -> pathToResolve
-                        DevicePathType.File -> parentDirectory(pathToResolve)
+                        DevicePathType.Directory -> {
+                            pendingPathResolution = null
+                            targetToResolve
+                        }
+                        DevicePathType.File -> {
+                            pendingPathResolution = null
+                            parentDirectory(targetToResolve)
+                        }
+                        DevicePathType.PermissionDenied -> {
+                            enterPermissionDeniedTarget(
+                                origin = origin,
+                                targetPath = targetToResolve,
+                                device = device,
+                                errorMessage = getString("file.list.failed", PERMISSION_DENIED_FALLBACK)
+                            )
+                            return@launch
+                        }
                         DevicePathType.Missing -> {
-                            _uiState.update {
-                                it.copy(isLoading = false, toast = getString("file.pathUnavailable", pathToResolve))
+                            pendingPathResolution = null
+                            val message = missingMessage(targetToResolve)
+                            _uiState.update { state ->
+                                if (pathToResolve != null) {
+                                    state.copy(isLoading = false, toast = message)
+                                } else {
+                                    state.copy(
+                                        isLoading = false,
+                                        isPermissionDenied = false,
+                                        listingError = message,
+                                        toast = message
+                                    )
+                                }
                             }
                             return@launch
                         }
                     }
                     filterJob?.cancel()
+                    navigationHistory.record(origin.parentPath, destination)
                     setDirectory(destination, device, loading = true)
                     directory = uiState.value
                     resolving = false
@@ -454,9 +491,18 @@ class FileViewModel internal constructor(
                 // DDMLib can report a cancelled shell read as a TimeoutException.
                 ensureActive()
                 if (isCurrentDirectory(directory)) {
-                    val path = if (resolving) pathToResolve.orEmpty() else directory.parentPath
-                    Log.e(TAG, "Could not open $path", exception)
                     val denied = DeviceRootAccess.isPermissionDeniedError(exception.message)
+                    if (resolving && denied && targetToResolve != null) {
+                        enterPermissionDeniedTarget(
+                            origin = origin,
+                            targetPath = targetToResolve,
+                            device = device,
+                            errorMessage = getString("file.list.failed", exception.message.orEmpty())
+                        )
+                        return@launch
+                    }
+                    val path = if (resolving) targetToResolve.orEmpty() else directory.parentPath
+                    Log.e(TAG, "Could not open $path", exception)
                     val message = getString("file.list.failed", exception.message.orEmpty())
                     if (!resolving && denied) {
                         directoryEntries = emptyList()
@@ -480,12 +526,53 @@ class FileViewModel internal constructor(
         }
     }
 
+    /**
+     * 直接切换到受限目标路径的提权引导页，提权后再重新解析目标类型并打开
+     *
+     * @param origin 发起跳转前的目录状态
+     * @param targetPath 待提权后解析的目标路径
+     * @param device 当前设备
+     * @param errorMessage 权限错误提示文本
+     */
+    private fun enterPermissionDeniedTarget(
+        origin: FileUiState,
+        targetPath: String,
+        device: IDevice,
+        errorMessage: String
+    ) {
+        filterJob?.cancel()
+        pendingPathResolution = targetPath
+        navigationHistory.record(origin.parentPath, targetPath)
+        directoryEntries = emptyList()
+        _uiState.update {
+            it.copy(
+                device = device,
+                parentPath = targetPath,
+                children = emptyList(),
+                isLoading = false,
+                listingError = errorMessage,
+                isPermissionDenied = true,
+                filterStr = "",
+                isDragging = false,
+                isSelectionMode = false,
+                selectedFilePaths = emptySet(),
+                canGoBack = navigationHistory.canGoBack(),
+                canGoForward = navigationHistory.canGoForward(),
+                toast = ""
+            )
+        }
+        if (uiState.value.privilegeStatus == null) {
+            refreshPrivilegeStatus(device)
+        }
+    }
+
     private fun resetDirectory(path: String, device: IDevice?) {
         setDirectory(path, device, loading = false)
         refreshCurrentDirectory()
     }
 
     private fun setDirectory(path: String, device: IDevice?, loading: Boolean) {
+        if (path != pendingPathResolution) pendingPathResolution = null
         directoryEntries = emptyList()
         _uiState.update {
             it.copy(
@@ -498,14 +585,28 @@ class FileViewModel internal constructor(
                 filterStr = "",
                 isDragging = false,
                 isSelectionMode = false,
-                selectedFilePaths = emptySet()
+                selectedFilePaths = emptySet(),
+                canGoBack = navigationHistory.canGoBack(),
+                canGoForward = navigationHistory.canGoForward()
             )
         }
     }
 
-    private fun navigateToPath(path: String) {
+    private fun navigateToPath(path: String, recordHistory: Boolean = true) {
+        val destination = path.trimEnd('/').ifEmpty { "/" }
+        if (recordHistory) navigationHistory.record(uiState.value.parentPath, destination)
         filterJob?.cancel()
-        resetDirectory(path, uiState.value.device)
+        resetDirectory(destination, uiState.value.device)
+    }
+
+    private fun navigateBack() {
+        val destination = navigationHistory.goBack(uiState.value.parentPath) ?: return
+        navigateToPath(destination, recordHistory = false)
+    }
+
+    private fun navigateForward() {
+        val destination = navigationHistory.goForward(uiState.value.parentPath) ?: return
+        navigateToPath(destination, recordHistory = false)
     }
 
     private fun handleUpdateFilterWithDebounce(filter: String) {
@@ -605,7 +706,7 @@ class FileViewModel internal constructor(
         device: IDevice
     ) {
         if (files.isEmpty()) return
-        val localPath = FileKit.openDirectoryPicker(getString("file.saveTo"))?.path ?: return
+        val localPath = NativeFileDialog.pickDirectory(title = getString("file.saveTo"))?.absolutePath ?: return
         if (!isCurrentDirectory(directory)) {
             handleToast(getString("file.operation.contextChanged"))
             return
@@ -628,12 +729,12 @@ class FileViewModel internal constructor(
     }
 
     private suspend fun handleImported(directory: FileUiState, device: IDevice) {
-        val files = FileKit.openFilePicker(mode = FileKitMode.Multiple()) ?: return
+        val files = NativeFileDialog.pickFiles(title = getString("file.upload")) ?: return
         if (!isCurrentDirectory(directory)) {
             handleToast(getString("file.operation.contextChanged"))
             return
         }
-        handleUploadFiles(files.map { it.path }, directory, device)
+        handleUploadFiles(files.map { it.absolutePath }, directory, device)
     }
 
     private fun isValidName(name: String): Boolean =
@@ -686,28 +787,24 @@ class FileViewModel internal constructor(
     }
 
     private suspend fun handleJumpToClipboardPath(directory: FileUiState) {
-        val device = directory.device ?: return
+        if (directory.device == null) return
         try {
             val clipboardText = withContext(Dispatchers.IO) { ClipboardUtil.getSysClipboardText() }
             if (!isCurrentDirectory(directory)) return
-            if (clipboardText.isNullOrBlank()) {
+            val trimmed = clipboardText?.trim().orEmpty()
+            if (trimmed.isEmpty()) {
                 handleToast(getString("file.jumpToClipboard.emptyClipboard"))
                 return
             }
-
-            val path = clipboardText
-            if (!path.startsWith(FILE_SPLIT)) {
+            if (!trimmed.startsWith(FILE_SPLIT) || '\u0000' in trimmed) {
                 handleToast(getString("file.jumpToClipboard.invalidPath"))
                 return
             }
-
-            val fileEntry = getFileEntry(device, path, directory.activeSuFlavor)
-            if (!isCurrentDirectory(directory)) return
-            if (fileEntry == null) {
-                handleToast(getString("file.jumpToClipboard.pathNotExist"))
-                return
-            }
-            navigateToPath(if (fileEntry.isDirectory) path else parentPathOf(path))
+            val normalized = trimmed.trimEnd('/').ifEmpty { FILE_SPLIT }
+            refreshCurrentDirectory(
+                pathToResolve = normalized,
+                missingMessage = { getString("file.jumpToClipboard.pathNotExist") }
+            )
         } catch (exception: CancellationException) {
             throw exception
         } catch (exception: Exception) {
@@ -715,13 +812,6 @@ class FileViewModel internal constructor(
             if (isCurrentDirectory(directory)) handleToast(getString("file.jumpToClipboard.invalidPath"))
         }
     }
-
-    private suspend fun getFileEntry(device: IDevice, path: String, suFlavor: SuFlavor?): DeviceFileEntry? {
-        val fileName = path.substringAfterLast(FILE_SPLIT)
-        return resolveDirectory(device, parentPathOf(path), suFlavor).find { it.name == fileName }
-    }
-
-    private fun parentPathOf(path: String) = path.substringBeforeLast(FILE_SPLIT).ifEmpty { FILE_SPLIT }
 
     // 收藏夹相关处理方法
     private fun handleToggleFavorite(filePath: String) {
@@ -752,23 +842,16 @@ class FileViewModel internal constructor(
         _uiState.value = _uiState.value.copy(favorites = favorites)
     }
 
-    private suspend fun handleNavigateToFavorite(favoritePath: String, directory: FileUiState) {
-        val device = directory.device ?: return
-        try {
-            val fileEntry = getFileEntry(device, favoritePath, directory.activeSuFlavor)
-            if (!isCurrentDirectory(directory)) return
-            if (fileEntry == null) {
-                handleToast(getString("favorites.pathNotExist", favoritePath))
-                return
-            }
-            navigateToPath(if (fileEntry.isDirectory) favoritePath else parentPathOf(favoritePath))
-        } catch (exception: CancellationException) {
-            throw exception
-        } catch (exception: Exception) {
-            Log.e(TAG, "Error navigating to favorite: $favoritePath", exception)
-            if (isCurrentDirectory(directory)) {
-                handleToast(getString("favorites.navigationError", exception.message.orEmpty()))
-            }
+    private fun handleNavigateToFavorite(favoritePath: String, directory: FileUiState) {
+        if (directory.device == null) return
+        val normalized = favoritePath.trimEnd('/').ifEmpty { FILE_SPLIT }
+        if (!normalized.startsWith(FILE_SPLIT) || '\u0000' in normalized) {
+            handleToast(getString("favorites.pathNotExist", favoritePath))
+            return
         }
+        refreshCurrentDirectory(
+            pathToResolve = normalized,
+            missingMessage = { getString("favorites.pathNotExist", favoritePath) }
+        )
     }
 }

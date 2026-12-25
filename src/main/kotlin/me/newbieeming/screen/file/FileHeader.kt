@@ -17,12 +17,16 @@ import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.ui.text.TextRange
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.automirrored.outlined.ViewSidebar
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -63,6 +67,21 @@ import me.newbieeming.ddmlib.DeviceFileEntry
 import me.newbieeming.ddmlib.FilePrivilegeMode
 import me.newbieeming.theme.LocalDesktopTokens
 
+private val HEADER_HORIZONTAL_PADDING = 14.dp
+private val HEADER_VERTICAL_PADDING = 8.dp
+private val HEADER_ROW_GAP = 8.dp
+private val TOOLBAR_CONTROL_SIZE = 32.dp
+private val TOOLBAR_ICON_SIZE = 16.dp
+private val TOOLBAR_LABEL_ICON_SIZE = 15.dp
+private val TOOLBAR_LABEL_TEXT_SIZE = 12.sp
+private val TOOLBAR_BUTTON_HORIZONTAL_PADDING = 10.dp
+private val TOOLBAR_BUTTON_GAP = 5.dp
+private val TOOLBAR_SEARCH_WIDTH = 260.dp
+private val TOOLBAR_DIVIDER_WIDTH = 1.dp
+private val TOOLBAR_DIVIDER_HEIGHT = 20.dp
+private val TOOLBAR_BORDER_WIDTH = 1.dp
+private val HISTORY_BUTTON_GAP = 4.dp
+
 internal sealed interface FilePrompt {
     val directory: FileUiState
 
@@ -90,7 +109,9 @@ internal fun FileHeader(
     onSearchFocus: (Boolean) -> Unit,
     onEvent: (FileUiEvent) -> Unit,
     onOperation: (FileUiEvent.FileOperation) -> Unit,
-    onPrompt: (FilePrompt) -> Unit
+    onPrompt: (FilePrompt) -> Unit,
+    sidebarExpanded: Boolean = true,
+    onToggleSidebar: (() -> Unit)? = null
 ) {
     val tokens = LocalDesktopTokens.current
 
@@ -98,123 +119,191 @@ internal fun FileHeader(
         modifier = Modifier
             .fillMaxWidth()
             .background(tokens.panel)
-            .padding(horizontal = 14.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .padding(horizontal = HEADER_HORIZONTAL_PADDING, vertical = HEADER_VERTICAL_PADDING),
+        verticalArrangement = Arrangement.spacedBy(HEADER_ROW_GAP)
     ) {
         if (state.isSelectionMode) {
             SelectionToolbar(state, expandedToolbar, onEvent, onOperation, onPrompt)
-        } else if (wide) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                UpButton(state.parentPath, onEvent)
-                DirectoryPathBar(
-                    path = state.parentPath,
-                    editing = editingPath,
-                    onEdit = onEditPath,
-                    onFocus = onPathFocus,
-                    modifier = Modifier.weight(1f),
-                    privilegeBadge = if (!editingPath) {
-                        { PrivilegeBadge(state) }
-                    } else null,
-                    onCopy = { onEvent(FileUiEvent.UI.CopyPath(state.parentPath)) },
-                    onJump = { onEvent(FileUiEvent.Navigation.JumpToClipboardPath) },
-                    onNavigateSegment = { onEvent(FileUiEvent.Navigation.NavigateToPath(it)) },
-                    onNavigateOpen = { onEvent(FileUiEvent.Navigation.OpenPath(it)) }
-                )
-                if (state.privilegeMode == FilePrivilegeMode.Su && state.privilegeStatus?.canRestartAdbRoot == true) {
-                    ToolbarPrivilegeAction(
-                        label = uiString("file.root.switchAdbRoot"),
-                        busy = state.isSwitchingPrivilege,
-                        onClick = { onEvent(FileUiEvent.Privilege.RestartAdbRoot) }
-                    )
-                }
-                SearchField(
-                    value = searchValue,
-                    focus = searchFocus,
-                    onFocus = onSearchFocus,
-                    onChange = onSearchChange,
-                    modifier = Modifier.width(210.dp)
-                )
-                ToolbarPrimaryUpload(onClick = { onOperation(FileUiEvent.FileOperation.Imported) })
-                NewFileMenu(state, onPrompt)
-                HeaderIconButton(
-                    icon = Icons.Default.Refresh,
-                    label = uiString("file.refresh"),
-                    onClick = { onEvent(FileUiEvent.Navigation.Refresh) }
-                )
-                if (showFavoritesButton) {
-                    FavoritesMenu(state, onEvent)
-                }
-                HeaderIconButton(
-                    icon = Icons.Outlined.SelectAll,
-                    label = uiString("file.selection.mode"),
-                    onClick = { onEvent(FileUiEvent.UI.ToggleSelectionMode) }
-                )
-                DeleteVisibleButton(state, onPrompt)
-            }
-        } else {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                UpButton(state.parentPath, onEvent)
-                DirectoryPathBar(
-                    path = state.parentPath,
-                    editing = editingPath,
-                    onEdit = onEditPath,
-                    onFocus = onPathFocus,
-                    modifier = Modifier.weight(1f),
-                    privilegeBadge = if (!editingPath) {
-                        { PrivilegeBadge(state) }
-                    } else null,
-                    onCopy = { onEvent(FileUiEvent.UI.CopyPath(state.parentPath)) },
-                    onJump = { onEvent(FileUiEvent.Navigation.JumpToClipboardPath) },
-                    onNavigateSegment = { onEvent(FileUiEvent.Navigation.NavigateToPath(it)) },
-                    onNavigateOpen = { onEvent(FileUiEvent.Navigation.OpenPath(it)) }
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                SearchField(
-                    value = searchValue,
-                    focus = searchFocus,
-                    onFocus = onSearchFocus,
-                    onChange = onSearchChange,
-                    modifier = Modifier.weight(1f)
-                )
-                ToolbarPrimaryUpload(onClick = { onOperation(FileUiEvent.FileOperation.Imported) })
-                NewFileMenu(state, onPrompt)
-                HeaderIconButton(
-                    icon = Icons.Default.Refresh,
-                    label = uiString("file.refresh"),
-                    onClick = { onEvent(FileUiEvent.Navigation.Refresh) }
-                )
-                if (showFavoritesButton) {
-                    FavoritesMenu(state, onEvent)
-                }
-                HeaderIconButton(
-                    icon = Icons.Outlined.SelectAll,
-                    label = uiString("file.selection.mode"),
-                    onClick = { onEvent(FileUiEvent.UI.ToggleSelectionMode) }
-                )
-                DeleteVisibleButton(state, onPrompt)
-            }
+        }
+        if (!state.isSelectionMode) {
+            NavigationToolbarRow(
+                state = state,
+                editingPath = editingPath,
+                sidebarExpanded = sidebarExpanded,
+                onToggleSidebar = onToggleSidebar,
+                onEditPath = onEditPath,
+                onPathFocus = onPathFocus,
+                onEvent = onEvent
+            )
+            ActionToolbarRow(
+                state = state,
+                wide = wide,
+                showFavoritesButton = showFavoritesButton,
+                searchFocus = searchFocus,
+                searchValue = searchValue,
+                onSearchChange = onSearchChange,
+                onSearchFocus = onSearchFocus,
+                onEvent = onEvent,
+                onOperation = onOperation,
+                onPrompt = onPrompt
+            )
         }
     }
+}
+
+@Composable
+private fun NavigationToolbarRow(
+    state: FileUiState,
+    editingPath: Boolean,
+    sidebarExpanded: Boolean,
+    onToggleSidebar: (() -> Unit)?,
+    onEditPath: (Boolean) -> Unit,
+    onPathFocus: (Boolean) -> Unit,
+    onEvent: (FileUiEvent) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(HEADER_ROW_GAP)
+    ) {
+        if (onToggleSidebar != null) {
+            SidebarToggleButton(sidebarExpanded, onToggleSidebar)
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(HISTORY_BUTTON_GAP)
+        ) {
+            BackButton(state.canGoBack, onEvent)
+            ForwardButton(state.canGoForward, onEvent)
+        }
+        UpButton(state.parentPath, onEvent)
+        DirectoryPathBar(
+            path = state.parentPath,
+            editing = editingPath,
+            onEdit = onEditPath,
+            onFocus = onPathFocus,
+            modifier = Modifier.weight(1f),
+            privilegeBadge = if (!editingPath) {
+                { PrivilegeBadge(state) }
+            } else null,
+            onCopy = { onEvent(FileUiEvent.UI.CopyPath(state.parentPath)) },
+            onJump = { onEvent(FileUiEvent.Navigation.JumpToClipboardPath) },
+            onNavigateSegment = { onEvent(FileUiEvent.Navigation.NavigateToPath(it)) },
+            onNavigateOpen = { onEvent(FileUiEvent.Navigation.OpenPath(it)) }
+        )
+        if (state.privilegeMode == FilePrivilegeMode.Su && state.privilegeStatus?.canRestartAdbRoot == true) {
+            ToolbarPrivilegeAction(
+                label = uiString("file.root.switchAdbRoot"),
+                busy = state.isSwitchingPrivilege,
+                onClick = { onEvent(FileUiEvent.Privilege.RestartAdbRoot) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActionToolbarRow(
+    state: FileUiState,
+    wide: Boolean,
+    showFavoritesButton: Boolean,
+    searchFocus: FocusRequester,
+    searchValue: TextFieldValue,
+    onSearchChange: (TextFieldValue) -> Unit,
+    onSearchFocus: (Boolean) -> Unit,
+    onEvent: (FileUiEvent) -> Unit,
+    onOperation: (FileUiEvent.FileOperation) -> Unit,
+    onPrompt: (FilePrompt) -> Unit
+) {
+    val tokens = LocalDesktopTokens.current
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(HEADER_ROW_GAP)
+    ) {
+        ToolbarActions(state, showFavoritesButton, onEvent, onOperation, onPrompt)
+        if (wide) {
+            Spacer(Modifier.weight(1f))
+        }
+        SearchField(
+            value = searchValue,
+            focus = searchFocus,
+            onFocus = onSearchFocus,
+            onChange = onSearchChange,
+            modifier = if (wide) Modifier.width(TOOLBAR_SEARCH_WIDTH) else Modifier.weight(1f)
+        )
+        Box(
+            Modifier
+                .width(TOOLBAR_DIVIDER_WIDTH)
+                .height(TOOLBAR_DIVIDER_HEIGHT)
+                .background(tokens.rule)
+        )
+        DeleteVisibleButton(state, onPrompt)
+    }
+}
+
+@Composable
+private fun ToolbarActions(
+    state: FileUiState,
+    showFavoritesButton: Boolean,
+    onEvent: (FileUiEvent) -> Unit,
+    onOperation: (FileUiEvent.FileOperation) -> Unit,
+    onPrompt: (FilePrompt) -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(HEADER_ROW_GAP)
+    ) {
+        ToolbarPrimaryUpload(onClick = { onOperation(FileUiEvent.FileOperation.Imported) })
+        NewFileMenu(state, onPrompt)
+        HeaderIconButton(
+            icon = Icons.Default.Refresh,
+            label = uiString("file.refresh"),
+            onClick = { onEvent(FileUiEvent.Navigation.Refresh) }
+        )
+        if (showFavoritesButton) {
+            FavoritesMenu(state, onEvent)
+        }
+        SelectionModeButton(onClick = { onEvent(FileUiEvent.UI.ToggleSelectionMode) })
+    }
+}
+
+@Composable
+private fun SidebarToggleButton(expanded: Boolean, onClick: () -> Unit) {
+    val tokens = LocalDesktopTokens.current
+    HeaderIconButton(
+        icon = Icons.AutoMirrored.Outlined.ViewSidebar,
+        label = uiString("file.sidebar.toggle"),
+        tint = if (expanded) tokens.accent else null,
+        onClick = onClick
+    )
+}
+
+@Composable
+private fun BackButton(enabled: Boolean, onEvent: (FileUiEvent) -> Unit) {
+    HeaderIconButton(
+        icon = Icons.AutoMirrored.Filled.ArrowBack,
+        label = uiString("file.history.back"),
+        enabled = enabled,
+        onClick = { onEvent(FileUiEvent.Navigation.GoBack) }
+    )
+}
+
+@Composable
+private fun ForwardButton(enabled: Boolean, onEvent: (FileUiEvent) -> Unit) {
+    HeaderIconButton(
+        icon = Icons.AutoMirrored.Filled.ArrowForward,
+        label = uiString("file.history.forward"),
+        enabled = enabled,
+        onClick = { onEvent(FileUiEvent.Navigation.GoForward) }
+    )
 }
 
 @Composable
 private fun UpButton(parentPath: String, onEvent: (FileUiEvent) -> Unit) {
     HeaderIconButton(
         icon = Icons.Default.ArrowUpward,
-        label = uiString("file.back"),
+        label = uiString("file.parentDirectory"),
         enabled = parentPath != "/",
         onClick = { onEvent(FileUiEvent.Navigation.NavigateToPath(parentDirectory(parentPath))) }
     )
@@ -242,7 +331,7 @@ private fun ToolbarPrimaryUpload(onClick: () -> Unit) {
     FileTooltip(label) {
         Surface(
             modifier = Modifier
-                .height(32.dp)
+                .height(TOOLBAR_CONTROL_SIZE)
                 .clip(shape)
                 .pointerHoverIcon(PointerIcon.Hand)
                 .clickable(onClick = onClick),
@@ -251,14 +340,14 @@ private fun ToolbarPrimaryUpload(onClick: () -> Unit) {
             contentColor = tokens.onAccent
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 10.dp),
+                modifier = Modifier.padding(horizontal = TOOLBAR_BUTTON_HORIZONTAL_PADDING),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.spacedBy(TOOLBAR_BUTTON_GAP)
             ) {
-                Icon(Icons.Outlined.Upload, null, modifier = Modifier.size(15.dp))
+                Icon(Icons.Outlined.Upload, null, modifier = Modifier.size(TOOLBAR_LABEL_ICON_SIZE))
                 Text(
                     text = label,
-                    fontSize = 12.sp,
+                    fontSize = TOOLBAR_LABEL_TEXT_SIZE,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1
                 )
@@ -326,7 +415,7 @@ private fun ToolbarPrivilegeAction(
     val shape = RoundedCornerShape(tokens.controlRadius)
     Surface(
         modifier = Modifier
-            .height(32.dp)
+            .height(TOOLBAR_CONTROL_SIZE)
             .clip(shape)
             .then(if (!busy) Modifier.pointerHoverIcon(PointerIcon.Hand).clickable(onClick = onClick) else Modifier),
         shape = shape,
@@ -373,6 +462,7 @@ private fun DirectoryPathBar(
     val inputState = remember(path, editing) { TextFieldState(path, TextRange(path.length)) }
     val input = inputState.text.toString()
     val requester = remember { FocusRequester() }
+    var hasFocused by remember(path, editing) { mutableStateOf(false) }
     val invalidPath = editing && !input.startsWith('/')
     val borderColor = when {
         invalidPath -> tokens.statusDanger
@@ -388,10 +478,12 @@ private fun DirectoryPathBar(
     }
 
     Surface(
-        modifier = modifier.height(32.dp),
+        modifier = modifier
+            .height(TOOLBAR_CONTROL_SIZE)
+            .then(if (editing) Modifier.registerFocusInput() else Modifier),
         shape = shape,
         color = tokens.card,
-        border = BorderStroke(1.dp, borderColor)
+        border = BorderStroke(TOOLBAR_BORDER_WIDTH, borderColor)
     ) {
         Row(
             modifier = Modifier.fillMaxSize().padding(end = 4.dp),
@@ -422,7 +514,14 @@ private fun DirectoryPathBar(
                         modifier = Modifier
                             .fillMaxWidth()
                             .focusRequester(requester)
-                            .onFocusChanged { onFocus(it.isFocused) }
+                            .onFocusChanged { focusState ->
+                                if (focusState.isFocused) {
+                                    hasFocused = true
+                                } else if (hasFocused) {
+                                    onEdit(false)
+                                }
+                                onFocus(focusState.isFocused)
+                            }
                             .onPreviewKeyEvent {
                                 when {
                                     it.type != KeyEventType.KeyDown -> false
@@ -606,7 +705,11 @@ private fun SearchField(
 private fun NewFileMenu(state: FileUiState, onPrompt: (FilePrompt) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
     Box {
-        HeaderIconButton(Icons.Default.Add, uiString("file.new"), onClick = { expanded = true })
+        ToolbarPillButton(
+            icon = Icons.Default.Add,
+            label = uiString("file.new.short"),
+            onClick = { expanded = true }
+        )
         DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
             DropdownMenuItem(
                 text = { Text(uiString("file.newFolder")) },
@@ -616,6 +719,62 @@ private fun NewFileMenu(state: FileUiState, onPrompt: (FilePrompt) -> Unit) {
                 text = { Text(uiString("file.newFile")) },
                 onClick = { expanded = false; onPrompt(FilePrompt.Name(state)) }
             )
+        }
+    }
+}
+
+@Composable
+private fun SelectionModeButton(onClick: () -> Unit) {
+    ToolbarPillButton(
+        icon = Icons.Outlined.Checklist,
+        label = uiString("file.selection.mode"),
+        onClick = onClick
+    )
+}
+
+@Composable
+private fun ToolbarPillButton(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    val tokens = LocalDesktopTokens.current
+    val shape = RoundedCornerShape(tokens.controlRadius)
+    val interactionSource = remember { MutableInteractionSource() }
+    val hovered by interactionSource.collectIsHoveredAsState()
+
+    FileTooltip(label) {
+        Surface(
+            modifier = Modifier
+                .height(TOOLBAR_CONTROL_SIZE)
+                .clip(shape)
+                .hoverable(interactionSource)
+                .pointerHoverIcon(PointerIcon.Hand)
+                .clickable(onClick = onClick)
+                .semantics { contentDescription = label },
+            shape = shape,
+            color = if (hovered) tokens.card else tokens.controlFill,
+            contentColor = tokens.ink,
+            border = BorderStroke(TOOLBAR_BORDER_WIDTH, tokens.rule)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = TOOLBAR_BUTTON_HORIZONTAL_PADDING),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(TOOLBAR_BUTTON_GAP)
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    modifier = Modifier.size(TOOLBAR_LABEL_ICON_SIZE),
+                    tint = tokens.ink
+                )
+                Text(
+                    text = label,
+                    fontSize = TOOLBAR_LABEL_TEXT_SIZE,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1
+                )
+            }
         }
     }
 }
@@ -792,17 +951,17 @@ private fun HeaderIconButton(
     FileTooltip(label) {
         Surface(
             modifier = Modifier
-                .size(30.dp)
+                .size(TOOLBAR_CONTROL_SIZE)
                 .clip(shape)
                 .hoverable(interactionSource)
                 .then(if (enabled) Modifier.pointerHoverIcon(PointerIcon.Hand).clickable(onClick = onClick) else Modifier)
                 .semantics { contentDescription = label },
             shape = shape,
             color = if (hovered && enabled) tokens.card else tokens.controlFill,
-            border = BorderStroke(1.dp, tokens.rule)
+            border = BorderStroke(TOOLBAR_BORDER_WIDTH, tokens.rule)
         ) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Icon(icon, label, modifier = Modifier.size(16.dp), tint = iconColor)
+                Icon(icon, label, modifier = Modifier.size(TOOLBAR_ICON_SIZE), tint = iconColor)
             }
         }
     }

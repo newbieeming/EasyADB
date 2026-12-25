@@ -1,12 +1,6 @@
 package me.newbieeming.screen.settings
 
 import androidx.lifecycle.viewModelScope
-import io.github.vinceglb.filekit.FileKit
-import io.github.vinceglb.filekit.absolutePath
-import io.github.vinceglb.filekit.dialogs.FileKitType
-import io.github.vinceglb.filekit.dialogs.openDirectoryPicker
-import io.github.vinceglb.filekit.dialogs.openFilePicker
-import io.github.vinceglb.filekit.path
 import java.nio.file.Path
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +25,7 @@ import me.newbieeming.module.ManagedTools
 import me.newbieeming.module.ToolInstallProgress
 import me.newbieeming.screenshotSaveAbsolutePath
 import me.newbieeming.theme.ThemePreset
+import me.newbieeming.util.NativeFileDialog
 import me.newbieeming.util.PreferencesUtil
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_LOADING_MIN_DURATION_MS
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_PLATFORM_TOOLS_LICENSE
@@ -105,10 +100,10 @@ internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
                     _uiState.update { it.copy(screenshotSaveEnabled = event.enabled) }
                 }
                 SettingsUiEvent.ScreenshotSettings.UpdateScreenshotSavePath -> {
-                    val directory = FileKit.openDirectoryPicker(title = getString("settings.screenshot.save.select"))
+                    val directory = NativeFileDialog.pickDirectory(title = getString("settings.screenshot.save.select"))
                     if (directory != null) {
-                        PreferencesUtil.set(PREFERENCES_SCREENSHOT_SAVE_PATH, directory.path)
-                        _uiState.update { it.copy(screenshotSavePath = directory.path) }
+                        PreferencesUtil.set(PREFERENCES_SCREENSHOT_SAVE_PATH, directory.absolutePath)
+                        _uiState.update { it.copy(screenshotSavePath = directory.absolutePath) }
                     }
                 }
                 is SettingsUiEvent.TitleBarSettings.UpdateTitleBarAlpha -> {
@@ -262,11 +257,11 @@ internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
 
     private suspend fun selectToolFolder(tool: ManagedTool) {
         if (uiState.value.switchingAdb || downloadJob?.isActive == true) return
-        val directory = FileKit.openDirectoryPicker(title = getString("settings.tools.selectFolder")) ?: return
+        val directory = NativeFileDialog.pickDirectory(title = getString("settings.tools.selectFolder")) ?: return
         _uiState.update { it.copy(toolError = null) }
         try {
             val selectedPath = withContext(Dispatchers.IO) {
-                ManagedTools.selectLocalFolder(tool, Path.of(directory.path))
+                ManagedTools.selectLocalFolder(tool, Path.of(directory.absolutePath))
             }
             _uiState.update {
                 it.copy(
@@ -304,10 +299,10 @@ internal class SettingsViewModel : BaseViewModel<SettingsUiState>() {
     }
 
     private suspend fun pickAdb(): String? {
-        val file = FileKit.openFilePicker(
+        val file = NativeFileDialog.pickFile(
             title = getString("settings.adb.selectExecutable"),
-            type = if (hostOs.isWindows) FileKitType.File("exe") else FileKitType.File()
+            extensions = if (hostOs.isWindows) setOf("exe") else emptySet()
         ) ?: return null
-        return file.absolutePath()
+        return file.absolutePath
     }
 }

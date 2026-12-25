@@ -3,7 +3,7 @@ package me.newbieeming.ddmlib
 import com.android.ddmlib.FileListingService
 import java.io.IOException
 
-enum class DevicePathType { Directory, File, Missing }
+enum class DevicePathType { Directory, File, Missing, PermissionDenied }
 
 data class DeviceFileEntry(
     val name: String,

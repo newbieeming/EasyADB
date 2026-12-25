@@ -244,15 +244,23 @@ object DeviceOperate {
         }
 
     suspend fun pathType(device: IDevice, path: String): DevicePathType = runInterruptible(Dispatchers.IO) {
-        val target = remotePathArgument(path)
-        val command = "if [ -d $target ]; then printf directory; " +
-            "elif [ -e $target ] || [ -L $target ]; then printf file; else printf missing; fi"
-        when (checkedShellOutput(device, command, SHELL_TIMEOUT_MS)) {
-            "directory" -> DevicePathType.Directory
-            "file" -> DevicePathType.File
-            "missing" -> DevicePathType.Missing
-            else -> throw IOException("ADB returned an invalid path type")
-        }
+        val command = pathTypeCommand(remotePathArgument(path))
+        parsePathType(checkedShellOutput(device, command, SHELL_TIMEOUT_MS))
+    }
+
+    internal fun pathTypeCommand(target: String): String =
+        "if [ -d $target ]; then printf directory; " +
+            "elif [ -e $target ] || [ -L $target ]; then printf file; " +
+            "else err=\$(ls -d -- $target 2>&1); " +
+            "case \"\$err\" in *[Pp]ermission\\ denied*|*[Oo]peration\\ not\\ permitted*) printf denied ;; " +
+            "*) printf missing ;; esac; fi"
+
+    internal fun parsePathType(output: String): DevicePathType = when (output.trim()) {
+        "directory" -> DevicePathType.Directory
+        "file" -> DevicePathType.File
+        "denied" -> DevicePathType.PermissionDenied
+        "missing" -> DevicePathType.Missing
+        else -> throw IOException("ADB returned an invalid path type")
     }
 
     suspend fun fileMetadata(device: IDevice, path: String): DeviceFileMetadata? =
@@ -479,6 +487,8 @@ object DeviceOperate {
         if (target == null) return ""
         return try {
             readShellOutput(target, command)
+        } catch (exception: InterruptedException) {
+            throw exception
         } catch (exception: CancellationException) {
             throw exception
         } catch (exception: Exception) {
@@ -499,15 +509,21 @@ object DeviceOperate {
         }
     }
 
-    private fun checkedShellOutput(device: IDevice, command: String, timeoutMillis: Long): String {
+    internal fun checkedShellOutput(
+        device: IDevice,
+        command: String,
+        timeoutMillis: Long,
+        errorMessage: String = "ADB did not report successful completion",
+        commandWrapper: (String) -> String = { it }
+    ): String {
         val marker = "easyadb-exit-${UUID.randomUUID()}:"
-        val output = collectShellOutput(device, "$command; printf '\\n%s%d\\n' '$marker' \"\$?\"", timeoutMillis)
-            .trimEnd('\r', '\n')
+        val wrapped = commandWrapper("$command; printf '\\n%s%d\\n' '$marker' \"\$?\"")
+        val output = collectShellOutput(device, wrapped, timeoutMillis).trimEnd('\r', '\n')
         val status = output.lineSequence().lastOrNull()?.takeIf { it.startsWith(marker) }
             ?.removePrefix(marker)?.toIntOrNull()
         val commandOutput = output.substringBeforeLast("\n$marker").removeSuffix("\r")
         if (status != 0) {
-            throw IOException(commandOutput.trimEnd().ifBlank { "ADB did not report successful completion" })
+            throw IOException(commandOutput.trimEnd().ifBlank { errorMessage })
         }
         return commandOutput
     }
@@ -557,7 +573,7 @@ object DeviceOperate {
         collectShellBytes(device, command, timeoutMillis, maxBytes)
     }
 
-    private fun collectShellOutput(device: IDevice, command: String, timeoutMillis: Long): String =
+    internal fun collectShellOutput(device: IDevice, command: String, timeoutMillis: Long): String =
         Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(collectShellBytes(device, command, timeoutMillis))).toString()
 
     private fun collectShellBytes(

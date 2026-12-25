@@ -24,12 +24,16 @@ class DeviceOperateTest {
     fun pathTypeQuotesFileNamesAndHandlesFileDirectoryAndMissing() = runBlocking<Unit> {
         val path = "/sdcard/App's build.apk"
         for ((response, expected) in listOf(
-            "file" to DevicePathType.File, "directory" to DevicePathType.Directory, "missing" to DevicePathType.Missing
+            "file" to DevicePathType.File,
+            "directory" to DevicePathType.Directory,
+            "denied" to DevicePathType.PermissionDenied,
+            "missing" to DevicePathType.Missing
         )) {
             val device = shellDevice { command, receiver, _ ->
                 val quotedPath = "'/sdcard/App'\\''s build.apk'"
                 assertTrue(command.startsWith("if [ -d $quotedPath ];"))
                 assertTrue(command.contains("[ -e $quotedPath ] || [ -L $quotedPath ]"))
+                assertTrue(command.contains("ls -d -- $quotedPath"))
                 respond(command, receiver, response, 0)
             }
             assertEquals(expected, DeviceOperate.pathType(device, path))

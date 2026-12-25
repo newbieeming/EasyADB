@@ -72,10 +72,6 @@ import androidx.navigation3.runtime.NavEntry
 import androidx.navigation3.runtime.rememberSaveableStateHolderNavEntryDecorator
 import androidx.navigation3.ui.NavDisplay
 import com.android.ddmlib.IDevice
-import io.github.vinceglb.filekit.FileKit
-import io.github.vinceglb.filekit.dialogs.FileKitType
-import io.github.vinceglb.filekit.dialogs.openFilePicker
-import io.github.vinceglb.filekit.path
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import me.newbieeming.Config
@@ -115,6 +111,7 @@ import me.newbieeming.screen.tasks.TaskStatus
 import me.newbieeming.screen.theme.ThemeScreen
 import me.newbieeming.screen.uihierarchy.UiHierarchyScreen
 import me.newbieeming.theme.LocalDesktopTokens
+import me.newbieeming.util.NativeFileDialog
 import org.jetbrains.skiko.hostOs
 
 private val topBarHeight = 50.dp
@@ -173,14 +170,14 @@ fun NaviScreen(
             tasksOpen = false
             scope.launch {
                 try {
-                    val file = FileKit.openFilePicker(
-                        type = FileKitType.File("apk"),
-                        title = uiString("task.install")
+                    val file = NativeFileDialog.pickFile(
+                        title = uiString("task.install"),
+                        extensions = setOf("apk")
                     )
                     if (file == null) {
                         tasksOpen = true
                     } else {
-                        val request = ApkActionRequest(device, listOf(file.path), returnToTasks = true)
+                        val request = ApkActionRequest(device, listOf(file.absolutePath), returnToTasks = true)
                         if (request.apkFiles.isNotEmpty()) apkRequest = request
                         else {
                             tasksOpen = true

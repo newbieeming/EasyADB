@@ -9,6 +9,8 @@ import com.android.ddmlib.IDevice
 data class FileUiState(
     val device: IDevice? = null,
     val parentPath: String = "/sdcard",
+    val canGoBack: Boolean = false,
+    val canGoForward: Boolean = false,
     val children: List<DeviceFileEntry> = emptyList(),
     val isLoading: Boolean = false,
     val listingError: String? = null,
