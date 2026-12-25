@@ -66,9 +66,13 @@ import me.newbieeming.theme.LocalDesktopTokens
 import me.newbieeming.theme.ui.RuledSegmentedControl
 import me.newbieeming.theme.ui.RuledSlider
 import me.newbieeming.theme.ui.RuledSwitch
+import me.newbieeming.theme.ui.ThemeBackdropLayer
+import me.newbieeming.theme.ui.ThemeBackdropPlacement
 import me.newbieeming.util.PreferencesUtil
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_PLATFORM_TOOLS_LICENSE
 import kotlin.math.roundToInt
+
+private const val SETTINGS_BACKDROP_ALPHA = 0.82f
 
 private enum class SettingsCategory(
     val titleKey: String,
@@ -110,6 +114,12 @@ internal fun SettingsScreen(
                 )
                 VerticalDivider(thickness = 1.dp, color = tokens.rule)
                 Box(Modifier.weight(1f).fillMaxHeight().background(tokens.canvas)) {
+                    ThemeBackdropLayer(
+                        tokens = tokens,
+                        placement = ThemeBackdropPlacement.Full,
+                        modifier = Modifier.fillMaxSize(),
+                        alphaScale = SETTINGS_BACKDROP_ALPHA
+                    )
                     SettingsCategoryContent(
                         selectedCategory = selectedCategory,
                         state = state,
@@ -142,6 +152,12 @@ internal fun SettingsScreen(
                 }
                 HorizontalDivider(thickness = 1.dp, color = tokens.rule)
                 Box(Modifier.weight(1f).fillMaxWidth().background(tokens.canvas)) {
+                    ThemeBackdropLayer(
+                        tokens = tokens,
+                        placement = ThemeBackdropPlacement.Full,
+                        modifier = Modifier.fillMaxSize(),
+                        alphaScale = SETTINGS_BACKDROP_ALPHA
+                    )
                     SettingsCategoryContent(
                         selectedCategory = selectedCategory,
                         state = state,

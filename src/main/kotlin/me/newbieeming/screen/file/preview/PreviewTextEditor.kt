@@ -224,7 +224,7 @@ private fun PreviewRegularTextBody(
     val verticalState = rememberScrollState()
     val horizontalState = rememberScrollState()
     val scrollbarStyle = remember(tokens) { previewScrollbarStyle(tokens) }
-    BoxWithConstraints(Modifier.fillMaxSize().background(tokens.canvas)) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
         val availableTextWidthPx = calculateAvailableTextWidthPx(maxWidth, minimapExpanded, gutterWidthDp, density)
         val syntaxAndWrap = rememberSyntaxAndWrap(
             editorText = editorText,
@@ -375,7 +375,7 @@ private fun PreviewWindowedReadOnlyBody(
         val lineNo = lineIndex.lineIndexAt(matches[targetIndex].first).coerceIn(0, lineCount - 1)
         listState.scrollToItem(lineNo)
     }
-    Box(Modifier.fillMaxSize().background(tokens.canvas)) {
+    Box(Modifier.fillMaxSize()) {
         SelectionContainer {
             LazyColumn(
                 state = listState,

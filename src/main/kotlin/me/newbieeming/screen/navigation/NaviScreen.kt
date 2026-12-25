@@ -111,11 +111,25 @@ import me.newbieeming.screen.tasks.TaskStatus
 import me.newbieeming.screen.theme.ThemeScreen
 import me.newbieeming.screen.uihierarchy.UiHierarchyScreen
 import me.newbieeming.theme.LocalDesktopTokens
+import me.newbieeming.theme.ui.ThemeAccentDivider
+import me.newbieeming.theme.ui.ThemeTabAccentBadge
 import me.newbieeming.util.NativeFileDialog
 import org.jetbrains.skiko.hostOs
 
 private val topBarHeight = 50.dp
 private val leftRailWidth = 68.dp
+private val LEFT_RAIL_TOP_OUTER_PADDING = 2.dp
+private val LEFT_RAIL_SCROLL_TOP_PADDING = 6.dp
+private val LEFT_RAIL_BOTTOM_PADDING = 8.dp
+private val LEFT_RAIL_HORIZONTAL_PADDING = 6.dp
+private val LEFT_NAV_BADGE_WIDTH = 18.dp
+private val LEFT_NAV_BADGE_HEIGHT = 14.dp
+private val LEFT_NAV_BADGE_OFFSET_X = 3.dp
+private val LEFT_NAV_BADGE_OFFSET_Y = (-5).dp
+private val TOP_NAV_BADGE_WIDTH = 16.dp
+private val TOP_NAV_BADGE_HEIGHT = 13.dp
+private val TOP_NAV_BADGE_OFFSET_X = 5.dp
+private val TOP_NAV_BADGE_OFFSET_Y = (-5).dp
 
 data class WindowChromeActions(
     val isMaximized: Boolean,
@@ -277,7 +291,7 @@ fun NaviScreen(
                             }
                         )
                     }
-                    HorizontalDivider(thickness = 1.dp, color = tokens.rule)
+                    ThemeAccentDivider(tokens = tokens, showEndOrnament = false)
 
                     Row(Modifier.weight(1f).fillMaxWidth()) {
                         if (navPosition == Config.NavBarPosition.Left) {
@@ -521,37 +535,48 @@ private fun TopNavTab(
         hovered -> tokens.controlFill.copy(alpha = 0.55f)
         else -> Color.Transparent
     }
-    Box(
-        modifier = Modifier
-            .height(30.dp)
-            .clip(shape)
-            .background(bg)
-            .hoverable(interactionSource)
-            .pointerHoverIcon(PointerIcon.Hand)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            fontSize = 13.sp,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = when {
-                selected -> tokens.ink
-                hovered -> tokens.ink.copy(alpha = 0.88f)
-                else -> tokens.muted
-            },
-            maxLines = 1
-        )
-        if (selected) {
-            Box(
+    Box {
+        Box(
+            modifier = Modifier
+                .height(30.dp)
+                .clip(shape)
+                .background(bg)
+                .hoverable(interactionSource)
+                .pointerHoverIcon(PointerIcon.Hand)
+                .clickable(onClick = onClick)
+                .padding(horizontal = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                fontSize = 13.sp,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                color = when {
+                    selected -> tokens.ink
+                    hovered -> tokens.ink.copy(alpha = 0.88f)
+                    else -> tokens.muted
+                },
+                maxLines = 1
+            )
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 1.dp)
+                        .width(18.dp)
+                        .height(2.dp)
+                        .clip(CircleShape)
+                        .background(tokens.accent)
+                )
+            }
+        }
+        if (selected && tokens.atmosphere != null) {
+            ThemeTabAccentBadge(
+                tokens = tokens,
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 1.dp)
-                    .width(18.dp)
-                    .height(2.dp)
-                    .clip(CircleShape)
-                    .background(tokens.accent)
+                    .align(Alignment.TopEnd)
+                    .offset(x = TOP_NAV_BADGE_OFFSET_X, y = TOP_NAV_BADGE_OFFSET_Y)
+                    .size(width = TOP_NAV_BADGE_WIDTH, height = TOP_NAV_BADGE_HEIGHT)
             )
         }
     }
@@ -1004,11 +1029,19 @@ private fun LeftNavigationRail(
             .width(leftRailWidth)
             .fillMaxHeight()
             .background(tokens.chrome)
-            .padding(vertical = 8.dp, horizontal = 6.dp),
+            .padding(
+                top = LEFT_RAIL_TOP_OUTER_PADDING,
+                bottom = LEFT_RAIL_BOTTOM_PADDING,
+                start = LEFT_RAIL_HORIZONTAL_PADDING,
+                end = LEFT_RAIL_HORIZONTAL_PADDING
+            ),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Column(
-            modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(top = LEFT_RAIL_SCROLL_TOP_PADDING),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -1050,32 +1083,43 @@ private fun LeftNavItem(
         hovered -> tokens.controlFill.copy(alpha = 0.7f)
         else -> Color.Transparent
     }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .background(bg)
-            .hoverable(interactionSource)
-            .pointerHoverIcon(PointerIcon.Hand)
-            .clickable(onClick = onClick)
-            .padding(vertical = 7.dp, horizontal = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(3.dp)
-    ) {
-        Icon(
-            imageVector = if (selected) destination.selectedIcon else destination.icon,
-            contentDescription = destination.name,
-            tint = if (selected) tokens.accent else tokens.muted,
-            modifier = Modifier.size(20.dp)
-        )
-        Text(
-            text = destination.name,
-            fontSize = 11.sp,
-            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-            color = if (selected) tokens.ink else tokens.muted,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+    Box(Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(bg)
+                .hoverable(interactionSource)
+                .pointerHoverIcon(PointerIcon.Hand)
+                .clickable(onClick = onClick)
+                .padding(vertical = 7.dp, horizontal = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Icon(
+                imageVector = if (selected) destination.selectedIcon else destination.icon,
+                contentDescription = destination.name,
+                tint = if (selected) tokens.accent else tokens.muted,
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                text = destination.name,
+                fontSize = 11.sp,
+                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                color = if (selected) tokens.ink else tokens.muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (selected && tokens.atmosphere != null) {
+            ThemeTabAccentBadge(
+                tokens = tokens,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = LEFT_NAV_BADGE_OFFSET_X, y = LEFT_NAV_BADGE_OFFSET_Y)
+                    .size(width = LEFT_NAV_BADGE_WIDTH, height = LEFT_NAV_BADGE_HEIGHT)
+            )
+        }
     }
 }
 

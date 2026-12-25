@@ -53,9 +53,13 @@ import me.newbieeming.component.uiString
 import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.screen.empty.EmptyScreen
 import me.newbieeming.theme.LocalDesktopTokens
+import me.newbieeming.theme.ui.ThemeBackdropLayer
+import me.newbieeming.theme.ui.ThemeBackdropPlacement
 import me.newbieeming.util.PreferencesUtil
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_UI_HIERARCHY_LEFT_VERTICAL_SPLIT_RATIO
 import me.newbieeming.util.PreferencesUtil.PREFERENCES_UI_HIERARCHY_SPLIT_RATIO
+
+private const val UI_HIERARCHY_EMPTY_BACKDROP_ALPHA = 0.82f
 
 @Composable
 internal fun UiHierarchyScreen(
@@ -137,6 +141,14 @@ internal fun UiHierarchyScreen(
             }
         }
         Box(Modifier.fillMaxWidth().weight(1f)) {
+            if (state.tree == null || state.screenshot == null) {
+                ThemeBackdropLayer(
+                    tokens = tokens,
+                    placement = ThemeBackdropPlacement.Full,
+                    modifier = Modifier.fillMaxSize(),
+                    alphaScale = UI_HIERARCHY_EMPTY_BACKDROP_ALPHA
+                )
+            }
             when {
                 state.capturing && state.tree == null -> UiHierarchyEmptyState(capturing = true)
                 state.error != null && state.tree == null -> UiHierarchyErrorState(state, viewModel)

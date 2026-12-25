@@ -43,7 +43,11 @@ import me.newbieeming.component.uiString
 import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.screen.empty.EmptyScreen
 import me.newbieeming.theme.ui.RuledSegmentedControl
+import me.newbieeming.theme.ui.ThemeBackdropLayer
+import me.newbieeming.theme.ui.ThemeBackdropPlacement
 import me.newbieeming.theme.LocalDesktopTokens
+
+private const val SCRCPY_BACKDROP_ALPHA = 0.75f
 
 @Composable
 internal fun ScrcpyTab(
@@ -65,6 +69,12 @@ internal fun ScrcpyTab(
 
     if (state.scrcpyPath == null) {
         Box(Modifier.fillMaxSize().background(tokens.canvas), contentAlignment = Alignment.Center) {
+            ThemeBackdropLayer(
+                tokens = tokens,
+                placement = ThemeBackdropPlacement.Full,
+                modifier = Modifier.fillMaxSize(),
+                alphaScale = SCRCPY_BACKDROP_ALPHA
+            )
             Surface(
                 shape = RoundedCornerShape(tokens.surfaceRadius),
                 color = tokens.card,
@@ -113,6 +123,12 @@ internal fun ScrcpyTab(
 
     val scrollState = rememberScrollState()
     BoxWithConstraints(Modifier.fillMaxSize().background(tokens.canvas)) {
+        ThemeBackdropLayer(
+            tokens = tokens,
+            placement = ThemeBackdropPlacement.Full,
+            modifier = Modifier.fillMaxSize(),
+            alphaScale = SCRCPY_BACKDROP_ALPHA
+        )
         val wide = maxWidth >= 820.dp
         Column(
             modifier = Modifier

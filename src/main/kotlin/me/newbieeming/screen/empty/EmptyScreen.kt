@@ -26,6 +26,8 @@ import com.android.ddmlib.IDevice
 import me.newbieeming.component.uiString
 import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.theme.LocalDesktopTokens
+import me.newbieeming.theme.ui.ThemeBackdropLayer
+import me.newbieeming.theme.ui.ThemeBackdropPlacement
 
 @Composable
 fun EmptyScreen(onOpenSettings: (() -> Unit)? = null) {
@@ -48,122 +50,132 @@ fun EmptyScreen(onOpenSettings: (() -> Unit)? = null) {
         else -> "empty.device.description"
     }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(tokens.canvas)
-            .padding(24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
     ) {
-        Surface(
-            shape = RoundedCornerShape(tokens.surfaceRadius + 2.dp),
-            color = tokens.panel,
-            border = BorderStroke(1.dp, tokens.rule),
-            modifier = Modifier.size(56.dp)
+        ThemeBackdropLayer(
+            tokens = tokens,
+            placement = ThemeBackdropPlacement.Full,
+            modifier = Modifier.fillMaxSize()
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = Icons.Outlined.PhonelinkOff,
-                    contentDescription = null,
-                    modifier = Modifier.size(26.dp),
-                    tint = tokens.muted
-                )
+            Surface(
+                shape = RoundedCornerShape(tokens.surfaceRadius + 2.dp),
+                color = tokens.panel,
+                border = BorderStroke(1.dp, tokens.rule),
+                modifier = Modifier.size(56.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Outlined.PhonelinkOff,
+                        contentDescription = null,
+                        modifier = Modifier.size(26.dp),
+                        tint = tokens.muted
+                    )
+                }
             }
-        }
-        Spacer(Modifier.height(16.dp))
-        Text(
-            text = uiString(title),
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = tokens.ink,
-            textAlign = TextAlign.Center
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = uiString(message),
-            modifier = Modifier.widthIn(max = 440.dp),
-            textAlign = TextAlign.Center,
-            style = MaterialTheme.typography.bodyMedium,
-            color = tokens.muted
-        )
+            Spacer(Modifier.height(16.dp))
+            Text(
+                text = uiString(title),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = tokens.ink,
+                textAlign = TextAlign.Center
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = uiString(message),
+                modifier = Modifier.widthIn(max = 440.dp),
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.bodyMedium,
+                color = tokens.muted
+            )
 
-        if (executable == null && onOpenSettings != null) {
-            Spacer(Modifier.height(18.dp))
-            Button(
-                onClick = onOpenSettings,
-                shape = RoundedCornerShape(tokens.controlRadius),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = tokens.accent,
-                    contentColor = tokens.onAccent
-                ),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                modifier = Modifier.height(34.dp).pointerHoverIcon(PointerIcon.Hand)
-            ) {
-                Icon(Icons.Outlined.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(8.dp))
-                Text(uiString("empty.openSettings"), fontSize = 13.sp)
-            }
-        } else if (selectable) {
-            Spacer(Modifier.height(18.dp))
-            FlowRow(
-                modifier = Modifier.widthIn(max = 520.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                onlineConnections.forEach { conn ->
-                    val label = conn.name.ifBlank { conn.serial }
-                    val showSerial = conn.name.isNotBlank() && conn.name != conn.serial
-                    Surface(
-                        onClick = { DeviceManager.changeDevice(conn.device) },
-                        shape = RoundedCornerShape(tokens.controlRadius),
-                        color = tokens.card,
-                        border = BorderStroke(1.dp, tokens.rule),
-                        modifier = Modifier.height(32.dp).pointerHoverIcon(PointerIcon.Hand)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            if (executable == null && onOpenSettings != null) {
+                Spacer(Modifier.height(18.dp))
+                Button(
+                    onClick = onOpenSettings,
+                    shape = RoundedCornerShape(tokens.controlRadius),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = tokens.accent,
+                        contentColor = tokens.onAccent
+                    ),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier.height(34.dp).pointerHoverIcon(PointerIcon.Hand)
+                ) {
+                    Icon(Icons.Outlined.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(uiString("empty.openSettings"), fontSize = 13.sp)
+                }
+            } else if (selectable) {
+                Spacer(Modifier.height(18.dp))
+                FlowRow(
+                    modifier = Modifier.widthIn(max = 520.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    onlineConnections.forEach { conn ->
+                        val label = conn.name.ifBlank { conn.serial }
+                        val showSerial = conn.name.isNotBlank() && conn.name != conn.serial
+                        Surface(
+                            onClick = { DeviceManager.changeDevice(conn.device) },
+                            shape = RoundedCornerShape(tokens.controlRadius),
+                            color = tokens.card,
+                            border = BorderStroke(1.dp, tokens.rule),
+                            modifier = Modifier.height(32.dp).pointerHoverIcon(PointerIcon.Hand)
                         ) {
-                            Box(Modifier.size(7.dp).background(tokens.statusOnline, CircleShape))
-                            Text(
-                                text = label,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = tokens.ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            if (showSerial) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(Modifier.size(7.dp).background(tokens.statusOnline, CircleShape))
                                 Text(
-                                    text = conn.serial,
-                                    fontSize = 11.sp,
-                                    color = tokens.muted,
+                                    text = label,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = tokens.ink,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                                if (showSerial) {
+                                    Text(
+                                        text = conn.serial,
+                                        fontSize = 11.sp,
+                                        color = tokens.muted,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            }
-        } else if (executable != null) {
-            Spacer(Modifier.height(18.dp))
-            OutlinedButton(
-                onClick = DeviceManager::refreshDevices,
-                shape = RoundedCornerShape(tokens.controlRadius),
-                border = BorderStroke(1.dp, tokens.rule),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    containerColor = tokens.card,
-                    contentColor = tokens.ink
-                ),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                modifier = Modifier.height(34.dp).pointerHoverIcon(PointerIcon.Hand)
-            ) {
-                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp), tint = tokens.muted)
-                Spacer(Modifier.width(8.dp))
-                Text(uiString("empty.device.refresh"), fontSize = 13.sp)
+            } else if (executable != null) {
+                Spacer(Modifier.height(18.dp))
+                OutlinedButton(
+                    onClick = DeviceManager::refreshDevices,
+                    shape = RoundedCornerShape(tokens.controlRadius),
+                    border = BorderStroke(1.dp, tokens.rule),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = tokens.card,
+                        contentColor = tokens.ink
+                    ),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    modifier = Modifier.height(34.dp).pointerHoverIcon(PointerIcon.Hand)
+                ) {
+                    Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp), tint = tokens.muted)
+                    Spacer(Modifier.width(8.dp))
+                    Text(uiString("empty.device.refresh"), fontSize = 13.sp)
+                }
             }
         }
     }

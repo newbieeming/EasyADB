@@ -45,6 +45,10 @@ import me.newbieeming.screen.customer.widget.InputSendWidget
 import me.newbieeming.screen.customer.widget.ShellSendWidget
 import me.newbieeming.screen.empty.EmptyScreen
 import me.newbieeming.theme.LocalDesktopTokens
+import me.newbieeming.theme.ui.ThemeBackdropLayer
+import me.newbieeming.theme.ui.ThemeBackdropPlacement
+
+private const val SHORTCUTS_BACKDROP_ALPHA = 0.78f
 
 @Composable
 fun CustomerScreen(onOpenSettings: () -> Unit = {}) {
@@ -110,55 +114,65 @@ fun CustomerScreen(onOpenSettings: () -> Unit = {}) {
         val target = device
         if (target == null) {
             EmptyScreen(onOpenSettings = onOpenSettings)
-        } else if (state.configList.isEmpty()) {
-            WorkspaceEmpty(Icons.Outlined.Terminal, uiString("customer.empty"), modifier = Modifier.fillMaxSize())
         } else {
-            val gridState = rememberLazyGridState()
-            val orderedConfigs = remember(state.configList) {
-                state.configList.sortedBy {
-                    when (it) {
-                        is ButtonGroupData -> 0
-                        is InputSendData -> 1
-                        is ShellSendData -> 2
-                        else -> 3
-                    }
-                }
-            }
-            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
-                val columns = if (maxWidth >= 740.dp) 2 else 1
-                val dispatch: (CustomerUiEvent) -> Unit = { event ->
-                    if (event !is CustomerUiEvent.Command || DeviceManager.device.value === target) viewModel.onEvent(event)
-                }
-                LazyVerticalGrid(
-                    state = gridState,
-                    columns = GridCells.Fixed(columns),
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                ThemeBackdropLayer(
+                    tokens = tokens,
+                    placement = ThemeBackdropPlacement.Full,
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 24.dp, top = 16.dp, end = 24.dp, bottom = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    itemsIndexed(
-                        orderedConfigs,
-                        key = { index, cfg -> "${cfg.uuid}#$index" },
-                        span = { _, it -> GridItemSpan(if (it is ButtonGroupData) 1 else maxLineSpan) }
-                    ) { _, config ->
-                        when (config) {
-                            is InputSendData -> QuickActionGroup(config.title, Icons.Outlined.Keyboard) {
-                                InputSendWidget(config, state.inputValues[config.uuid].orEmpty(), dispatch)
-                            }
-                            is ButtonGroupData -> QuickActionGroup(config.title, Icons.Outlined.Tune) {
-                                ButtonGroupWidget(config, dispatch)
-                            }
-                            is ShellSendData -> QuickActionGroup(config.title, Icons.Outlined.Terminal) {
-                                ShellSendWidget(config, state.inputValues[config.uuid].orEmpty(), dispatch)
+                    alphaScale = SHORTCUTS_BACKDROP_ALPHA
+                )
+                if (state.configList.isEmpty()) {
+                    WorkspaceEmpty(Icons.Outlined.Terminal, uiString("customer.empty"), modifier = Modifier.fillMaxSize())
+                } else {
+                    val gridState = rememberLazyGridState()
+                    val orderedConfigs = remember(state.configList) {
+                        state.configList.sortedBy {
+                            when (it) {
+                                is ButtonGroupData -> 0
+                                is InputSendData -> 1
+                                is ShellSendData -> 2
+                                else -> 3
                             }
                         }
                     }
+                    BoxWithConstraints(Modifier.fillMaxSize()) {
+                        val columns = if (maxWidth >= 740.dp) 2 else 1
+                        val dispatch: (CustomerUiEvent) -> Unit = { event ->
+                            if (event !is CustomerUiEvent.Command || DeviceManager.device.value === target) viewModel.onEvent(event)
+                        }
+                        LazyVerticalGrid(
+                            state = gridState,
+                            columns = GridCells.Fixed(columns),
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(start = 24.dp, top = 16.dp, end = 24.dp, bottom = 20.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            itemsIndexed(
+                                orderedConfigs,
+                                key = { index, cfg -> "${cfg.uuid}#$index" },
+                                span = { _, it -> GridItemSpan(if (it is ButtonGroupData) 1 else maxLineSpan) }
+                            ) { _, config ->
+                                when (config) {
+                                    is InputSendData -> QuickActionGroup(config.title, Icons.Outlined.Keyboard) {
+                                        InputSendWidget(config, state.inputValues[config.uuid].orEmpty(), dispatch)
+                                    }
+                                    is ButtonGroupData -> QuickActionGroup(config.title, Icons.Outlined.Tune) {
+                                        ButtonGroupWidget(config, dispatch)
+                                    }
+                                    is ShellSendData -> QuickActionGroup(config.title, Icons.Outlined.Terminal) {
+                                        ShellSendWidget(config, state.inputValues[config.uuid].orEmpty(), dispatch)
+                                    }
+                                }
+                            }
+                        }
+                        VerticalScrollbar(
+                            adapter = rememberScrollbarAdapter(gridState),
+                            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 8.dp, horizontal = 3.dp)
+                        )
+                    }
                 }
-                VerticalScrollbar(
-                    adapter = rememberScrollbarAdapter(gridState),
-                    modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = 8.dp, horizontal = 3.dp)
-                )
             }
         }
     }
