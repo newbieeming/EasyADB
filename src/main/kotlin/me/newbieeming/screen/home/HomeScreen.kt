@@ -76,6 +76,11 @@ import me.newbieeming.screen.tasks.fileSize
 import me.newbieeming.theme.DesktopTokens
 import me.newbieeming.theme.LocalDesktopTokens
 import me.newbieeming.theme.ui.RuledSwitch
+import me.newbieeming.theme.ui.ThemeAccentDivider
+import me.newbieeming.theme.ui.ThemeBackdropLayer
+import me.newbieeming.theme.ui.ThemeBackdropPlacement
+import me.newbieeming.theme.ui.ThemeOkButtonHalo
+import me.newbieeming.theme.ui.ThemeStorageProgressBar
 import me.newbieeming.util.PreferencesUtil
 import java.text.NumberFormat
 import kotlin.math.roundToInt
@@ -136,6 +141,51 @@ fun HomeScreen(
                 minRightWidth = 250.dp,
                 modifier = Modifier.fillMaxSize(),
                 leftContent = {
+                    Box(Modifier.fillMaxSize().background(tokens.canvas)) {
+                        ThemeBackdropLayer(
+                            tokens = tokens,
+                            placement = ThemeBackdropPlacement.Left,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        LeftWorkbenchPane(
+                            state = state,
+                            tokens = tokens,
+                            onOpenFiles = onOpenFiles,
+                            onCopy = copyToClipboard,
+                            onEvent = viewModel::onEvent,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                                .padding(start = 24.dp, end = 24.dp, top = 18.dp, bottom = 28.dp)
+                        )
+                    }
+                },
+                rightContent = {
+                    Box(Modifier.fillMaxSize().background(tokens.panel)) {
+                        ThemeBackdropLayer(
+                            tokens = tokens,
+                            placement = ThemeBackdropPlacement.Right,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                        RightControlsPane(
+                            state = state,
+                            tokens = tokens,
+                            onEvent = viewModel::onEvent,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .verticalScroll(rememberScrollState())
+                        )
+                    }
+                }
+            )
+        } else {
+            Column(Modifier.fillMaxSize().background(tokens.canvas).verticalScroll(rememberScrollState())) {
+                Box(Modifier.fillMaxWidth().background(tokens.canvas)) {
+                    ThemeBackdropLayer(
+                        tokens = tokens,
+                        placement = ThemeBackdropPlacement.Left,
+                        modifier = Modifier.matchParentSize()
+                    )
                     LeftWorkbenchPane(
                         state = state,
                         tokens = tokens,
@@ -143,46 +193,24 @@ fun HomeScreen(
                         onCopy = copyToClipboard,
                         onEvent = viewModel::onEvent,
                         modifier = Modifier
-                            .fillMaxSize()
-                            .background(tokens.canvas)
-                            .verticalScroll(rememberScrollState())
-                            .padding(start = 24.dp, end = 24.dp, top = 18.dp, bottom = 28.dp)
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 18.dp)
                     )
-                },
-                rightContent = {
+                }
+                HorizontalDivider(thickness = 1.dp, color = tokens.rule)
+                Box(Modifier.fillMaxWidth().background(tokens.panel)) {
+                    ThemeBackdropLayer(
+                        tokens = tokens,
+                        placement = ThemeBackdropPlacement.Right,
+                        modifier = Modifier.matchParentSize()
+                    )
                     RightControlsPane(
                         state = state,
                         tokens = tokens,
                         onEvent = viewModel::onEvent,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(tokens.panel)
-                            .verticalScroll(rememberScrollState())
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
-            )
-        } else {
-            Column(Modifier.fillMaxSize().background(tokens.canvas).verticalScroll(rememberScrollState())) {
-                LeftWorkbenchPane(
-                    state = state,
-                    tokens = tokens,
-                    onOpenFiles = onOpenFiles,
-                    onCopy = copyToClipboard,
-                    onEvent = viewModel::onEvent,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(tokens.canvas)
-                        .padding(horizontal = 24.dp, vertical = 18.dp)
-                )
-                HorizontalDivider(thickness = 1.dp, color = tokens.rule)
-                RightControlsPane(
-                    state = state,
-                    tokens = tokens,
-                    onEvent = viewModel::onEvent,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(tokens.panel)
-                )
             }
         }
     }
@@ -216,13 +244,13 @@ private fun LeftWorkbenchPane(
 ) {
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(16.dp)) {
         DeviceHeaderSection(state = state, tokens = tokens, onCopy = onCopy)
-        HorizontalDivider(thickness = 1.dp, color = tokens.rule)
+        ThemeAccentDivider(tokens = tokens)
         TabularMetricsStrip(state = state, tokens = tokens)
-        HorizontalDivider(thickness = 1.dp, color = tokens.rule)
+        ThemeAccentDivider(tokens = tokens)
         HardwareSpecRows(state = state, tokens = tokens, onCopy = onCopy)
-        HorizontalDivider(thickness = 1.dp, color = tokens.rule)
+        ThemeAccentDivider(tokens = tokens)
         StorageSection(storage = state.storage, tokens = tokens, onOpenFiles = onOpenFiles)
-        HorizontalDivider(thickness = 1.dp, color = tokens.rule)
+        ThemeAccentDivider(tokens = tokens)
         QuickActionsSection(state = state, tokens = tokens, onCopy = onCopy, onEvent = onEvent)
     }
 }
@@ -565,32 +593,11 @@ private fun StorageSection(
         }
 
         if (storage != null && ratio != null) {
-            val fillColor = if (isHighUsage) tokens.statusDanger else tokens.accent
-            Row(
-                modifier = Modifier.fillMaxWidth().height(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (ratio > 0f) {
-                    Box(
-                        modifier = Modifier
-                            .weight(ratio.coerceIn(0.01f, 1f))
-                            .fillMaxHeight()
-                            .background(fillColor, RoundedCornerShape(3.dp))
-                    )
-                }
-                if (ratio in 0.01f..0.99f) {
-                    Spacer(Modifier.width(2.dp))
-                }
-                if (ratio < 0.999f) {
-                    Box(
-                        modifier = Modifier
-                            .weight((1f - ratio).coerceAtLeast(0.001f))
-                            .fillMaxHeight()
-                            .background(tokens.controlFill, RoundedCornerShape(3.dp))
-                            .border(1.dp, tokens.rule, RoundedCornerShape(3.dp))
-                    )
-                }
-            }
+            ThemeStorageProgressBar(
+                ratio = ratio,
+                isHighUsage = isHighUsage,
+                tokens = tokens
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1424,6 +1431,11 @@ private fun DirectionPad(
                 iconSize = arrowIconSize,
                 modifier = Modifier.align(Alignment.CenterStart),
                 onClick = { onPress(21) }
+            )
+            ThemeOkButtonHalo(
+                tokens = tokens,
+                buttonSize = okSize,
+                modifier = Modifier.align(Alignment.Center)
             )
             Surface(
                 onClick = { onPress(23) },

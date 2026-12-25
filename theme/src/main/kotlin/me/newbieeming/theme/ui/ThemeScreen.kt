@@ -36,6 +36,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -45,6 +46,7 @@ import me.newbieeming.theme.DesktopTokens
 import me.newbieeming.theme.LocalDesktopTokens
 import me.newbieeming.theme.ThemeDefinition
 import me.newbieeming.theme.ThemeDeleteResult
+import me.newbieeming.theme.ThemeExportPayload
 import me.newbieeming.theme.ThemeImportResult
 import me.newbieeming.theme.ThemeStore
 import me.newbieeming.theme.json.CustomThemeJsonCodec
@@ -64,8 +66,8 @@ fun ThemeScreen(
     titleBarAlpha: Float,
     onTitleBarAlphaChange: (Float) -> Unit,
     strings: ThemeStringResolver,
-    onPickJsonText: suspend () -> String?,
-    onSaveJsonText: suspend (suggestedName: String, content: String) -> Boolean,
+    onPickThemeFile: suspend () -> File?,
+    onSaveThemeExport: suspend (payload: ThemeExportPayload) -> Boolean,
     onNotify: (String) -> Unit
 ) {
     val tokens = LocalDesktopTokens.current
@@ -97,6 +99,13 @@ fun ThemeScreen(
         ThemeJsonError.MissingModes -> strings.get("theme.custom.error.missingModes")
         is ThemeJsonError.MissingColor -> strings.get("theme.custom.error.missingColor", error.field)
         is ThemeJsonError.InvalidColor -> strings.get("theme.custom.error.invalidColor", error.field, error.value)
+        is ThemeJsonError.InvalidAtmosphere -> strings.get("theme.custom.error.invalidAtmosphere", error.field, error.detail)
+        is ThemeJsonError.AssetRequiresZip -> strings.get("theme.custom.error.assetRequiresZip", error.field, error.path)
+        is ThemeJsonError.InvalidZipStructure -> strings.get("theme.custom.error.invalidZipStructure", error.detail)
+        ThemeJsonError.MissingThemeJson -> strings.get("theme.custom.error.missingThemeJson")
+        is ThemeJsonError.MissingAsset -> strings.get("theme.custom.error.missingAsset", error.path)
+        is ThemeJsonError.InvalidAsset -> strings.get("theme.custom.error.invalidAsset", error.path, error.detail)
+        is ThemeJsonError.PackageTooLarge -> strings.get("theme.custom.error.packageTooLarge", error.detail)
     }
 
     fun handleImportResult(result: ThemeImportResult): Boolean = when (result) {
@@ -117,17 +126,20 @@ fun ThemeScreen(
 
     fun exportTheme(theme: ThemeDefinition) {
         if (ioBusy) return
-        val json = themeStore.exportThemeJson(
-            themeId = theme.id,
-            resolvedName = displayTitle(theme),
-            resolvedDescription = theme.descKey?.let { strings.get(it) } ?: theme.description
-        ) ?: return
-        val suggested = CustomThemeJsonCodec.safeFileKey(theme.id)
+        val title = displayTitle(theme)
+        val description = theme.descKey?.let { strings.get(it) } ?: theme.description
         scope.launch {
             ioBusy = true
             try {
-                if (onSaveJsonText(suggested, json)) {
-                    onNotify(strings.get("theme.custom.export.success", displayTitle(theme)))
+                val payload = withContext(Dispatchers.IO) {
+                    themeStore.exportThemePackage(
+                        themeId = theme.id,
+                        resolvedName = title,
+                        resolvedDescription = description
+                    )
+                } ?: return@launch
+                if (onSaveThemeExport(payload)) {
+                    onNotify(strings.get("theme.custom.export.success", title))
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -144,9 +156,9 @@ fun ThemeScreen(
         scope.launch {
             ioBusy = true
             try {
-                val content = onPickJsonText() ?: return@launch
+                val file = onPickThemeFile() ?: return@launch
                 val result = withContext(Dispatchers.IO) {
-                    themeStore.importThemeJson(content, activate = true)
+                    themeStore.importThemeFile(file, activate = true)
                 }
                 handleImportResult(result)
             } catch (e: CancellationException) {
@@ -160,6 +172,11 @@ fun ThemeScreen(
     }
 
     Box(Modifier.fillMaxSize().background(tokens.canvas)) {
+        ThemeBackdropLayer(
+            tokens = tokens,
+            placement = ThemeBackdropPlacement.Full,
+            modifier = Modifier.fillMaxSize()
+        )
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -339,7 +356,8 @@ fun ThemeScreen(
                 themeId = activeTheme.id,
                 resolvedName = "${displayTitle(activeTheme)} Custom",
                 resolvedDescription = activeTheme.descKey?.let { strings.get(it) } ?: activeTheme.description,
-                exportId = freshId
+                exportId = freshId,
+                stripImageAssets = true
             ).orEmpty()
         }
         val existingCustomMap = remember(customThemes) {

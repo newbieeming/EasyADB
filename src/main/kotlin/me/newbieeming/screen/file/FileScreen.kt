@@ -76,6 +76,8 @@ import me.newbieeming.screen.file.preview.FilePreviewManager
 import me.newbieeming.screen.tasks.ApkActionRequest
 import me.newbieeming.screen.tasks.fileSize
 import me.newbieeming.theme.LocalDesktopTokens
+import me.newbieeming.theme.ui.ThemeBackdropLayer
+import me.newbieeming.theme.ui.ThemeBackdropPlacement
 import me.newbieeming.util.PreferencesUtil
 import org.jetbrains.skiko.hostOs
 import java.awt.AWTEvent
@@ -90,6 +92,7 @@ internal data class FilePathRequest(val device: IDevice, val path: String, val i
 
 private const val MOUSE_BACK_BUTTON = 4
 private const val MOUSE_FORWARD_BUTTON = 5
+private const val FILE_BACKDROP_ALPHA = 0.46f
 private val SIDEBAR_EXPANDED_WIDTH = 162.dp
 private val SIDEBAR_COLLAPSED_WIDTH = 48.dp
 private val SIDEBAR_BREAKPOINT = 760.dp
@@ -396,8 +399,15 @@ private fun FileBrowser(
                     VerticalDivider(thickness = 1.dp, color = tokens.rule)
                 }
 
-                Column(Modifier.weight(1f).fillMaxHeight()) {
-                    if (state.privilegeMode == FilePrivilegeMode.Su) {
+                Box(Modifier.weight(1f).fillMaxHeight()) {
+                    ThemeBackdropLayer(
+                        tokens = tokens,
+                        placement = ThemeBackdropPlacement.Full,
+                        modifier = Modifier.fillMaxSize(),
+                        alphaScale = FILE_BACKDROP_ALPHA
+                    )
+                    Column(Modifier.fillMaxSize()) {
+                        if (state.privilegeMode == FilePrivilegeMode.Su) {
                         SuModeBanner(
                             suLabel = state.activeSuFlavor?.displayName ?: "su",
                             onExitSu = { viewModel.onEvent(FileUiEvent.Privilege.DisableSuMode) }
@@ -470,6 +480,7 @@ private fun FileBrowser(
                                     .padding(vertical = 6.dp, horizontal = 3.dp)
                             )
                         }
+                    }
                     }
                 }
 

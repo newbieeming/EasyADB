@@ -435,6 +435,246 @@ fun builtInTokensFor(preset: ThemePreset, dark: Boolean): DesktopTokens = when (
             surfaceRadius = 11.dp
         )
     }
+
+    ThemePreset.VelvetHolly -> if (dark) {
+        DesktopTokens(
+            themeId = preset.name,
+            isDark = true,
+            canvas = Color(0xFF181112),
+            chrome = Color(0xFF201618),
+            panel = Color(0xFF1D1416),
+            card = Color(0xFF261B1D),
+            controlFill = Color(0xFF312326),
+            rule = Color(0xFF433034),
+            ink = Color(0xFFF6F0E8),
+            muted = Color(0xFFB4A4A0),
+            accent = Color(0xFF4AD28F),
+            onAccent = Color(0xFF072115),
+            accentSoft = Color(0xFF173324),
+            statusOnline = Color(0xFF58DCA0),
+            statusOnlineSoft = Color(0xFF153225),
+            statusWarn = Color(0xFFF2C65E),
+            statusWarnSoft = Color(0xFF352B15),
+            statusDanger = Color(0xFFF27368),
+            statusDangerSoft = Color(0xFF3E1E1E),
+            fileIcons = FileIconPalette(
+                folder = Color(0xFFF2C65E),
+                apk = Color(0xFF58DCA0),
+                image = Color(0xFFF27368),
+                media = Color(0xFFE88AA8),
+                archive = Color(0xFFE4B25E),
+                code = Color(0xFF64D0BF),
+                document = Color(0xFFA3B9DB),
+                log = Color(0xFFA89A96),
+                favorite = Color(0xFFF5CB64)
+            ),
+            controlRadius = 7.dp,
+            surfaceRadius = 11.dp,
+            atmosphere = ThemeAtmosphere(
+                backdrop = ThemeBackdropSpec(
+                    source = ThemeAssetSource.Classpath(
+                        resourcePath = "theme/backdrop/velvet_holly_dark.png",
+                        exportAssetPath = "assets/backdrop_dark.png"
+                    ),
+                    alpha = 0.68f
+                ),
+                ambientGlow = ThemeAmbientGlowSpec(
+                    primary = Color(0xFFC9343E),
+                    secondary = Color(0xFF2FA36A),
+                    alpha = 0.16f
+                ),
+                decorPreset = ThemeDecorPreset.Christmas,
+                tabBadge = ThemeTabBadgeSpec(preset = ThemeTabBadgePreset.SantaHat),
+                divider = ThemeDividerSpec(
+                    shimmerColor = Color(0xFFF2C65E),
+                    secondaryColor = Color(0xFF4AD28F),
+                    ornament = ThemeDividerOrnament.Holly,
+                    ornamentColor = Color(0xFFE0525A)
+                ),
+                okHalo = ThemeOkHaloSpec(enabled = true, ringColor = Color(0xFFF2C65E)),
+                progressSpark = ThemeProgressSparkSpec(enabled = true, highlightColor = Color(0xFF85ECB8))
+            )
+        )
+    } else {
+        DesktopTokens(
+            themeId = preset.name,
+            isDark = false,
+            canvas = Color(0xFFF6F1EC),
+            chrome = Color(0xFFECE4DC),
+            panel = Color(0xFFF0EAE3),
+            card = Color(0xFFFCF9F5),
+            controlFill = Color(0xFFEEE6DD),
+            rule = Color(0xFFDACDC0),
+            ink = Color(0xFF241918),
+            muted = Color(0xFF63524E),
+            accent = Color(0xFFB32028),
+            onAccent = Color(0xFFFFFFFF),
+            accentSoft = Color(0xFFF6DFE1),
+            statusOnline = Color(0xFF1A6F46),
+            statusOnlineSoft = Color(0xFFDEEFE6),
+            statusWarn = Color(0xFF8E5B08),
+            statusWarnSoft = Color(0xFFFAF0D8),
+            statusDanger = Color(0xFFB81D24),
+            statusDangerSoft = Color(0xFFF9DFE0),
+            fileIcons = FileIconPalette(
+                folder = Color(0xFF1A6F46),
+                apk = Color(0xFF167A4B),
+                image = Color(0xFFB32028),
+                media = Color(0xFFA43A5E),
+                archive = Color(0xFF9C6510),
+                code = Color(0xFF1A7872),
+                document = Color(0xFF44628A),
+                log = Color(0xFF695A56),
+                favorite = Color(0xFFBA820A)
+            ),
+            controlRadius = 7.dp,
+            surfaceRadius = 11.dp,
+            atmosphere = ThemeAtmosphere(
+                backdrop = ThemeBackdropSpec(
+                    source = ThemeAssetSource.Classpath(
+                        resourcePath = "theme/backdrop/velvet_holly_light.png",
+                        exportAssetPath = "assets/backdrop_light.png"
+                    ),
+                    alpha = 0.48f
+                ),
+                ambientGlow = ThemeAmbientGlowSpec(
+                    primary = Color(0xFFB32028),
+                    secondary = Color(0xFF1A6F46),
+                    alpha = 0.08f
+                ),
+                decorPreset = ThemeDecorPreset.Christmas,
+                tabBadge = ThemeTabBadgeSpec(preset = ThemeTabBadgePreset.SantaHat),
+                divider = ThemeDividerSpec(
+                    shimmerColor = Color(0xFFBA820A),
+                    secondaryColor = Color(0xFF1A6F46),
+                    ornament = ThemeDividerOrnament.Holly,
+                    ornamentColor = Color(0xFFB32028)
+                ),
+                okHalo = ThemeOkHaloSpec(enabled = true, ringColor = Color(0xFFBA820A)),
+                progressSpark = ThemeProgressSparkSpec(enabled = true, highlightColor = Color(0xFFE0525A))
+            )
+        )
+    }
+
+    ThemePreset.NewYearGala -> if (dark) {
+        DesktopTokens(
+            themeId = preset.name,
+            isDark = true,
+            canvas = Color(0xFF111521),
+            chrome = Color(0xFF161C2C),
+            panel = Color(0xFF151B2A),
+            card = Color(0xFF1B2235),
+            controlFill = Color(0xFF242D45),
+            rule = Color(0xFF313C5A),
+            ink = Color(0xFFF4F1EA),
+            muted = Color(0xFFA3ADC4),
+            accent = Color(0xFFE8BA5A),
+            onAccent = Color(0xFF1E1605),
+            accentSoft = Color(0xFF342C1B),
+            statusOnline = Color(0xFF4FD1A0),
+            statusOnlineSoft = Color(0xFF153229),
+            statusWarn = Color(0xFFF2B84B),
+            statusWarnSoft = Color(0xFF352B17),
+            statusDanger = Color(0xFFF0737B),
+            statusDangerSoft = Color(0xFF391E26),
+            fileIcons = FileIconPalette(
+                folder = Color(0xFFE8BA5A),
+                apk = Color(0xFF4FD1A0),
+                image = Color(0xFF88A8EE),
+                media = Color(0xFFE48AA8),
+                archive = Color(0xFFE4AE5B),
+                code = Color(0xFF64CBE0),
+                document = Color(0xFF9AB0E0),
+                log = Color(0xFF9AA5BD),
+                favorite = Color(0xFFF5CA62)
+            ),
+            controlRadius = 6.dp,
+            surfaceRadius = 12.dp,
+            atmosphere = ThemeAtmosphere(
+                backdrop = ThemeBackdropSpec(
+                    source = ThemeAssetSource.Classpath(
+                        resourcePath = "theme/backdrop/new_year_gala_dark.png",
+                        exportAssetPath = "assets/backdrop_dark.png"
+                    ),
+                    alpha = 0.68f
+                ),
+                ambientGlow = ThemeAmbientGlowSpec(
+                    primary = Color(0xFFE8BA5A),
+                    secondary = Color(0xFF5A7AD8),
+                    alpha = 0.16f
+                ),
+                decorPreset = ThemeDecorPreset.NewYear,
+                tabBadge = ThemeTabBadgeSpec(preset = ThemeTabBadgePreset.Starburst),
+                divider = ThemeDividerSpec(
+                    shimmerColor = Color(0xFFE8BA5A),
+                    secondaryColor = Color(0xFFE8BA5A),
+                    ornament = ThemeDividerOrnament.Diamond,
+                    ornamentColor = Color(0xFFE8BA5A)
+                ),
+                okHalo = ThemeOkHaloSpec(enabled = true, ringColor = Color(0xFFE8BA5A)),
+                progressSpark = ThemeProgressSparkSpec(enabled = true, highlightColor = Color(0xFFF7D98C))
+            )
+        )
+    } else {
+        DesktopTokens(
+            themeId = preset.name,
+            isDark = false,
+            canvas = Color(0xFFEEF1F7),
+            chrome = Color(0xFFE3E7F0),
+            panel = Color(0xFFE7EBF3),
+            card = Color(0xFFF8F9FC),
+            controlFill = Color(0xFFE4E8F2),
+            rule = Color(0xFFCBD2E0),
+            ink = Color(0xFF161C2B),
+            muted = Color(0xFF505A70),
+            accent = Color(0xFF8B5A0E),
+            onAccent = Color(0xFFFFFFFF),
+            accentSoft = Color(0xFFF3E8D0),
+            statusOnline = Color(0xFF14735B),
+            statusOnlineSoft = Color(0xFFDCEDE8),
+            statusWarn = Color(0xFF965608),
+            statusWarnSoft = Color(0xFFF7EAD0),
+            statusDanger = Color(0xFFB52338),
+            statusDangerSoft = Color(0xFFF5DEE2),
+            fileIcons = FileIconPalette(
+                folder = Color(0xFF8B5A0E),
+                apk = Color(0xFF14735B),
+                image = Color(0xFF3B5EA8),
+                media = Color(0xFFA63D68),
+                archive = Color(0xFF9E6212),
+                code = Color(0xFF15788C),
+                document = Color(0xFF4B5D8C),
+                log = Color(0xFF5E687D),
+                favorite = Color(0xFFB27A0A)
+            ),
+            controlRadius = 6.dp,
+            surfaceRadius = 12.dp,
+            atmosphere = ThemeAtmosphere(
+                backdrop = ThemeBackdropSpec(
+                    source = ThemeAssetSource.Classpath(
+                        resourcePath = "theme/backdrop/new_year_gala_light.png",
+                        exportAssetPath = "assets/backdrop_light.png"
+                    ),
+                    alpha = 0.52f
+                ),
+                ambientGlow = ThemeAmbientGlowSpec(
+                    primary = Color(0xFFD49E32),
+                    secondary = Color(0xFF6B88C4),
+                    alpha = 0.08f
+                ),
+                decorPreset = ThemeDecorPreset.NewYear,
+                tabBadge = ThemeTabBadgeSpec(preset = ThemeTabBadgePreset.Starburst),
+                divider = ThemeDividerSpec(
+                    shimmerColor = Color(0xFFB88424),
+                    secondaryColor = Color(0xFFB88424),
+                    ornament = ThemeDividerOrnament.Diamond,
+                    ornamentColor = Color(0xFFB88424)
+                ),
+                okHalo = ThemeOkHaloSpec(enabled = true, ringColor = Color(0xFF8B5A0E)),
+                progressSpark = ThemeProgressSparkSpec(enabled = true, highlightColor = Color(0xFFD6A235))
+            )
+        )
+    }
 }
 
 val builtInThemeDefinitions: List<ThemeDefinition> by lazy {

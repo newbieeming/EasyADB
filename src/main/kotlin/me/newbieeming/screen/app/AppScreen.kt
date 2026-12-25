@@ -63,7 +63,12 @@ import me.newbieeming.ddmlib.loadInfo
 import me.newbieeming.screen.empty.EmptyScreen
 import me.newbieeming.screen.file.FilePathRequest
 import me.newbieeming.theme.LocalDesktopTokens
+import me.newbieeming.theme.ui.ThemeBackdropLayer
+import me.newbieeming.theme.ui.ThemeBackdropPlacement
 import me.newbieeming.util.PreferencesUtil
+
+private const val APP_LIST_BACKDROP_ALPHA = 0.42f
+private const val APP_DETAIL_BACKDROP_ALPHA = 0.72f
 
 @Composable
 internal fun AppScreen(
@@ -198,15 +203,19 @@ private fun AppWorkspace(
     }
     val listState = rememberLazyListState()
     val listPane: @Composable () -> Unit = {
-        val listModifier = Modifier.fillMaxSize().background(tokens.canvas)
         val noResults = if (processes) running.isEmpty() else apps.isEmpty()
-        if (noResults) {
-            if (!state.isLoading) WorkspaceEmpty(
-                icon, uiString(if (loadingNames) "app.loadingNames" else "app.noResults"), modifier = listModifier
+        Box(Modifier.fillMaxSize().background(tokens.canvas)) {
+            ThemeBackdropLayer(
+                tokens = tokens,
+                placement = ThemeBackdropPlacement.Left,
+                modifier = Modifier.fillMaxSize(),
+                alphaScale = APP_LIST_BACKDROP_ALPHA
             )
-            else Spacer(listModifier)
-        } else {
-            Box(listModifier) {
+            if (noResults) {
+                if (!state.isLoading) WorkspaceEmpty(
+                    icon, uiString(if (loadingNames) "app.loadingNames" else "app.noResults"), modifier = Modifier.fillMaxSize()
+                )
+            } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     state = listState,
@@ -281,8 +290,16 @@ private fun AppWorkspace(
                     leftContent = { listPane() },
                     rightContent = {
                         Surface(Modifier.fillMaxSize(), color = tokens.panel) {
-                            if (app != null || process != null) details()
-                            else WorkspaceEmpty(icon, uiString(if (processes) "app.selectProcess" else "app.selectPackage"))
+                            Box(Modifier.fillMaxSize()) {
+                                ThemeBackdropLayer(
+                                    tokens = tokens,
+                                    placement = ThemeBackdropPlacement.Right,
+                                    modifier = Modifier.fillMaxSize(),
+                                    alphaScale = APP_DETAIL_BACKDROP_ALPHA
+                                )
+                                if (app != null || process != null) details()
+                                else WorkspaceEmpty(icon, uiString(if (processes) "app.selectProcess" else "app.selectPackage"))
+                            }
                         }
                     }
                 )

@@ -37,6 +37,10 @@ import me.newbieeming.ddmlib.DeviceManager
 import me.newbieeming.screen.empty.EmptyScreen
 import me.newbieeming.theme.DesktopTokens
 import me.newbieeming.theme.LocalDesktopTokens
+import me.newbieeming.theme.ui.ThemeBackdropLayer
+import me.newbieeming.theme.ui.ThemeBackdropPlacement
+
+private const val BROADCAST_BACKDROP_ALPHA = 0.65f
 
 @Composable
 internal fun BroadcastTab(
@@ -61,25 +65,32 @@ internal fun BroadcastTab(
         }
     }
 
-    Row(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(tokens.canvas)
-            .padding(16.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        BroadcastSendCard(
-            state = state,
-            viewModel = viewModel,
-            onCopy = copy,
-            modifier = Modifier.weight(1f).fillMaxHeight()
+    Box(Modifier.fillMaxSize().background(tokens.canvas)) {
+        ThemeBackdropLayer(
+            tokens = tokens,
+            placement = ThemeBackdropPlacement.Full,
+            modifier = Modifier.fillMaxSize(),
+            alphaScale = BROADCAST_BACKDROP_ALPHA
         )
-        BroadcastReceiveCard(
-            state = state,
-            viewModel = viewModel,
-            onCopy = copy,
-            modifier = Modifier.weight(1f).fillMaxHeight()
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            BroadcastSendCard(
+                state = state,
+                viewModel = viewModel,
+                onCopy = copy,
+                modifier = Modifier.weight(1f).fillMaxHeight()
+            )
+            BroadcastReceiveCard(
+                state = state,
+                viewModel = viewModel,
+                onCopy = copy,
+                modifier = Modifier.weight(1f).fillMaxHeight()
+            )
+        }
     }
 }
 

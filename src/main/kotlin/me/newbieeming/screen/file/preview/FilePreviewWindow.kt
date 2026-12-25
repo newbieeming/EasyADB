@@ -118,6 +118,8 @@ import me.newbieeming.screen.tasks.AdbTasks
 import me.newbieeming.screen.tasks.fileSize
 import me.newbieeming.theme.DesktopTokens
 import me.newbieeming.theme.LocalDesktopTokens
+import me.newbieeming.theme.ui.ThemeBackdropLayer
+import me.newbieeming.theme.ui.ThemeBackdropPlacement
 import me.newbieeming.util.MacTitleBarUtil
 import me.newbieeming.util.NativeFileDialog
 import me.newbieeming.util.PreferencesUtil
@@ -179,6 +181,9 @@ private const val FONT_SIZE_MENU_WIDTH_DP = 72
 private const val UNSAVED_DIALOG_WIDTH_DP = 420
 private const val UNSAVED_DOT_FONT_SIZE_SP = 18
 private const val NOTICE_DURATION_MS = 1_800L
+private const val PREVIEW_TEXT_BACKDROP_ALPHA = 0.34f
+private const val PREVIEW_STATE_BACKDROP_ALPHA = 0.80f
+private const val PREVIEW_DRAWER_BACKDROP_ALPHA = 0.60f
 private const val DIMENSION_ZOOM_FORMAT = "%d×%d · %d%%"
 private const val SIZE_SEPARATOR = " · "
 private const val UNSAVED_INDICATOR = "•"
@@ -831,6 +836,19 @@ private fun WindowScope.PreviewWindowContent(
         Box(Modifier.weight(1f).fillMaxWidth()) {
             Row(Modifier.fillMaxSize()) {
                 Box(Modifier.weight(1f).fillMaxHeight()) {
+                    val backdropAlpha = when (content) {
+                        is FilePreviewContent.Image -> 0f
+                        is FilePreviewContent.Text -> PREVIEW_TEXT_BACKDROP_ALPHA
+                        else -> PREVIEW_STATE_BACKDROP_ALPHA
+                    }
+                    if (backdropAlpha > 0f) {
+                        ThemeBackdropLayer(
+                            tokens = tokens,
+                            placement = ThemeBackdropPlacement.Full,
+                            modifier = Modifier.fillMaxSize(),
+                            alphaScale = backdropAlpha
+                        )
+                    }
                     PreviewBody(
                         content = content,
                         entry = entry,
@@ -1475,35 +1493,43 @@ private fun PreviewInfoDrawer(
         .filter(String::isNotBlank)
         .distinct()
         .joinToString(SIZE_SEPARATOR)
-    Column(Modifier.width(INFO_DRAWER_WIDTH_DP.dp).fillMaxHeight().background(tokens.panel)) {
-        Row(
-            modifier = Modifier.fillMaxWidth().height(TOP_BAR_HEIGHT_DP.dp).padding(horizontal = CARD_PADDING_DP.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(uiString("file.preview.info"), color = tokens.ink, fontSize = PREVIEW_BODY_FONT_SIZE_SP.sp, fontWeight = FontWeight.SemiBold)
-        }
-        HorizontalDivider(thickness = PREVIEW_HAIRLINE_DP.dp, color = tokens.rule)
-        Box(Modifier.weight(1f).fillMaxWidth()) {
-            Column(
-                modifier = Modifier.fillMaxSize().verticalScroll(scrollState).padding(CARD_PADDING_DP.dp),
-                verticalArrangement = Arrangement.spacedBy(PREVIEW_CONTENT_PADDING_DP.dp)
+    Box(Modifier.width(INFO_DRAWER_WIDTH_DP.dp).fillMaxHeight().background(tokens.panel)) {
+        ThemeBackdropLayer(
+            tokens = tokens,
+            placement = ThemeBackdropPlacement.Right,
+            modifier = Modifier.fillMaxSize(),
+            alphaScale = PREVIEW_DRAWER_BACKDROP_ALPHA
+        )
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().height(TOP_BAR_HEIGHT_DP.dp).padding(horizontal = CARD_PADDING_DP.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                PreviewInfoField(uiString("file.path"), entry.absolutePath)
-                PreviewInfoField(uiString("file.column.size"), (metadata?.size ?: entry.size.toLongOrNull())?.let(::fileSize).orEmpty())
-                PreviewInfoField(uiString("file.permissions"), permissions)
-                PreviewInfoField(uiString("file.column.modified"), metadata?.modifiedAt ?: "${entry.date} ${entry.time}".trim())
-                if (metadata != null) {
-                    HorizontalDivider(thickness = PREVIEW_HAIRLINE_DP.dp, color = tokens.rule)
-                    Text(uiString("file.metadata"), color = tokens.muted, fontSize = PREVIEW_SMALL_FONT_SIZE_SP.sp, fontWeight = FontWeight.SemiBold)
-                    PreviewInfoField(uiString("file.owner"), metadata?.owner.orEmpty())
-                    PreviewInfoField(uiString("file.group"), metadata?.group.orEmpty())
-                }
+                Text(uiString("file.preview.info"), color = tokens.ink, fontSize = PREVIEW_BODY_FONT_SIZE_SP.sp, fontWeight = FontWeight.SemiBold)
             }
-            VerticalScrollbar(
-                adapter = rememberScrollbarAdapter(scrollState),
-                modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = PREVIEW_STANDARD_GAP_DP.dp),
-                style = scrollbarStyle
-            )
+            HorizontalDivider(thickness = PREVIEW_HAIRLINE_DP.dp, color = tokens.rule)
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.fillMaxSize().verticalScroll(scrollState).padding(CARD_PADDING_DP.dp),
+                    verticalArrangement = Arrangement.spacedBy(PREVIEW_CONTENT_PADDING_DP.dp)
+                ) {
+                    PreviewInfoField(uiString("file.path"), entry.absolutePath)
+                    PreviewInfoField(uiString("file.column.size"), (metadata?.size ?: entry.size.toLongOrNull())?.let(::fileSize).orEmpty())
+                    PreviewInfoField(uiString("file.permissions"), permissions)
+                    PreviewInfoField(uiString("file.column.modified"), metadata?.modifiedAt ?: "${entry.date} ${entry.time}".trim())
+                    if (metadata != null) {
+                        HorizontalDivider(thickness = PREVIEW_HAIRLINE_DP.dp, color = tokens.rule)
+                        Text(uiString("file.metadata"), color = tokens.muted, fontSize = PREVIEW_SMALL_FONT_SIZE_SP.sp, fontWeight = FontWeight.SemiBold)
+                        PreviewInfoField(uiString("file.owner"), metadata?.owner.orEmpty())
+                        PreviewInfoField(uiString("file.group"), metadata?.group.orEmpty())
+                    }
+                }
+                VerticalScrollbar(
+                    adapter = rememberScrollbarAdapter(scrollState),
+                    modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(vertical = PREVIEW_STANDARD_GAP_DP.dp),
+                    style = scrollbarStyle
+                )
+            }
         }
     }
 }
