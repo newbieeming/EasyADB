@@ -17,9 +17,9 @@ plugins {
 }
 
 group = "me.newbieeming"
-version = "2.0.8"
+version = "2.0.9"
 val appName by extra("EasyADB")
-val appVersion by extra("2.0.8")
+val appVersion by extra("2.0.9")
 val hostOsName = System.getProperty("os.name").lowercase()
 
 val macOsDevLprojLocales = listOf(
