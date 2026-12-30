@@ -26,6 +26,8 @@ import java.lang.reflect.Proxy
 import javax.swing.SwingUtilities
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
 
@@ -275,6 +277,7 @@ class FileViewModelTest {
                 viewModel.uiState.first { !it.isLoading && it.isPermissionDenied }
 
                 withContext(Dispatchers.Main) {
+                    viewModel.onEvent(FileUiEvent.UI.SelectSingle(dataEntry.absolutePath))
                     viewModel.onEvent(FileUiEvent.Privilege.RestartAdbRoot)
                 }
                 val upgraded = viewModel.uiState.first {
@@ -282,6 +285,10 @@ class FileViewModelTest {
                 }
                 assertEquals(false, upgraded.isSwitchingPrivilege)
                 assertEquals(false, upgraded.isPermissionDenied)
+                assertTrue(upgraded.selectedFilePaths.isEmpty())
+                assertNull(upgraded.selectionAnchorPath)
+                assertNull(upgraded.focusedFilePath)
+                assertFalse(upgraded.isSelectionMode)
             }
         } finally {
             viewModel.viewModelScope.cancel()
@@ -457,6 +464,331 @@ class FileViewModelTest {
             viewModel.viewModelScope.cancel()
         }
     }
+
+    @Test
+    fun setViewModePersistsPreferenceAndPreservesSelectionState() = runBlocking<Unit> {
+        val device = fakeDevice()
+        val entries = listOf(
+            testEntry("alpha.txt", "/sdcard/alpha.txt", FileListingService.TYPE_FILE),
+            testEntry("beta.txt", "/sdcard/beta.txt", FileListingService.TYPE_FILE)
+        )
+        val savedModes = mutableListOf<FileViewMode>()
+        val viewModel = withContext(Dispatchers.Main) {
+            FileViewModel(
+                selectedDevice = MutableStateFlow(device),
+                readViewMode = { FileViewMode.List },
+                saveViewMode = { savedModes += it },
+                listDirectory = { _, _ -> entries }
+            )
+        }
+        try {
+            withTimeout(5_000.milliseconds) {
+                viewModel.uiState.first { it.children == entries && !it.isLoading }
+                assertEquals(FileViewMode.List, viewModel.uiState.value.viewMode)
+
+                withContext(Dispatchers.Main) {
+                    viewModel.onEvent(FileUiEvent.UI.SelectSingle(entries[0].absolutePath))
+                    viewModel.onEvent(FileUiEvent.UI.ToggleItemSelection(entries[1].absolutePath))
+                    viewModel.onEvent(FileUiEvent.UI.SetViewMode(FileViewMode.Grid))
+                }
+                val switched = viewModel.uiState.first { it.viewMode == FileViewMode.Grid }
+                assertEquals(listOf(FileViewMode.Grid), savedModes)
+                assertEquals(setOf(entries[0].absolutePath, entries[1].absolutePath), switched.selectedFilePaths)
+                assertEquals(entries[1].absolutePath, switched.selectionAnchorPath)
+                assertEquals(entries[1].absolutePath, switched.focusedFilePath)
+                assertTrue(switched.isSelectionMode)
+            }
+        } finally {
+            viewModel.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun selectionEventsSupportRangeFocusAndClearSelection() = runBlocking<Unit> {
+        val device = fakeDevice()
+        val entries = listOf(
+            testEntry("a.txt", "/sdcard/a.txt", FileListingService.TYPE_FILE),
+            testEntry("b.txt", "/sdcard/b.txt", FileListingService.TYPE_FILE),
+            testEntry("c.txt", "/sdcard/c.txt", FileListingService.TYPE_FILE),
+            testEntry("d.txt", "/sdcard/d.txt", FileListingService.TYPE_FILE)
+        )
+        // 模拟 UI 按倒序排序后的可见路径列表
+        val sortedVisible = entries.reversed().map { it.absolutePath }
+        val viewModel = withContext(Dispatchers.Main) {
+            FileViewModel(
+                selectedDevice = MutableStateFlow(device),
+                readViewMode = { FileViewMode.Grid },
+                saveViewMode = {},
+                listDirectory = { _, _ -> entries }
+            )
+        }
+        try {
+            withTimeout(5_000.milliseconds) {
+                viewModel.uiState.first { it.children == entries && !it.isLoading }
+
+                withContext(Dispatchers.Main) {
+                    viewModel.onEvent(FileUiEvent.UI.SelectSingle(sortedVisible[0]))
+                }
+                val single = viewModel.uiState.value
+                assertEquals(setOf(sortedVisible[0]), single.selectedFilePaths)
+                assertEquals(sortedVisible[0], single.selectionAnchorPath)
+                assertEquals(sortedVisible[0], single.focusedFilePath)
+                assertTrue(single.hasSelection)
+                assertFalse(single.isSelectionMode)
+
+                withContext(Dispatchers.Main) {
+                    viewModel.onEvent(FileUiEvent.UI.SelectRange(sortedVisible[2], sortedVisible, additive = false))
+                }
+                val ranged = viewModel.uiState.value
+                assertEquals(setOf(sortedVisible[0], sortedVisible[1], sortedVisible[2]), ranged.selectedFilePaths)
+                assertEquals(sortedVisible[0], ranged.selectionAnchorPath)
+                assertEquals(sortedVisible[2], ranged.focusedFilePath)
+                assertTrue(ranged.isSelectionMode)
+
+                withContext(Dispatchers.Main) {
+                    viewModel.onEvent(
+                        FileUiEvent.UI.MoveFocus(
+                            targetPath = sortedVisible[3],
+                            focusOnly = true,
+                            visiblePaths = sortedVisible
+                        )
+                    )
+                }
+                val focusMoved = viewModel.uiState.value
+                assertEquals(ranged.selectedFilePaths, focusMoved.selectedFilePaths)
+                assertEquals(sortedVisible[3], focusMoved.focusedFilePath)
+
+                withContext(Dispatchers.Main) {
+                    viewModel.onEvent(FileUiEvent.UI.ClearSelection)
+                }
+                val cleared = viewModel.uiState.value
+                assertTrue(cleared.selectedFilePaths.isEmpty())
+                assertNull(cleared.selectionAnchorPath)
+                assertNull(cleared.focusedFilePath)
+                assertFalse(cleared.isSelectionMode)
+                assertFalse(cleared.hasSelection)
+            }
+        } finally {
+            viewModel.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun filterAndRefreshReconcileSelectionAnchorAndFocus() = runBlocking<Unit> {
+        val device = fakeDevice()
+        val entryA = testEntry("alpha.log", "/sdcard/alpha.log", FileListingService.TYPE_FILE)
+        val entryB = testEntry("beta.log", "/sdcard/beta.log", FileListingService.TYPE_FILE)
+        val entryC = testEntry("gamma.txt", "/sdcard/gamma.txt", FileListingService.TYPE_FILE)
+        var currentListing = listOf(entryA, entryB, entryC)
+        val viewModel = withContext(Dispatchers.Main) {
+            FileViewModel(
+                selectedDevice = MutableStateFlow(device),
+                readViewMode = { FileViewMode.List },
+                saveViewMode = {},
+                listDirectory = { _, _ -> currentListing }
+            )
+        }
+        try {
+            withTimeout(5_000.milliseconds) {
+                viewModel.uiState.first { it.children == currentListing && !it.isLoading }
+
+                withContext(Dispatchers.Main) {
+                    viewModel.onEvent(FileUiEvent.UI.SelectSingle(entryA.absolutePath))
+                    viewModel.onEvent(FileUiEvent.UI.ToggleItemSelection(entryC.absolutePath))
+                    viewModel.onEvent(FileUiEvent.UI.UpdateFilter("gamma"))
+                }
+                val filtered = viewModel.uiState.first { it.children == listOf(entryC) }
+                assertEquals(setOf(entryC.absolutePath), filtered.selectedFilePaths)
+                assertEquals(entryC.absolutePath, filtered.selectionAnchorPath)
+                assertEquals(entryC.absolutePath, filtered.focusedFilePath)
+
+                // 刷新后目录移除了 gamma.txt，对账应清空残余选择、锚点与焦点
+                currentListing = listOf(entryA, entryB)
+                withContext(Dispatchers.Main) {
+                    viewModel.onEvent(FileUiEvent.Navigation.Refresh)
+                }
+                val refreshed = viewModel.uiState.first { !it.isLoading && it.children.isEmpty() }
+                assertTrue(refreshed.selectedFilePaths.isEmpty())
+                assertNull(refreshed.selectionAnchorPath)
+                assertNull(refreshed.focusedFilePath)
+                assertFalse(refreshed.isSelectionMode)
+            }
+        } finally {
+            viewModel.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun navigationHistoryDeviceSwitchAndDisableSuClearSelectionState() = runBlocking<Unit> {
+        val device1 = fakeDevice(serial = "device-1")
+        val device2 = fakeDevice(serial = "device-2")
+        val selected = MutableStateFlow<IDevice?>(device1)
+        val rootEntry = testEntry("sub", "/sdcard/sub", FileListingService.TYPE_DIRECTORY)
+        val subEntry = testEntry("item.txt", "/sdcard/sub/item.txt", FileListingService.TYPE_FILE)
+        val probeStatus = DevicePrivilegeStatus(2000, false, true, "userdebug", "/system/xbin/su", SuFlavor.AospZero)
+        val viewModel = withContext(Dispatchers.Main) {
+            FileViewModel(
+                selectedDevice = selected,
+                readViewMode = { FileViewMode.List },
+                saveViewMode = {},
+                listDirectory = { _, _ -> emptyList() },
+                listDirectoryWithPrivilege = { _, path, _ ->
+                    if (path == "/sdcard/sub") listOf(subEntry) else listOf(rootEntry)
+                },
+                probePrivilege = { probeStatus }
+            )
+        }
+        try {
+            withTimeout(5_000.milliseconds) {
+                viewModel.uiState.first { it.children == listOf(rootEntry) && !it.isLoading }
+
+                // 进入子目录清空选择
+                withContext(Dispatchers.Main) {
+                    viewModel.onEvent(FileUiEvent.UI.SelectSingle(rootEntry.absolutePath))
+                    viewModel.onEvent(FileUiEvent.Navigation.NavigateToPath("/sdcard/sub"))
+                }
+                val inSub = viewModel.uiState.first { it.parentPath == "/sdcard/sub" && !it.isLoading }
+                assertTrue(inSub.selectedFilePaths.isEmpty())
+                assertNull(inSub.selectionAnchorPath)
+                assertNull(inSub.focusedFilePath)
+
+                // 后退与前进均清空选择
+                withContext(Dispatchers.Main) {
+                    viewModel.onEvent(FileUiEvent.UI.SelectSingle(subEntry.absolutePath))
+                    viewModel.onEvent(FileUiEvent.Navigation.GoBack)
+                }
+                val wentBack = viewModel.uiState.first { it.parentPath == "/sdcard" && !it.isLoading }
+                assertTrue(wentBack.selectedFilePaths.isEmpty())
+                assertNull(wentBack.selectionAnchorPath)
+                assertNull(wentBack.focusedFilePath)
+
+                withContext(Dispatchers.Main) {
+                    viewModel.onEvent(FileUiEvent.UI.SelectSingle(rootEntry.absolutePath))
+                    viewModel.onEvent(FileUiEvent.Navigation.GoForward)
+                }
+                val wentForward = viewModel.uiState.first { it.parentPath == "/sdcard/sub" && !it.isLoading }
+                assertTrue(wentForward.selectedFilePaths.isEmpty())
+                assertNull(wentForward.selectionAnchorPath)
+                assertNull(wentForward.focusedFilePath)
+
+                // 进入 su 模式清空选择、锚点与焦点
+                withContext(Dispatchers.Main) {
+                    viewModel.onEvent(FileUiEvent.UI.SelectSingle(subEntry.absolutePath))
+                    viewModel.onEvent(FileUiEvent.Privilege.EnableSuMode)
+                }
+                val enabledSu = viewModel.uiState.first { it.privilegeMode == FilePrivilegeMode.Su && !it.isLoading }
+                assertTrue(enabledSu.selectedFilePaths.isEmpty())
+                assertNull(enabledSu.selectionAnchorPath)
+                assertNull(enabledSu.focusedFilePath)
+                assertFalse(enabledSu.isSelectionMode)
+
+                // 退出 su 模式清空选择、锚点与焦点
+                withContext(Dispatchers.Main) {
+                    viewModel.onEvent(FileUiEvent.UI.SelectSingle(subEntry.absolutePath))
+                    viewModel.onEvent(FileUiEvent.Privilege.DisableSuMode)
+                }
+                val disabledSu = viewModel.uiState.first { it.privilegeMode == FilePrivilegeMode.Shell && !it.isLoading }
+                assertTrue(disabledSu.selectedFilePaths.isEmpty())
+                assertNull(disabledSu.selectionAnchorPath)
+                assertNull(disabledSu.focusedFilePath)
+
+                // 切换设备清空选择、锚点与焦点
+                withContext(Dispatchers.Main) {
+                    viewModel.onEvent(FileUiEvent.UI.SelectSingle(subEntry.absolutePath))
+                    selected.value = device2
+                }
+                val switchedDevice = viewModel.uiState.first { it.device === device2 && !it.isLoading }
+                assertTrue(switchedDevice.selectedFilePaths.isEmpty())
+                assertNull(switchedDevice.selectionAnchorPath)
+                assertNull(switchedDevice.focusedFilePath)
+            }
+        } finally {
+            viewModel.viewModelScope.cancel()
+        }
+    }
+
+    @Test
+    fun downloadFilesCallsDirectoryPickerDirectlyAndShowsFolderSpecificToast() = runBlocking<Unit> {
+        val device = fakeDevice()
+        val fileEntry = testEntry("report.txt", "/sdcard/report.txt", FileListingService.TYPE_FILE)
+        val folderEntry = testEntry("DCIM", "/sdcard/DCIM", FileListingService.TYPE_DIRECTORY)
+        val pickedTitles = mutableListOf<String>()
+        val enqueued = mutableListOf<Pair<List<DeviceFileEntry>, SuFlavor?>>()
+        val probeStatus = DevicePrivilegeStatus(2000, false, true, "userdebug", "/system/xbin/su", SuFlavor.AospZero)
+        val viewModel = withContext(Dispatchers.Main) {
+            FileViewModel(
+                selectedDevice = MutableStateFlow(device),
+                readViewMode = { FileViewMode.List },
+                saveViewMode = {},
+                pickDownloadDirectory = { title ->
+                    pickedTitles += title
+                    "/tmp/easyadb-download"
+                },
+                enqueueDownload = { _, files, _, suFlavor ->
+                    enqueued += files to suFlavor
+                },
+                listDirectory = { _, _ -> listOf(fileEntry, folderEntry) },
+                listDirectoryWithPrivilege = { _, _, _ -> listOf(fileEntry, folderEntry) },
+                probePrivilege = { probeStatus }
+            )
+        }
+        try {
+            withTimeout(5_000.milliseconds) {
+                viewModel.uiState.first { it.children.size == 2 && !it.isLoading }
+
+                withContext(Dispatchers.Main) {
+                    viewModel.onFileOperation(
+                        FileUiEvent.FileOperation.DownloadFiles(listOf(fileEntry)),
+                        viewModel.uiState.value
+                    )
+                }
+                val fileToast = viewModel.uiState.first { it.toast.isNotEmpty() }.toast
+                assertEquals(viewModel.getString("tasks.added"), fileToast)
+                assertEquals(1, pickedTitles.size)
+
+                withContext(Dispatchers.Main) {
+                    viewModel.onEvent(FileUiEvent.UI.Toast(""))
+                    viewModel.onFileOperation(
+                        FileUiEvent.FileOperation.DownloadFiles(listOf(fileEntry, folderEntry)),
+                        viewModel.uiState.value
+                    )
+                }
+                val folderToast = viewModel.uiState.first { it.toast.isNotEmpty() }.toast
+                assertEquals(viewModel.getString("tasks.added.withFolders"), folderToast)
+                assertEquals(2, pickedTitles.size)
+
+                withContext(Dispatchers.Main) {
+                    viewModel.onEvent(FileUiEvent.UI.Toast(""))
+                    viewModel.onEvent(FileUiEvent.Privilege.EnableSuMode)
+                }
+                viewModel.uiState.first { it.privilegeMode == FilePrivilegeMode.Su && !it.isLoading }
+
+                withContext(Dispatchers.Main) {
+                    viewModel.onFileOperation(
+                        FileUiEvent.FileOperation.DownloadFiles(listOf(folderEntry)),
+                        viewModel.uiState.value
+                    )
+                }
+                val folderSuToast = viewModel.uiState.first { it.toast.isNotEmpty() }.toast
+                assertEquals(viewModel.getString("tasks.added.withFoldersSu"), folderSuToast)
+                assertTrue(folderSuToast.contains("/data/local/tmp"))
+                assertEquals(3, enqueued.size)
+                assertEquals(SuFlavor.AospZero, enqueued.last().second)
+            }
+        } finally {
+            viewModel.viewModelScope.cancel()
+        }
+    }
+
+    private fun testEntry(name: String, path: String, type: Int): DeviceFileEntry = DeviceFileEntry(
+        name = name,
+        absolutePath = path,
+        permissions = if (type == FileListingService.TYPE_DIRECTORY) "drwxr-xr-x" else "-rw-r--r--",
+        size = "128",
+        date = "2026-12-30",
+        time = "10:00",
+        type = type
+    )
 
     private fun fakeDevice(serial: String = "file-view-model-test-device", online: Boolean = true): IDevice =
         Proxy.newProxyInstance(

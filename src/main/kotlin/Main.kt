@@ -68,6 +68,7 @@ import me.newbieeming.module.InstallKind
 import me.newbieeming.module.ManagedTool
 import me.newbieeming.module.ManagedTools
 import me.newbieeming.module.ScrcpySessionManager
+import me.newbieeming.screen.file.FileKeyboard
 import me.newbieeming.screen.file.preview.FilePreviewManager
 import me.newbieeming.screen.file.preview.FilePreviewWindowsHost
 import me.newbieeming.screen.home.DeviceOverviewCache
@@ -108,6 +109,7 @@ fun FrameWindowScope.App(
     showCloseDialog: Boolean,
     requestedRoute: NaviRoute?,
     windowChrome: WindowChromeActions?,
+    windowFileKeyboard: FileKeyboard,
     onRouteHandled: () -> Unit,
     onDismissCloseDialog: () -> Unit,
     onConfirmCloseDialog: (Config.CloseBehavior, Boolean) -> Unit
@@ -182,6 +184,7 @@ fun FrameWindowScope.App(
                             onRouteHandled = onRouteHandled,
                             titleBarAlpha = titleBarAlpha,
                             windowChrome = windowChrome,
+                            windowFileKeyboard = windowFileKeyboard,
                             draggableTopBar = { content ->
                                 val doubleTapModifier = if (windowChrome != null) {
                                     Modifier.pointerInput(windowChrome) {
@@ -273,6 +276,7 @@ fun main() {
         }
         var isWindowVisible by remember { mutableStateOf(true) }
         var showCloseDialog by remember { mutableStateOf(false) }
+        val windowFileKeyboard = remember { FileKeyboard() }
         var awtWindow by remember { mutableStateOf<Window?>(null) }
         var requestedRoute by remember { mutableStateOf<NaviRoute?>(null) }
         var isCustomMaximized by remember { mutableStateOf(false) }
@@ -456,8 +460,12 @@ fun main() {
                     } else {
                         windowState.isMinimized = true
                     }
+                    return@SwingWindow true
                 }
-                isCloseShortcut
+                !showCloseDialog && windowFileKeyboard.preview?.invoke(keyEvent) == true
+            },
+            onKeyEvent = { keyEvent ->
+                !showCloseDialog && windowFileKeyboard.unhandled?.invoke(keyEvent) == true
             },
             state = windowState,
             decoration = if (hostOs.isWindows) {
@@ -584,6 +592,7 @@ fun main() {
                     showCloseDialog = showCloseDialog,
                     requestedRoute = requestedRoute,
                     windowChrome = windowChrome,
+                    windowFileKeyboard = windowFileKeyboard,
                     onRouteHandled = { requestedRoute = null },
                     onDismissCloseDialog = { showCloseDialog = false },
                     onConfirmCloseDialog = { chosenBehavior, rememberChoice ->
