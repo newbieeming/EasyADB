@@ -49,6 +49,14 @@ class FileViewModel internal constructor(
     },
     private val rootPollIntervalMs: Long = 300L,
     private val rootWaitAttempts: Int = 34,
+    private val readViewMode: () -> FileViewMode = PreferencesUtil::getFileViewMode,
+    private val saveViewMode: (FileViewMode) -> Unit = PreferencesUtil::setFileViewMode,
+    private val pickDownloadDirectory: suspend (String) -> String? = { title ->
+        NativeFileDialog.pickDirectory(title = title)?.absolutePath
+    },
+    private val enqueueDownload: (IDevice, List<DeviceFileEntry>, String, SuFlavor?) -> Unit = { device, files, localPath, suFlavor ->
+        AdbTasks.download(device, files, localPath, suFlavor)
+    },
     private val listDirectory: suspend (IDevice, String) -> List<DeviceFileEntry>
 ) : BaseViewModel<FileUiState>() {
 
@@ -70,18 +78,20 @@ class FileViewModel internal constructor(
         MutableStateFlow(
             FileUiState(
                 uploadTipText = getString("file.upload.dragTip"),
-                favorites = PreferencesUtil.getFavorites()
+                favorites = PreferencesUtil.getFavorites(),
+                viewMode = readViewMode()
             )
         )
 
-    // Holds the unfiltered entries for the device and path in the current UI state.
+    // 保存当前设备与目录的未筛选条目列表
     private var directoryEntries: List<DeviceFileEntry> = emptyList()
     private var listingJob: Job? = null
     private var filterJob: Job? = null
     private var privilegeJob: Job? = null
     private var hasOpened = false
+    private var explicitSelectionMode = false
     private val navigationHistory = FileNavigationHistory()
-    // Target path entered in permission-denied state before its type could be determined
+    // 权限不足时记录待提权后解析类型的目标路径
     private var pendingPathResolution: String? = null
 
     init {
@@ -221,10 +231,22 @@ class FileViewModel internal constructor(
                 }
             }
             is FileUiEvent.UI.UpdateFilter -> handleUpdateFilterWithDebounce(event.filter)
+            is FileUiEvent.UI.SetViewMode -> setViewMode(event.mode)
             is FileUiEvent.UI.ToggleSelectionMode -> toggleSelectionMode()
             is FileUiEvent.UI.EnterSelectionMode -> enterSelectionMode(event.filePath)
             is FileUiEvent.UI.ToggleFileSelection -> toggleFileSelection(event.filePath)
+            is FileUiEvent.UI.SelectSingle -> selectSingle(event.filePath)
+            is FileUiEvent.UI.ToggleItemSelection -> toggleItemSelection(event.filePath)
+            is FileUiEvent.UI.SelectRange -> selectRange(event.targetPath, event.visiblePaths, event.additive)
+            is FileUiEvent.UI.MoveFocus -> moveFocus(
+                targetPath = event.targetPath,
+                extendRange = event.extendRange,
+                focusOnly = event.focusOnly,
+                visiblePaths = event.visiblePaths,
+                additive = event.additive
+            )
             is FileUiEvent.UI.SelectAllFiles -> selectAllFiles()
+            is FileUiEvent.UI.ClearSelection -> clearSelection()
         }
     }
 
@@ -289,11 +311,10 @@ class FileViewModel internal constructor(
                 if (uiState.value.device !== directory.device) return
                 filterJob?.cancel()
                 directoryEntries = emptyList()
+                explicitSelectionMode = false
                 _uiState.update {
-                    it.copy(
+                    it.withSelection(FileSelectionLogic.clearSelection()).copy(
                         children = emptyList(),
-                        selectedFilePaths = emptySet(),
-                        isSelectionMode = false,
                         privilegeMode = if (it.privilegeStatus?.isAdbRoot == true) {
                             FilePrivilegeMode.AdbRoot
                         } else {
@@ -312,8 +333,13 @@ class FileViewModel internal constructor(
         currentCoroutineContext().ensureActive()
         if (uiState.value.device !== device) return
         if (status?.isAdbRoot == true) {
+            explicitSelectionMode = false
             _uiState.update {
-                it.copy(privilegeStatus = status, privilegeMode = FilePrivilegeMode.AdbRoot, isPermissionDenied = false)
+                it.withSelection(FileSelectionLogic.clearSelection()).copy(
+                    privilegeStatus = status,
+                    privilegeMode = FilePrivilegeMode.AdbRoot,
+                    isPermissionDenied = false
+                )
             }
             refreshCurrentDirectory()
             return
@@ -327,8 +353,9 @@ class FileViewModel internal constructor(
             }
             return
         }
+        explicitSelectionMode = false
         _uiState.update {
-            it.copy(
+            it.withSelection(FileSelectionLogic.clearSelection()).copy(
                 privilegeStatus = status,
                 privilegeMode = FilePrivilegeMode.Su,
                 isPermissionDenied = false
@@ -347,8 +374,9 @@ class FileViewModel internal constructor(
                 val status = probePrivilege(device)
                 currentCoroutineContext().ensureActive()
                 if (uiState.value.device?.serialNumber == device.serialNumber) {
+                    explicitSelectionMode = false
                     _uiState.update {
-                        it.copy(
+                        it.withSelection(FileSelectionLogic.clearSelection()).copy(
                             isSwitchingPrivilege = false,
                             privilegeMode = FilePrivilegeMode.AdbRoot,
                             privilegeStatus = status ?: it.privilegeStatus?.copy(isAdbRoot = true),
@@ -378,8 +406,9 @@ class FileViewModel internal constructor(
             currentCoroutineContext().ensureActive()
             val current = selectedDevice.value
             if (activeDevice != null && rootStatus != null && current === activeDevice) {
+                explicitSelectionMode = false
                 _uiState.update {
-                    it.copy(
+                    it.withSelection(FileSelectionLogic.clearSelection()).copy(
                         device = activeDevice,
                         isSwitchingPrivilege = false,
                         privilegeMode = FilePrivilegeMode.AdbRoot,
@@ -506,15 +535,18 @@ class FileViewModel internal constructor(
                     val message = getString("file.list.failed", exception.message.orEmpty())
                     if (!resolving && denied) {
                         directoryEntries = emptyList()
+                        explicitSelectionMode = false
                     }
-                    _uiState.update {
-                        it.copy(
-                            children = if (!resolving && denied) emptyList() else it.children,
-                            selectedFilePaths = if (!resolving && denied) emptySet() else it.selectedFilePaths,
-                            isSelectionMode = if (!resolving && denied) false else it.isSelectionMode,
+                    _uiState.update { state ->
+                        val base = if (!resolving && denied) {
+                            state.withSelection(FileSelectionLogic.clearSelection()).copy(children = emptyList())
+                        } else {
+                            state
+                        }
+                        base.copy(
                             isLoading = false,
-                            listingError = if (resolving) it.listingError else message,
-                            isPermissionDenied = if (resolving) it.isPermissionDenied else denied,
+                            listingError = if (resolving) state.listingError else message,
+                            isPermissionDenied = if (resolving) state.isPermissionDenied else denied,
                             toast = message
                         )
                     }
@@ -544,8 +576,9 @@ class FileViewModel internal constructor(
         pendingPathResolution = targetPath
         navigationHistory.record(origin.parentPath, targetPath)
         directoryEntries = emptyList()
+        explicitSelectionMode = false
         _uiState.update {
-            it.copy(
+            it.withSelection(FileSelectionLogic.clearSelection()).copy(
                 device = device,
                 parentPath = targetPath,
                 children = emptyList(),
@@ -554,8 +587,6 @@ class FileViewModel internal constructor(
                 isPermissionDenied = true,
                 filterStr = "",
                 isDragging = false,
-                isSelectionMode = false,
-                selectedFilePaths = emptySet(),
                 canGoBack = navigationHistory.canGoBack(),
                 canGoForward = navigationHistory.canGoForward(),
                 toast = ""
@@ -574,8 +605,9 @@ class FileViewModel internal constructor(
     private fun setDirectory(path: String, device: IDevice?, loading: Boolean) {
         if (path != pendingPathResolution) pendingPathResolution = null
         directoryEntries = emptyList()
+        explicitSelectionMode = false
         _uiState.update {
-            it.copy(
+            it.withSelection(FileSelectionLogic.clearSelection()).copy(
                 device = device,
                 parentPath = path,
                 children = emptyList(),
@@ -584,8 +616,6 @@ class FileViewModel internal constructor(
                 isPermissionDenied = false,
                 filterStr = "",
                 isDragging = false,
-                isSelectionMode = false,
-                selectedFilePaths = emptySet(),
                 canGoBack = navigationHistory.canGoBack(),
                 canGoForward = navigationHistory.canGoForward()
             )
@@ -623,13 +653,14 @@ class FileViewModel internal constructor(
         val filteredEntries = if (filter.isBlank()) directoryEntries else {
             directoryEntries.filter { it.name.contains(filter, ignoreCase = true) }
         }
+        val visiblePaths = filteredEntries.map { it.absolutePath }
         _uiState.update { state ->
-            state.copy(
-                children = filteredEntries,
-                selectedFilePaths = state.selectedFilePaths.intersect(
-                    filteredEntries.map { it.absolutePath }.toSet()
-                )
+            val reconciled = FileSelectionLogic.reconcileVisible(
+                current = state.selectionSnapshot(),
+                visiblePaths = visiblePaths,
+                preserveEmptySelectionMode = explicitSelectionMode
             )
+            state.withSelection(reconciled).copy(children = filteredEntries)
         }
     }
 
@@ -646,49 +677,122 @@ class FileViewModel internal constructor(
         )
     }
 
+    private fun setViewMode(mode: FileViewMode) {
+        if (_uiState.value.viewMode == mode) return
+        saveViewMode(mode)
+        _uiState.update { it.copy(viewMode = mode) }
+    }
+
     private fun toggleSelectionMode() {
-        _uiState.update {
-            it.copy(
-                isSelectionMode = !it.isSelectionMode,
-                selectedFilePaths = emptySet()
-            )
+        _uiState.update { state ->
+            if (state.isSelectionMode) {
+                explicitSelectionMode = false
+                state.withSelection(FileSelectionLogic.clearSelection())
+            } else {
+                explicitSelectionMode = true
+                state.copy(isSelectionMode = true)
+            }
         }
     }
 
     private fun toggleFileSelection(filePath: String) {
         if (!uiState.value.isSelectionMode) return
+        toggleItemSelection(filePath)
+    }
 
-        _uiState.update {
-            val selectedPaths = it.selectedFilePaths
-            it.copy(
-                selectedFilePaths = if (filePath in selectedPaths) {
-                    selectedPaths - filePath
-                } else {
-                    selectedPaths + filePath
-                }
+    private fun enterSelectionMode(filePath: String) {
+        explicitSelectionMode = true
+        _uiState.update { state ->
+            state.withSelection(
+                FileSelectionSnapshot(
+                    selectedPaths = setOf(filePath),
+                    anchorPath = filePath,
+                    focusedPath = filePath,
+                    isSelectionMode = true
+                )
             )
         }
     }
 
-    private fun enterSelectionMode(filePath: String) {
-        _uiState.update {
-            it.copy(
-                isSelectionMode = true,
-                selectedFilePaths = setOf(filePath)
+    private fun selectSingle(filePath: String) {
+        explicitSelectionMode = false
+        _uiState.update { state ->
+            state.withSelection(FileSelectionLogic.selectSingle(filePath))
+        }
+    }
+
+    private fun toggleItemSelection(filePath: String) {
+        _uiState.update { state ->
+            val updated = FileSelectionLogic.toggleSelection(
+                current = state.selectionSnapshot(),
+                path = filePath,
+                preserveEmptySelectionMode = explicitSelectionMode
             )
+            state.withSelection(updated)
+        }
+    }
+
+    private fun selectRange(targetPath: String, visiblePaths: List<String>, additive: Boolean) {
+        _uiState.update { state ->
+            val paths = visiblePaths.ifEmpty { state.children.map { it.absolutePath } }
+            val updated = FileSelectionLogic.selectRange(
+                current = state.selectionSnapshot(),
+                targetPath = targetPath,
+                visiblePaths = paths,
+                additive = additive
+            )
+            state.withSelection(updated)
+        }
+    }
+
+    private fun moveFocus(
+        targetPath: String,
+        extendRange: Boolean,
+        focusOnly: Boolean,
+        visiblePaths: List<String>,
+        additive: Boolean
+    ) {
+        if (!extendRange && !focusOnly) {
+            explicitSelectionMode = false
+        }
+        _uiState.update { state ->
+            val paths = visiblePaths.ifEmpty { state.children.map { it.absolutePath } }
+            val updated = FileSelectionLogic.moveFocusToTarget(
+                current = state.selectionSnapshot(),
+                targetPath = targetPath,
+                visiblePaths = paths,
+                extendRange = extendRange,
+                focusOnly = focusOnly,
+                additive = additive
+            )
+            state.withSelection(updated)
         }
     }
 
     private fun selectAllFiles() {
-        _uiState.update {
-            if (it.children.isEmpty()) {
-                it
+        _uiState.update { state ->
+            if (state.children.isEmpty()) {
+                state
             } else {
-                it.copy(
-                    isSelectionMode = true,
-                    selectedFilePaths = it.children.mapTo(mutableSetOf()) { file -> file.absolutePath }
+                val paths = state.children.map { it.absolutePath }
+                val pathSet = paths.toSet()
+                val firstPath = paths.first()
+                state.withSelection(
+                    FileSelectionSnapshot(
+                        selectedPaths = pathSet,
+                        anchorPath = state.selectionAnchorPath?.takeIf { it in pathSet } ?: firstPath,
+                        focusedPath = state.focusedFilePath?.takeIf { it in pathSet } ?: firstPath,
+                        isSelectionMode = true
+                    )
                 )
             }
+        }
+    }
+
+    private fun clearSelection() {
+        explicitSelectionMode = false
+        _uiState.update { state ->
+            state.withSelection(FileSelectionLogic.clearSelection())
         }
     }
 
@@ -706,13 +810,18 @@ class FileViewModel internal constructor(
         device: IDevice
     ) {
         if (files.isEmpty()) return
-        val localPath = NativeFileDialog.pickDirectory(title = getString("file.saveTo"))?.absolutePath ?: return
+        val localPath = pickDownloadDirectory(getString("file.saveTo")) ?: return
         if (!isCurrentDirectory(directory)) {
             handleToast(getString("file.operation.contextChanged"))
             return
         }
-        AdbTasks.download(device, files, localPath, directory.activeSuFlavor)
-        handleToast(getString("tasks.added"))
+        enqueueDownload(device, files, localPath, directory.activeSuFlavor)
+        val toastKey = when {
+            files.none { it.isDirectory } -> "tasks.added"
+            directory.activeSuFlavor != null -> "tasks.added.withFoldersSu"
+            else -> "tasks.added.withFolders"
+        }
+        handleToast(getString(toastKey))
     }
 
     private suspend fun handleDeleteFiles(
@@ -723,7 +832,8 @@ class FileViewModel internal constructor(
         if (files.isEmpty()) return
         DeviceRootAccess.rm(device, files.map { it.absolutePath }, directory.activeSuFlavor)
         if (isCurrentDirectory(directory)) {
-            _uiState.update { it.copy(isSelectionMode = false, selectedFilePaths = emptySet()) }
+            explicitSelectionMode = false
+            _uiState.update { it.withSelection(FileSelectionLogic.clearSelection()) }
             refreshCurrentDirectory()
         }
     }

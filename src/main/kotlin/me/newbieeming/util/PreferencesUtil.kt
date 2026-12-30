@@ -2,6 +2,9 @@ package me.newbieeming.util
 
 import com.russhwolf.settings.PreferencesSettings
 import me.newbieeming.nodeName
+import me.newbieeming.screen.file.FileViewMode
+import me.newbieeming.screen.file.GRID_ZOOM_DEFAULT
+import me.newbieeming.screen.file.clampGridZoom
 import java.util.prefs.Preferences
 
 object PreferencesUtil {
@@ -53,6 +56,12 @@ object PreferencesUtil {
 
     /** 文件侧边栏展开状态 */
     const val PREFERENCES_FILE_SIDEBAR_EXPANDED = "file.sidebar.expanded"
+
+    /** 文件列表视图模式（List / Grid） */
+    const val PREFERENCES_FILE_VIEW_MODE = "file.view_mode"
+
+    /** 文件图标视图缩放比例（0.70f ~ 1.80f） */
+    const val PREFERENCES_FILE_GRID_ICON_SCALE = "file.grid_icon_size"
 
     /** 文件预览自动换行状态 */
     const val PREFERENCES_FILE_PREVIEW_WRAP = "file.preview.wrap"
@@ -278,5 +287,23 @@ object PreferencesUtil {
      */
     fun isFavorite(path: String): Boolean {
         return getFavorites().contains(path)
+    }
+
+    /** 读取文件页视图模式，未配置或无效时回退为 List */
+    fun getFileViewMode(): FileViewMode =
+        FileViewMode.fromPreference(get(PREFERENCES_FILE_VIEW_MODE, FileViewMode.List.name))
+
+    /** 持久化文件页视图模式 */
+    fun setFileViewMode(mode: FileViewMode) {
+        set(PREFERENCES_FILE_VIEW_MODE, mode.name)
+    }
+
+    /** 读取图标视图缩放比例并限制在合法区间内 */
+    fun getFileGridIconScale(): Float =
+        clampGridZoom(get(PREFERENCES_FILE_GRID_ICON_SCALE, GRID_ZOOM_DEFAULT))
+
+    /** 持久化图标视图缩放比例并限制在合法区间内 */
+    fun setFileGridIconScale(scale: Float) {
+        set(PREFERENCES_FILE_GRID_ICON_SCALE, clampGridZoom(scale))
     }
 }

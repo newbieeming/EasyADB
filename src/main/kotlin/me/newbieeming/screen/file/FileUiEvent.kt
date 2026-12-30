@@ -50,9 +50,25 @@ sealed class FileUiEvent {
         data class Toast(val message: String) : UI()
         data class CopyPath(val path: String) : UI()
         data class UpdateFilter(val filter: String) : UI()
+        data class SetViewMode(val mode: FileViewMode) : UI()
         data object ToggleSelectionMode : UI()
         data class EnterSelectionMode(val filePath: String) : UI()
         data class ToggleFileSelection(val filePath: String) : UI()
+        data class SelectSingle(val filePath: String) : UI()
+        data class ToggleItemSelection(val filePath: String) : UI()
+        data class SelectRange(
+            val targetPath: String,
+            val visiblePaths: List<String>,
+            val additive: Boolean = false
+        ) : UI()
+        data class MoveFocus(
+            val targetPath: String,
+            val extendRange: Boolean = false,
+            val focusOnly: Boolean = false,
+            val visiblePaths: List<String> = emptyList(),
+            val additive: Boolean = false
+        ) : UI()
         data object SelectAllFiles : UI()
+        data object ClearSelection : UI()
     }
 }

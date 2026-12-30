@@ -11,6 +11,9 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -36,14 +39,12 @@ import androidx.compose.ui.draganddrop.DragAndDropEvent
 import androidx.compose.ui.draganddrop.DragAndDropTarget
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.input.pointer.PointerIcon
-import androidx.compose.ui.input.pointer.isCtrlPressed as isControlHeld
-import androidx.compose.ui.input.pointer.isMetaPressed as isCommandHeld
 import androidx.compose.ui.input.pointer.pointerHoverIcon
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -79,7 +80,6 @@ import me.newbieeming.theme.LocalDesktopTokens
 import me.newbieeming.theme.ui.ThemeBackdropLayer
 import me.newbieeming.theme.ui.ThemeBackdropPlacement
 import me.newbieeming.util.PreferencesUtil
-import org.jetbrains.skiko.hostOs
 import java.awt.AWTEvent
 import java.awt.Toolkit
 import java.awt.Window
@@ -93,9 +93,19 @@ internal data class FilePathRequest(val device: IDevice, val path: String, val i
 private const val MOUSE_BACK_BUTTON = 4
 private const val MOUSE_FORWARD_BUTTON = 5
 private const val FILE_BACKDROP_ALPHA = 0.46f
+private const val SHORTCUT_GUIDE_DELAY_MS = 400L
+private const val GRID_ZOOM_PERSIST_DEBOUNCE_MS = 350L
+private const val GRID_ZOOM_HUD_DURATION_MS = 1000L
 private val SIDEBAR_EXPANDED_WIDTH = 162.dp
 private val SIDEBAR_COLLAPSED_WIDTH = 48.dp
 private val SIDEBAR_BREAKPOINT = 760.dp
+private val TOOLBAR_MEDIUM_BREAKPOINT = 660.dp
+private val TOOLBAR_WIDE_BREAKPOINT = 900.dp
+private val DETAILS_DOCK_BREAKPOINT = 960.dp
+private val DETAILS_PANEL_WIDTH = 296.dp
+private val LIST_DETAILS_BREAKPOINT = 460.dp
+private val LIST_PERMISSIONS_BREAKPOINT = 620.dp
+private val LIST_QUICK_ACTIONS_BREAKPOINT = 680.dp
 
 private val quickDirectories = listOf(
     "/sdcard",
@@ -131,6 +141,28 @@ internal fun FileScreen(
     else key(target) { FileBrowser(viewModel, state, target, keyboard, onApkDrop, taskPaneOpen, onCloseTaskPane) }
 }
 
+private data class FileBrowserKeyContext(
+    val state: FileUiState,
+    val sortedChildren: List<DeviceFileEntry>,
+    val visiblePaths: List<String>,
+    val inspected: DeviceFileEntry?,
+    val editingPath: Boolean,
+    val pathFocused: Boolean,
+    val searchFocused: Boolean,
+    val checkboxFocused: Boolean,
+    val searchValue: TextFieldValue,
+    val hasPrompt: Boolean,
+    val hasInspectorDialog: Boolean,
+    val gridColumns: Int,
+    val onEditPath: (Boolean) -> Unit,
+    val onFocusSearch: () -> Unit,
+    val onFocusArea: () -> Unit,
+    val onEvent: (FileUiEvent) -> Unit,
+    val onUpdateInspected: (String?) -> Unit,
+    val onOpenPreview: (DeviceFileEntry) -> Unit,
+    val onResetGridZoom: () -> Unit
+)
+
 @Composable
 private fun FileBrowser(
     viewModel: FileViewModel,
@@ -144,99 +176,150 @@ private fun FileBrowser(
     val tokens = LocalDesktopTokens.current
     val snackbar = LocalSnackbarHostState.current
     val listState = rememberLazyListState()
+    val gridState = rememberLazyGridState()
     val areaFocus = remember { FocusRequester() }
     val searchFocus = remember { FocusRequester() }
+
     var editingPath by remember(state.parentPath) { mutableStateOf(false) }
     var pathFocused by remember { mutableStateOf(false) }
     var searchFocused by remember { mutableStateOf(false) }
+    var checkboxFocused by remember { mutableStateOf(false) }
     var searchInput by remember(state.parentPath) { mutableStateOf(TextFieldValue()) }
     var prompt by remember { mutableStateOf<FilePrompt?>(null) }
     var inspectedPath by remember(state.parentPath) { mutableStateOf<String?>(null) }
+    var showInspectorDialog by remember(state.parentPath) { mutableStateOf(false) }
     var sortState by remember { mutableStateOf(FileSortState()) }
     var sidebarExpanded by remember {
         mutableStateOf(PreferencesUtil.get(PreferencesUtil.PREFERENCES_FILE_SIDEBAR_EXPANDED, true))
     }
-    val inspected = state.children.firstOrNull { it.absolutePath == inspectedPath }
+    var gridZoom by remember { mutableStateOf(PreferencesUtil.getFileGridIconScale()) }
+    var zoomHudTrigger by remember { mutableStateOf(0) }
+    var showZoomHud by remember { mutableStateOf(false) }
+    var zoomDirty by remember { mutableStateOf(false) }
+    var gridColumns by remember { mutableStateOf(1) }
+    val showSelectionBar = state.hasSelection || state.isSelectionMode
+
     val sortedChildren = remember(state.children, sortState) { sortFileEntries(state.children, sortState) }
+    val visiblePaths = remember(sortedChildren) { sortedChildren.map { it.absolutePath } }
     val previewSiblings = remember(sortedChildren) { sortedChildren.filterNot { it.isDirectory } }
+    val inspected = sortedChildren.firstOrNull { it.absolutePath == inspectedPath }
+    val canModify = !state.isPermissionDenied && !state.isSwitchingPrivilege
+
     val openPreview: (DeviceFileEntry) -> Unit = { target ->
         if (!target.isDirectory) {
             FilePreviewManager.open(device, target, previewSiblings, state.activeSuFlavor)
         }
     }
+    val clearInspector: () -> Unit = {
+        inspectedPath = null
+        showInspectorDialog = false
+    }
+    val dispatchEvent: (FileUiEvent) -> Unit = { event ->
+        if (event is FileUiEvent.UI.ClearSelection ||
+            event is FileUiEvent.UI.ToggleSelectionMode ||
+            event is FileUiEvent.UI.EnterSelectionMode ||
+            event is FileUiEvent.UI.SelectAllFiles
+        ) {
+            clearInspector()
+        }
+        viewModel.onEvent(event)
+    }
+    val updateGridZoom: (Float) -> Unit = { next ->
+        val clamped = clampGridZoom(next)
+        if (clamped != gridZoom) {
+            gridZoom = clamped
+            zoomDirty = true
+        }
+        zoomHudTrigger++
+    }
+    val handleLongPress: (DeviceFileEntry) -> Unit = { entry ->
+        areaFocus.requestFocus()
+        clearInspector()
+        viewModel.onEvent(FileUiEvent.UI.EnterSelectionMode(entry.absolutePath))
+    }
+    val handlePrimaryClick: (DeviceFileEntry, Boolean, Boolean) -> Unit = { entry, shiftHeld, shortcutHeld ->
+        areaFocus.requestFocus()
+        when {
+            shiftHeld -> {
+                clearInspector()
+                viewModel.onEvent(
+                    FileUiEvent.UI.SelectRange(entry.absolutePath, visiblePaths, additive = shortcutHeld)
+                )
+            }
+            shortcutHeld || state.isSelectionMode -> {
+                clearInspector()
+                viewModel.onEvent(FileUiEvent.UI.ToggleItemSelection(entry.absolutePath))
+            }
+            else -> {
+                viewModel.onEvent(FileUiEvent.UI.SelectSingle(entry.absolutePath))
+                inspectedPath = entry.absolutePath
+            }
+        }
+    }
+    val handleDoubleClick: (DeviceFileEntry) -> Unit = { entry ->
+        if (entry.isDirectory) {
+            viewModel.onEvent(FileUiEvent.Navigation.NavigateToPath(entry.absolutePath))
+        } else {
+            openPreview(entry)
+        }
+    }
+
     val searchValue = searchInput.takeIf { it.text == state.filterStr }
         ?: TextFieldValue(state.filterStr, TextRange(state.filterStr.length))
     val windowInfo = LocalWindowInfo.current
-    val modifierHeld = windowInfo.isWindowFocused &&
-        if (hostOs.isMacOS) windowInfo.keyboardModifiers.isCommandHeld else windowInfo.keyboardModifiers.isControlHeld
+    val modifierHeld = windowInfo.isWindowFocused && windowInfo.keyboardModifiers.hasFileShortcutModifier()
     val showShortcuts by produceState(false, modifierHeld) {
         value = false
         if (modifierHeld) {
-            delay(400)
+            delay(SHORTCUT_GUIDE_DELAY_MS)
             value = true
         }
     }
 
+    LaunchedEffect(zoomHudTrigger) {
+        if (zoomHudTrigger <= 0) return@LaunchedEffect
+        showZoomHud = true
+        delay(GRID_ZOOM_HUD_DURATION_MS)
+        showZoomHud = false
+    }
+    LaunchedEffect(gridZoom, zoomDirty) {
+        if (!zoomDirty) return@LaunchedEffect
+        delay(GRID_ZOOM_PERSIST_DEBOUNCE_MS)
+        PreferencesUtil.setFileGridIconScale(gridZoom)
+    }
+
     val previewKey by rememberUpdatedState<(KeyEvent) -> Boolean>({ event ->
-        if (event.type != KeyEventType.KeyDown) false
-        else {
-            val shortcut = event.hasFileShortcutModifier()
-            when {
-                !state.isSelectionMode && shortcut && event.key == Key.L -> { editingPath = true; true }
-                !state.isSelectionMode && shortcut && event.key == Key.F -> { searchFocus.requestFocus(); true }
-                event.key == Key.F5 || shortcut && event.key == Key.R -> {
-                    viewModel.onEvent(FileUiEvent.Navigation.Refresh)
-                    true
-                }
-                shortcut && event.key == Key.C && searchFocused && searchValue.selection.collapsed -> {
-                    viewModel.onEvent(FileUiEvent.UI.CopyPath(state.parentPath))
-                    true
-                }
-                event.key == Key.Escape && state.isSelectionMode && !pathFocused -> {
-                    viewModel.onEvent(FileUiEvent.UI.ToggleSelectionMode)
-                    true
-                }
-                event.key == Key.Escape && searchFocused -> {
-                    viewModel.onEvent(FileUiEvent.UI.UpdateFilter(""))
-                    areaFocus.requestFocus()
-                    true
-                }
-                pathFocused || searchFocused -> false
-                shortcut && event.key == Key.A -> { viewModel.onEvent(FileUiEvent.UI.SelectAllFiles); true }
-                shortcut && event.key == Key.V -> {
-                    viewModel.onEvent(FileUiEvent.Navigation.JumpToClipboardPath)
-                    true
-                }
-                event.key == Key.Escape && inspectedPath != null -> { inspectedPath = null; true }
-                event.key == Key.Spacebar &&
-                    !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed && !event.isShiftPressed &&
-                    inspected != null && !inspected.isDirectory -> {
-                    openPreview(inspected)
-                    true
-                }
-                event.key == Key.Escape || event.key == Key.Backspace -> {
-                    if (state.filterStr.isNotEmpty()) {
-                        val query = if (event.key == Key.Backspace) state.filterStr.dropLast(1) else ""
-                        viewModel.onEvent(FileUiEvent.UI.UpdateFilter(query))
-                    } else {
-                        viewModel.onEvent(FileUiEvent.Navigation.NavigateToPath(parentDirectory(state.parentPath)))
-                    }
-                    true
-                }
-                !state.isSelectionMode && !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed &&
-                    (event.key.keyCode in Key.A.keyCode..Key.Z.keyCode ||
-                        event.key.keyCode in Key.Zero.keyCode..Key.Nine.keyCode) -> {
-                    viewModel.onEvent(FileUiEvent.UI.UpdateFilter(state.filterStr + Char(event.key.nativeKeyCode).lowercase()))
-                    searchFocus.requestFocus()
-                    true
-                }
-                else -> false
-            }
-        }
+        handleFileBrowserKeyDown(
+            event = event,
+            context = FileBrowserKeyContext(
+                state = state,
+                sortedChildren = sortedChildren,
+                visiblePaths = visiblePaths,
+                inspected = inspected,
+                editingPath = editingPath,
+                pathFocused = pathFocused,
+                searchFocused = searchFocused,
+                checkboxFocused = checkboxFocused,
+                searchValue = searchValue,
+                hasPrompt = prompt != null,
+                hasInspectorDialog = showInspectorDialog,
+                gridColumns = gridColumns,
+                onEditPath = { editingPath = it },
+                onFocusSearch = { searchFocus.requestFocus() },
+                onFocusArea = { areaFocus.requestFocus() },
+                onEvent = dispatchEvent,
+                onUpdateInspected = { path ->
+                    inspectedPath = path
+                    if (path == null) showInspectorDialog = false
+                },
+                onOpenPreview = openPreview,
+                onResetGridZoom = { updateGridZoom(GRID_ZOOM_DEFAULT) }
+            )
+        )
     })
     val unhandledKey by rememberUpdatedState<(KeyEvent) -> Boolean>({ event ->
         if (event.type == KeyEventType.KeyDown && event.hasFileShortcutModifier() && event.key == Key.C &&
-            !pathFocused && !searchFocused
+            !pathFocused && !searchFocused && prompt == null && !showInspectorDialog
         ) {
             viewModel.onEvent(FileUiEvent.UI.CopyPath(state.parentPath))
             true
@@ -284,28 +367,41 @@ private fun FileBrowser(
         onDispose { toolkit.removeAWTEventListener(listener) }
     }
 
-    LaunchedEffect(state.isSelectionMode) {
-        // The toolbar replaces the focused entry and exit buttons when selection mode changes.
-        areaFocus.requestFocus()
+    LaunchedEffect(showSelectionBar) {
+        // 切换常规工具栏与上下文选择栏时，将焦点收回主区域避免快捷键失效
+        if (!editingPath && !searchFocused && prompt == null && !showInspectorDialog) {
+            areaFocus.requestFocus()
+        }
+    }
+    LaunchedEffect(prompt, showInspectorDialog) {
+        if (prompt == null && !showInspectorDialog && !editingPath && !searchFocused) {
+            areaFocus.requestFocus()
+        }
     }
     LaunchedEffect(state.parentPath) {
         listState.scrollToItem(0)
+        gridState.scrollToItem(0)
         if (!editingPath && !searchFocused) {
             areaFocus.requestFocus()
         }
     }
-    LaunchedEffect(inspectedPath, editingPath, searchFocused) {
-        if (inspectedPath != null && !editingPath && !searchFocused) {
-            areaFocus.requestFocus()
-        }
+    LaunchedEffect(state.focusedFilePath, state.viewMode) {
+        val targetPath = state.focusedFilePath
+            ?: visiblePaths.firstOrNull { it in state.selectedFilePaths }
+            ?: return@LaunchedEffect
+        val index = visiblePaths.indexOf(targetPath)
+        if (index < 0) return@LaunchedEffect
+        ensureFocusedItemVisible(state.viewMode, index, listState, gridState)
     }
     LaunchedEffect(taskPaneOpen) {
-        if (taskPaneOpen) inspectedPath = null
+        if (taskPaneOpen) {
+            inspectedPath = null
+            showInspectorDialog = false
+        }
     }
     LaunchedEffect(state.toast) {
         if (state.toast.isNotEmpty()) {
             snackbar.showSnackbar(state.toast)
-            // A newer message may have arrived while the snackbar was visible.
             if (viewModel.uiState.value.toast == state.toast) viewModel.onEvent(FileUiEvent.UI.Toast(""))
         }
     }
@@ -320,25 +416,41 @@ private fun FileBrowser(
             .focusable()
     ) {
         val availableWidth = maxWidth
+        val widthTier = when {
+            availableWidth >= TOOLBAR_WIDE_BREAKPOINT -> ToolbarWidthTier.Wide
+            availableWidth >= TOOLBAR_MEDIUM_BREAKPOINT -> ToolbarWidthTier.Medium
+            else -> ToolbarWidthTier.Narrow
+        }
         val showSidebar = availableWidth >= SIDEBAR_BREAKPOINT
         val sidebarCollapsed = showSidebar && !sidebarExpanded
         val sidebarWidth = if (sidebarCollapsed) SIDEBAR_COLLAPSED_WIDTH else SIDEBAR_EXPANDED_WIDTH
-        val dockDetails = availableWidth >= 960.dp && !taskPaneOpen
-        val detailsWidth = 296.dp
+        val dockDetails = availableWidth >= DETAILS_DOCK_BREAKPOINT && !taskPaneOpen
         val showDetails = dockDetails && inspected != null
         val tableWidth = availableWidth -
             (if (showSidebar) sidebarWidth + 1.dp else 0.dp) -
-            (if (showDetails) detailsWidth + 1.dp else 0.dp)
-        val showDetailsColumns = tableWidth >= 460.dp
-        val showPermissions = tableWidth >= 620.dp
-        val showQuickActions = tableWidth >= 680.dp
+            (if (showDetails) DETAILS_PANEL_WIDTH + 1.dp else 0.dp)
+        val showDetailsColumns = tableWidth >= LIST_DETAILS_BREAKPOINT
+        val showPermissions = tableWidth >= LIST_PERMISSIONS_BREAKPOINT
+        val showQuickActions = tableWidth >= LIST_QUICK_ACTIONS_BREAKPOINT
 
+        LaunchedEffect(dockDetails) {
+            if (dockDetails) showInspectorDialog = false
+        }
+
+        val onInspectEntry: (DeviceFileEntry) -> Unit = { entry ->
+            if (taskPaneOpen) onCloseTaskPane()
+            inspectedPath = entry.absolutePath
+            if (!dockDetails) showInspectorDialog = true
+        }
         val details: @Composable (DeviceFileEntry) -> Unit = { entry ->
             FileInspector(
                 entry = entry,
                 device = device,
                 suFlavor = state.activeSuFlavor,
-                onClose = { inspectedPath = null },
+                onClose = {
+                    inspectedPath = null
+                    showInspectorDialog = false
+                },
                 onDownload = {
                     viewModel.onFileOperation(FileUiEvent.FileOperation.DownloadFiles(listOf(entry)), state)
                 },
@@ -349,8 +461,7 @@ private fun FileBrowser(
         Column(Modifier.fillMaxSize()) {
             FileHeader(
                 state = state,
-                wide = availableWidth >= 660.dp,
-                expandedToolbar = availableWidth >= 900.dp,
+                widthTier = widthTier,
                 showFavoritesButton = !showSidebar,
                 editingPath = editingPath,
                 onEditPath = { editingPath = it },
@@ -362,8 +473,9 @@ private fun FileBrowser(
                     if (it.text != state.filterStr) viewModel.onEvent(FileUiEvent.UI.UpdateFilter(it.text))
                 },
                 onSearchFocus = { searchFocused = it },
-                onEvent = viewModel::onEvent,
+                onEvent = dispatchEvent,
                 onOperation = { viewModel.onFileOperation(it, state) },
+                onPreview = openPreview,
                 onPrompt = { prompt = it },
                 sidebarExpanded = sidebarExpanded,
                 onToggleSidebar = if (showSidebar) {
@@ -408,86 +520,123 @@ private fun FileBrowser(
                     )
                     Column(Modifier.fillMaxSize()) {
                         if (state.privilegeMode == FilePrivilegeMode.Su) {
-                        SuModeBanner(
-                            suLabel = state.activeSuFlavor?.displayName ?: "su",
-                            onExitSu = { viewModel.onEvent(FileUiEvent.Privilege.DisableSuMode) }
-                        )
-                    }
-                    if (sortedChildren.isEmpty()) {
-                        if (!state.isLoading) {
-                            FileEmptyState(state, viewModel::onEvent, onUpload = {
-                                viewModel.onFileOperation(FileUiEvent.FileOperation.Imported, state)
-                            })
-                        }
-                    } else {
-                        FileColumnLabels(
-                            showDetailsColumns = showDetailsColumns,
-                            showPermissions = showPermissions,
-                            showQuickActions = showQuickActions,
-                            selecting = state.isSelectionMode,
-                            sort = sortState,
-                            onSortChange = { clicked ->
-                                sortState = if (sortState.column == clicked) {
-                                    sortState.copy(ascending = !sortState.ascending)
-                                } else {
-                                    FileSortState(clicked, ascending = clicked == FileSortColumn.Name)
-                                }
-                            }
-                        )
-                        Box(Modifier.fillMaxWidth().weight(1f)) {
-                            LazyColumn(
-                                state = listState,
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(vertical = 4.dp)
-                            ) {
-                                itemsIndexed(sortedChildren, key = { _, entry -> entry.absolutePath }) { index, entry ->
-                                    FileContent(
-                                        file = entry,
-                                        showDetailsColumns = showDetailsColumns,
-                                        showPermissions = showPermissions,
-                                        showQuickActions = showQuickActions,
-                                        selecting = state.isSelectionMode,
-                                        selected = entry.absolutePath in state.selectedFilePaths,
-                                        inspected = showDetails && entry.absolutePath == inspectedPath,
-                                        favorite = entry.absolutePath in state.favorites,
-                                        onEvent = viewModel::onEvent,
-                                        onOperation = { viewModel.onFileOperation(it, state) },
-                                        onInspect = {
-                                            if (taskPaneOpen) onCloseTaskPane()
-                                            inspectedPath = entry.absolutePath
-                                        },
-                                        onPreview = { openPreview(entry) },
-                                        onRename = { prompt = FilePrompt.Name(state, entry) },
-                                        onDelete = { prompt = FilePrompt.Delete(state, listOf(entry)) }
-                                    )
-                                    if (index < sortedChildren.lastIndex) {
-                                        HorizontalDivider(
-                                            modifier = Modifier.padding(
-                                                start = fileListStartInset + fileRowHorizontalPadding,
-                                                end = fileListEndInset + fileRowHorizontalPadding
-                                            ),
-                                            thickness = 1.dp,
-                                            color = tokens.rule.copy(alpha = if (tokens.isDark) 0.32f else 0.45f)
-                                        )
-                                    }
-                                }
-                            }
-                            VerticalScrollbar(
-                                adapter = rememberScrollbarAdapter(listState),
-                                modifier = Modifier
-                                    .align(Alignment.CenterEnd)
-                                    .fillMaxHeight()
-                                    .padding(vertical = 6.dp, horizontal = 3.dp)
+                            SuModeBanner(
+                                suLabel = state.activeSuFlavor?.displayName ?: "su",
+                                onExitSu = { viewModel.onEvent(FileUiEvent.Privilege.DisableSuMode) }
                             )
                         }
-                    }
+                        if (sortedChildren.isEmpty()) {
+                            if (!state.isLoading) {
+                                FileEmptyState(state, viewModel::onEvent, onUpload = {
+                                    viewModel.onFileOperation(FileUiEvent.FileOperation.Imported, state)
+                                })
+                            }
+                        } else if (state.viewMode == FileViewMode.Grid) {
+                            FileGridSortBar(
+                                totalCount = sortedChildren.size,
+                                sort = sortState,
+                                onSortChange = { sortState = toggleFileSort(sortState, it) }
+                            )
+                            FileGridView(
+                                entries = sortedChildren,
+                                gridState = gridState,
+                                zoom = gridZoom,
+                                showZoomHud = showZoomHud,
+                                selectedPaths = state.selectedFilePaths,
+                                focusedPath = state.focusedFilePath,
+                                isSelectionMode = state.isSelectionMode,
+                                favorites = state.favorites,
+                                canModify = canModify,
+                                onWheelZoom = { deltaY -> updateGridZoom(applyGridWheelZoom(gridZoom, deltaY)) },
+                                onColumnCountChange = { gridColumns = it },
+                                onPrimaryClick = handlePrimaryClick,
+                                onDoubleClick = handleDoubleClick,
+                                onLongPress = handleLongPress,
+                                onToggleCheckbox = { entry ->
+                                    if (!checkboxFocused) areaFocus.requestFocus()
+                                    clearInspector()
+                                    viewModel.onEvent(FileUiEvent.UI.ToggleItemSelection(entry.absolutePath))
+                                },
+                                onCheckboxFocusChange = { checkboxFocused = it },
+                                onEvent = dispatchEvent,
+                                onOperation = { viewModel.onFileOperation(it, state) },
+                                onInspect = onInspectEntry,
+                                onPreview = openPreview,
+                                onRename = { entry -> prompt = FilePrompt.Name(state, entry) },
+                                onDelete = { entry -> prompt = FilePrompt.Delete(state, listOf(entry)) },
+                                modifier = Modifier.fillMaxWidth().weight(1f)
+                            )
+                        } else {
+                            FileColumnLabels(
+                                showDetailsColumns = showDetailsColumns,
+                                showPermissions = showPermissions,
+                                showQuickActions = showQuickActions,
+                                selecting = state.isSelectionMode,
+                                sort = sortState,
+                                onSortChange = { sortState = toggleFileSort(sortState, it) }
+                            )
+                            Box(Modifier.fillMaxWidth().weight(1f)) {
+                                LazyColumn(
+                                    state = listState,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentPadding = PaddingValues(vertical = 4.dp)
+                                ) {
+                                    itemsIndexed(sortedChildren, key = { _, entry -> entry.absolutePath }) { index, entry ->
+                                        FileContent(
+                                            file = entry,
+                                            showDetailsColumns = showDetailsColumns,
+                                            showPermissions = showPermissions,
+                                            showQuickActions = showQuickActions,
+                                            selecting = state.isSelectionMode,
+                                            selected = entry.absolutePath in state.selectedFilePaths,
+                                            focused = entry.absolutePath == state.focusedFilePath,
+                                            inspected = showDetails && entry.absolutePath == inspectedPath,
+                                            favorite = entry.absolutePath in state.favorites,
+                                            canModify = canModify,
+                                            onPrimaryClick = { shift, shortcut -> handlePrimaryClick(entry, shift, shortcut) },
+                                            onDoubleClick = { handleDoubleClick(entry) },
+                                            onLongPress = { handleLongPress(entry) },
+                                            onToggleCheckbox = {
+                                                if (!checkboxFocused) areaFocus.requestFocus()
+                                                clearInspector()
+                                                viewModel.onEvent(FileUiEvent.UI.ToggleItemSelection(entry.absolutePath))
+                                            },
+                                            onCheckboxFocusChange = { checkboxFocused = it },
+                                            onEvent = dispatchEvent,
+                                            onOperation = { viewModel.onFileOperation(it, state) },
+                                            onInspect = { onInspectEntry(entry) },
+                                            onPreview = { openPreview(entry) },
+                                            onRename = { prompt = FilePrompt.Name(state, entry) },
+                                            onDelete = { prompt = FilePrompt.Delete(state, listOf(entry)) }
+                                        )
+                                        if (index < sortedChildren.lastIndex) {
+                                            HorizontalDivider(
+                                                modifier = Modifier.padding(
+                                                    start = fileListStartInset + fileRowHorizontalPadding,
+                                                    end = fileListEndInset + fileRowHorizontalPadding
+                                                ),
+                                                thickness = 1.dp,
+                                                color = tokens.rule.copy(alpha = if (tokens.isDark) 0.32f else 0.45f)
+                                            )
+                                        }
+                                    }
+                                }
+                                VerticalScrollbar(
+                                    adapter = rememberScrollbarAdapter(listState),
+                                    modifier = Modifier
+                                        .align(Alignment.CenterEnd)
+                                        .fillMaxHeight()
+                                        .padding(vertical = 6.dp, horizontal = 3.dp)
+                                )
+                            }
+                        }
                     }
                 }
 
                 if (dockDetails && inspected != null) {
                     VerticalDivider(thickness = 1.dp, color = tokens.rule)
                     Surface(
-                        modifier = Modifier.width(detailsWidth).fillMaxHeight(),
+                        modifier = Modifier.width(DETAILS_PANEL_WIDTH).fillMaxHeight(),
                         color = tokens.panel
                     ) {
                         details(inspected)
@@ -496,8 +645,8 @@ private fun FileBrowser(
             }
         }
 
-        if (!dockDetails && !taskPaneOpen && inspected != null) {
-            Dialog(onDismissRequest = { inspectedPath = null }) {
+        if (!dockDetails && showInspectorDialog && !taskPaneOpen && inspected != null) {
+            Dialog(onDismissRequest = { showInspectorDialog = false }) {
                 Surface(
                     modifier = Modifier.widthIn(max = 460.dp).fillMaxWidth().heightIn(max = 560.dp),
                     shape = RoundedCornerShape(tokens.surfaceRadius),
@@ -508,7 +657,7 @@ private fun FileBrowser(
                 }
             }
         }
-        if (modifierHeld && showShortcuts && prompt == null && (dockDetails || inspected == null)) {
+        if (modifierHeld && showShortcuts && prompt == null && !showInspectorDialog && !showZoomHud) {
             FileShortcutGuide(Modifier.align(Alignment.BottomEnd).padding(16.dp).heightIn(max = maxHeight * 0.7f))
         }
         if (state.isDragging) {
@@ -537,6 +686,230 @@ private fun FileBrowser(
             viewModel.onFileOperation(event, value.directory)
         }
     }
+}
+
+private fun toggleFileSort(current: FileSortState, clicked: FileSortColumn): FileSortState =
+    if (current.column == clicked) {
+        current.copy(ascending = !current.ascending)
+    } else {
+        FileSortState(clicked, ascending = clicked == FileSortColumn.Name)
+    }
+
+private suspend fun ensureFocusedItemVisible(
+    viewMode: FileViewMode,
+    index: Int,
+    listState: LazyListState,
+    gridState: LazyGridState
+) {
+    if (viewMode == FileViewMode.Grid) {
+        val visible = gridState.layoutInfo.visibleItemsInfo.any { it.index == index }
+        if (!visible) gridState.animateScrollToItem(index)
+    } else {
+        val visible = listState.layoutInfo.visibleItemsInfo.any { it.index == index }
+        if (!visible) listState.animateScrollToItem(index)
+    }
+}
+
+private fun handleFileBrowserKeyDown(event: KeyEvent, context: FileBrowserKeyContext): Boolean {
+    if (event.type != KeyEventType.KeyDown || context.hasPrompt || context.hasInspectorDialog) return false
+    val shortcut = event.hasFileShortcutModifier()
+    val showSelectionBar = context.state.hasSelection || context.state.isSelectionMode
+    if (handleGlobalShortcutKey(event, shortcut, showSelectionBar, context)) return true
+    if (context.pathFocused || context.searchFocused) return false
+    return handleBrowserContentKey(event, shortcut, showSelectionBar, context)
+}
+
+private fun handleGlobalShortcutKey(
+    event: KeyEvent,
+    shortcut: Boolean,
+    showSelectionBar: Boolean,
+    context: FileBrowserKeyContext
+): Boolean {
+    val copyCollapsedSearch = shortcut && event.key == Key.C &&
+        context.searchFocused && context.searchValue.selection.collapsed
+    return when {
+        shortcut && event.key == Key.L -> {
+            context.onEditPath(true)
+            true
+        }
+        !showSelectionBar && shortcut && event.key == Key.F -> {
+            context.onFocusSearch()
+            true
+        }
+        event.key == Key.F5 || (shortcut && event.key == Key.R) -> {
+            context.onEvent(FileUiEvent.Navigation.Refresh)
+            true
+        }
+        copyCollapsedSearch -> {
+            context.onEvent(FileUiEvent.UI.CopyPath(context.state.parentPath))
+            true
+        }
+        event.key == Key.Escape -> handleEscapeKey(context)
+        else -> false
+    }
+}
+
+private fun handleEscapeKey(context: FileBrowserKeyContext): Boolean {
+    return when {
+        context.editingPath || context.pathFocused -> {
+            context.onEditPath(false)
+            context.onFocusArea()
+            true
+        }
+        context.searchFocused -> {
+            context.onFocusArea()
+            true
+        }
+        context.state.hasSelection || context.state.isSelectionMode -> {
+            context.onEvent(FileUiEvent.UI.ClearSelection)
+            context.onUpdateInspected(null)
+            true
+        }
+        context.inspected != null -> {
+            context.onUpdateInspected(null)
+            true
+        }
+        context.state.filterStr.isNotEmpty() -> {
+            context.onEvent(FileUiEvent.UI.UpdateFilter(""))
+            true
+        }
+        else -> {
+            context.onEvent(FileUiEvent.Navigation.NavigateToPath(parentDirectory(context.state.parentPath)))
+            true
+        }
+    }
+}
+
+private fun handleBrowserContentKey(
+    event: KeyEvent,
+    shortcut: Boolean,
+    showSelectionBar: Boolean,
+    context: FileBrowserKeyContext
+): Boolean {
+    if (shortcut && event.key == Key.A) {
+        context.onEvent(FileUiEvent.UI.SelectAllFiles)
+        return true
+    }
+    if (shortcut && event.key == Key.V) {
+        context.onEvent(FileUiEvent.Navigation.JumpToClipboardPath)
+        return true
+    }
+    if (shortcut && context.state.viewMode == FileViewMode.Grid &&
+        (event.key == Key.Zero || event.key == Key.NumPad0)
+    ) {
+        context.onResetGridZoom()
+        return true
+    }
+    val arrowDelta = resolveArrowDelta(event.key, context.state.viewMode, context.gridColumns)
+    if (arrowDelta != null) {
+        val targetPath = FileSelectionLogic.resolveMovedFocusPath(
+            context.state.selectionSnapshot(),
+            context.visiblePaths,
+            arrowDelta
+        ) ?: return true
+        val extendRange = event.isShiftPressed
+        val additive = extendRange && shortcut
+        val focusOnly = shortcut && !extendRange
+        context.onEvent(
+            FileUiEvent.UI.MoveFocus(
+                targetPath = targetPath,
+                extendRange = extendRange,
+                focusOnly = focusOnly,
+                visiblePaths = context.visiblePaths,
+                additive = additive
+            )
+        )
+        if (extendRange) {
+            context.onUpdateInspected(null)
+        } else if (!focusOnly) {
+            context.onUpdateInspected(targetPath)
+        }
+        return true
+    }
+    return handleActionOrFilterKey(event, shortcut, showSelectionBar, context)
+}
+
+private fun handleActionOrFilterKey(
+    event: KeyEvent,
+    shortcut: Boolean,
+    showSelectionBar: Boolean,
+    context: FileBrowserKeyContext
+): Boolean {
+    if (event.key == Key.Enter || event.key == Key.NumPadEnter) {
+        val target = resolveFocusedEntry(context) ?: return false
+        if (target.isDirectory) {
+            context.onEvent(FileUiEvent.Navigation.NavigateToPath(target.absolutePath))
+        } else {
+            context.onOpenPreview(target)
+        }
+        return true
+    }
+    if (event.key == Key.Spacebar) {
+        return handleSpaceKey(event, shortcut, context)
+    }
+    if (event.key == Key.Backspace) {
+        if (context.state.filterStr.isNotEmpty()) {
+            context.onEvent(FileUiEvent.UI.UpdateFilter(context.state.filterStr.dropLast(1)))
+        } else {
+            context.onEvent(FileUiEvent.Navigation.NavigateToPath(parentDirectory(context.state.parentPath)))
+        }
+        return true
+    }
+    val isAlphaNumeric = event.key.keyCode in Key.A.keyCode..Key.Z.keyCode ||
+        event.key.keyCode in Key.Zero.keyCode..Key.Nine.keyCode
+    if (!showSelectionBar && !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed && isAlphaNumeric) {
+        context.onEvent(
+            FileUiEvent.UI.UpdateFilter(context.state.filterStr + Char(event.key.nativeKeyCode).lowercase())
+        )
+        context.onFocusSearch()
+        return true
+    }
+    return false
+}
+
+private fun handleSpaceKey(event: KeyEvent, shortcut: Boolean, context: FileBrowserKeyContext): Boolean {
+    if (shortcut && !event.isShiftPressed && !event.isAltPressed) {
+        val focusedPath = context.state.focusedFilePath ?: context.inspected?.absolutePath ?: return false
+        context.onEvent(FileUiEvent.UI.ToggleItemSelection(focusedPath))
+        return true
+    }
+    if (event.isCtrlPressed || event.isMetaPressed || event.isAltPressed || event.isShiftPressed) {
+        return false
+    }
+    // 勾选框自身持有焦点时交还系统处理空格勾选
+    if (context.checkboxFocused) return false
+    if (context.state.selectedFilePaths.size > 1) return false
+    val target = resolveFocusedEntry(context) ?: return false
+    if (target.isDirectory) return false
+    context.onOpenPreview(target)
+    return true
+}
+
+private fun resolveArrowDelta(key: Key, viewMode: FileViewMode, gridColumns: Int): Int? = when (viewMode) {
+    FileViewMode.List -> when (key) {
+        Key.DirectionUp -> -1
+        Key.DirectionDown -> 1
+        else -> null
+    }
+    FileViewMode.Grid -> when (key) {
+        Key.DirectionUp -> -gridColumns.coerceAtLeast(1)
+        Key.DirectionDown -> gridColumns.coerceAtLeast(1)
+        Key.DirectionLeft -> -1
+        Key.DirectionRight -> 1
+        else -> null
+    }
+}
+
+private fun resolveFocusedEntry(context: FileBrowserKeyContext): DeviceFileEntry? {
+    val focusedPath = context.state.focusedFilePath
+    if (focusedPath != null) {
+        context.sortedChildren.firstOrNull { it.absolutePath == focusedPath }?.let { return it }
+    }
+    val singleSelected = context.state.selectedFilePaths.singleOrNull()
+    if (singleSelected != null) {
+        context.sortedChildren.firstOrNull { it.absolutePath == singleSelected }?.let { return it }
+    }
+    return context.inspected
 }
 
 @Composable

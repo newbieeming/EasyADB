@@ -49,8 +49,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.key.onKeyEvent
-import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.platform.LocalDensity
@@ -144,6 +142,7 @@ fun NaviScreen(
     onRouteHandled: () -> Unit = {},
     titleBarAlpha: Float = 1f,
     windowChrome: WindowChromeActions? = null,
+    windowFileKeyboard: FileKeyboard = remember { FileKeyboard() },
     draggableTopBar: @Composable (@Composable () -> Unit) -> Unit = { it() },
     viewModel: NaviViewModule = viewModel()
 ) {
@@ -166,6 +165,7 @@ fun NaviScreen(
     var apkRequest by remember { mutableStateOf<ApkActionRequest?>(null) }
     val fileKeyboard = remember { FileKeyboard() }
     var disconnectTarget by remember { mutableStateOf<DeviceConnection?>(null) }
+    var wirelessDialogOpen by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     fun install(request: ApkActionRequest, options: ApkInstallOptions) {
@@ -221,11 +221,7 @@ fun NaviScreen(
 
     CompositionLocalProvider(LocalSnackbarHostState provides snackbar, LocalDialogState provides dialog) {
         ProvideFocusDismissRoot(Modifier.fillMaxSize()) { BoxWithConstraints(
-            Modifier.fillMaxSize().onPreviewKeyEvent {
-                !updateState.dialogVisible && state.currentRoute == FileRoute && fileKeyboard.preview?.invoke(it) == true
-            }.onKeyEvent {
-                !updateState.dialogVisible && state.currentRoute == FileRoute && fileKeyboard.unhandled?.invoke(it) == true
-            }.dragAndDropTarget(
+            Modifier.fillMaxSize().dragAndDropTarget(
                 shouldStartDragAndDrop = ::acceptsFileDrop,
                 target = dragTarget
             )
@@ -234,6 +230,31 @@ fun NaviScreen(
             val showTaskPane = availableWidth >= 1150.dp
             val taskPaneVisible = showTaskPane && tasksOpen
             val compactTop = availableWidth < 860.dp
+            val hasBlockingModal = updateState.dialogVisible ||
+                dialog.value.isVisible ||
+                apkRequest != null ||
+                disconnectTarget != null ||
+                state.devicesListShow ||
+                wirelessDialogOpen ||
+                (tasksOpen && !taskPaneVisible)
+            val dispatchFilePreviewKey by rememberUpdatedState<(androidx.compose.ui.input.key.KeyEvent) -> Boolean> { event ->
+                !hasBlockingModal && state.currentRoute == FileRoute && fileKeyboard.preview?.invoke(event) == true
+            }
+            val dispatchFileUnhandledKey by rememberUpdatedState<(androidx.compose.ui.input.key.KeyEvent) -> Boolean> { event ->
+                !hasBlockingModal && state.currentRoute == FileRoute && fileKeyboard.unhandled?.invoke(event) == true
+            }
+            DisposableEffect(windowFileKeyboard) {
+                val preview: (androidx.compose.ui.input.key.KeyEvent) -> Boolean = { dispatchFilePreviewKey(it) }
+                val unhandled: (androidx.compose.ui.input.key.KeyEvent) -> Boolean = { dispatchFileUnhandledKey(it) }
+                windowFileKeyboard.preview = preview
+                windowFileKeyboard.unhandled = unhandled
+                onDispose {
+                    if (windowFileKeyboard.preview === preview) {
+                        windowFileKeyboard.preview = null
+                        windowFileKeyboard.unhandled = null
+                    }
+                }
+            }
 
             Scaffold(
                 modifier = Modifier.fillMaxSize(),
@@ -272,6 +293,7 @@ fun NaviScreen(
                                 viewModel.onEvent(event)
                             },
                             onDisconnect = { disconnectTarget = it },
+                            onOpenWireless = { wirelessDialogOpen = true },
                             onTasks = {
                                 if (updateState.dialogVisible) AppUpdateController.dismissDialog()
                                 tasksOpen = !tasksOpen
@@ -365,6 +387,9 @@ fun NaviScreen(
             )
         }
         GlobalDialog()
+        if (wirelessDialogOpen) {
+            WirelessAdbDialog(onDismiss = { wirelessDialogOpen = false })
+        }
         disconnectTarget?.let { target ->
             AlertDialog(
                 onDismissRequest = { disconnectTarget = null },
@@ -414,6 +439,7 @@ private fun SlimWorkspaceTopBar(
     onSelectRoute: (NaviRoute) -> Unit,
     onEvent: (NaviUiEvent) -> Unit,
     onDisconnect: (DeviceConnection) -> Unit,
+    onOpenWireless: () -> Unit,
     onTasks: () -> Unit,
     onUpdateClick: () -> Unit
 ) {
@@ -481,6 +507,7 @@ private fun SlimWorkspaceTopBar(
                 compact = compact,
                 onEvent = onEvent,
                 onDisconnect = onDisconnect,
+                onOpenWireless = onOpenWireless,
                 onOpenSettings = { onSelectRoute(SettingsRoute) }
             )
             if (updateState.hasActiveUpdate) {
@@ -1129,6 +1156,7 @@ private fun DeviceSelectorPill(
     compact: Boolean,
     onEvent: (NaviUiEvent) -> Unit,
     onDisconnect: (DeviceConnection) -> Unit,
+    onOpenWireless: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val tokens = LocalDesktopTokens.current
@@ -1157,7 +1185,6 @@ private fun DeviceSelectorPill(
         device != null -> tokens.statusOnline
         else -> tokens.statusWarn
     }
-    var showWirelessDialog by remember { mutableStateOf(false) }
     val toggle = { onEvent(NaviUiEvent.DeviceManagement.ShowDeviceList(!state.devicesListShow)) }
     val dismiss = { onEvent(NaviUiEvent.DeviceManagement.ShowDeviceList(false)) }
 
@@ -1244,14 +1271,11 @@ private fun DeviceSelectorPill(
                     onSelectDevice = { selected -> onEvent(NaviUiEvent.DeviceManagement.SelectDevice(selected)) },
                     onDisconnect = { entry -> dismiss(); onDisconnect(entry) },
                     onOpenSettings = { dismiss(); onOpenSettings() },
-                    onOpenWireless = { dismiss(); showWirelessDialog = true },
+                    onOpenWireless = { dismiss(); onOpenWireless() },
                     onRefresh = { onEvent(NaviUiEvent.DeviceManagement.RefreshDevice) }
                 )
             }
         }
-    }
-    if (showWirelessDialog) {
-        WirelessAdbDialog(onDismiss = { showWirelessDialog = false })
     }
 }
 
